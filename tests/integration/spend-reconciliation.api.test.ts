@@ -24,7 +24,8 @@ import { workflowsPath } from '../../apps/worker/src/worker.js';
 import { SpendLedgerWorkers } from '../../apps/api/src/runtime/ledger-workers.js';
 import { asRuntime, createTestDatabase, type TestDatabase } from '../support/db.js';
 import { pgUrl } from '../support/env.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { startTestWorker, waitForRun, type TestWorker } from '../support/runtime.js';
 
@@ -42,6 +43,8 @@ import { startTestWorker, waitForRun, type TestWorker } from '../support/runtime
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let rustDave: ApiClient;
 let worker: TestWorker | null = null;
 let legacy: { stop(): Promise<void> } | null = null;
 let alice: ApiClient; // owner
@@ -253,6 +256,11 @@ async function startLegacyWorker() {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl, {
+    TEMPORAL_TASK_QUEUE: taskQueue,
+    TEMPORAL_LEDGER_TASK_QUEUE: taskQueue + '-ledger-v1',
+  });
+  rustDave = client(native.publicUrl, 'dave@alpha.test');
   api = await startApi(db, { taskQueue });
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -354,6 +362,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await legacy?.stop();
   await worker?.stop();
   await api?.close();
@@ -383,8 +392,14 @@ describe('worker availability and certain refusals before work starts', () => {
     const form = LedgerWorkerAvailability.parse(
       (await dave.get(`/v1/tenants/${h['X-Tenant-Id']}/ledger-workers`, h).expect(200)).body,
     );
+    const nativeForm = await rustDave
+      .get(`/v1/tenants/${h['X-Tenant-Id']}/ledger-workers`, h)
+      .expect(200);
+    expect(nativeForm.body).toEqual(form);
     expect(form).toEqual({ state: 'offline', message: expect.stringMatching(/can still queue/) });
-    await bob.get(`/v1/tenants/${h['X-Tenant-Id']}/ledger-workers`, bh).expect(404);
+    await client(native.publicUrl, 'bob@beta.test')
+      .get(`/v1/tenants/${h['X-Tenant-Id']}/ledger-workers`, bh)
+      .expect(404);
     // Queuing is allowed: the run waits on the ledger queue, the plan waits too.
     const before = { ...posts };
     const run = AgentRun.parse(
@@ -408,6 +423,7 @@ describe('worker availability and certain refusals before work starts', () => {
       temporal: unknown;
       cached: unknown;
     };
+    const unavailable = await startNative(db.runtimeUrl, { TEMPORAL_ADDRESS: '127.0.0.1:1' });
     const real = w.temporal;
     try {
       w.temporal = {
@@ -427,11 +443,15 @@ describe('worker availability and certain refusals before work starts', () => {
         message: expect.stringMatching(/unknown/),
       });
       expect(pv.reasons.some((r) => r.code === 'ledger_worker_offline')).toBe(false);
-      expect(
-        (await alice.get(`/v1/tenants/${h['X-Tenant-Id']}/ledger-workers`, h).expect(200)).body
-          .state,
-      ).toBe('unknown');
+      const path = `/v1/tenants/${h['X-Tenant-Id']}/ledger-workers`;
+      const expected = await alice.get(path, h).expect(200);
+      const result = await client(unavailable.publicUrl, 'alice@alpha.test')
+        .get(path, h)
+        .expect(200);
+      expect(result.text).toBe(expected.text);
+      expect(result.body.state).toBe('unknown');
     } finally {
+      await stopNative(unavailable.child);
       w.temporal = real;
       w.cached = null;
     }
@@ -486,6 +506,12 @@ describe('worker availability and certain refusals before work starts', () => {
     expect(
       (await alice.get(`/v1/tenants/${h['X-Tenant-Id']}/ledger-workers`, h).expect(200)).body,
     ).toEqual({ state: 'online', message: null });
+    await until(async () => {
+      const result = await rustDave
+        .get(`/v1/tenants/${h['X-Tenant-Id']}/ledger-workers`, h)
+        .expect(200);
+      return result.body.state === 'online' && result.body.message === null;
+    }, 'the native API to observe the ledger worker');
     const done = AgentRun.parse(await finished(waitingRun));
     expect(done.outcome).toBe('completed_unverified');
   }, 60_000);

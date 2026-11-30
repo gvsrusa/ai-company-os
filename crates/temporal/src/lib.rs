@@ -1,4 +1,7 @@
+//! Shared Temporal client configuration and spend-ledger worker availability.
+mod ledger;
 use anyhow::{Result, ensure};
+pub use ledger::{LedgerWorkers, WorkerState};
 use std::{env, fs};
 use temporalio_client::{
     Client, ClientOptions, ClientTlsOptions, Connection, ConnectionOptions, TlsOptions,

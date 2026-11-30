@@ -152,6 +152,7 @@ pub enum Problem {
     SlugTaken(&'static str),
     FirstProjectExists,
     BlueprintPlanChanged,
+    LimitBelowObligations(String),
     BlueprintConflicts(String, serde_json::Value),
     KeyReuse,
     Throttled,
@@ -232,6 +233,11 @@ impl Problem {
             Self::ResourceConflict(detail) | Self::SlugTaken(detail) => {
                 (StatusCode::CONFLICT, "conflict", *detail)
             }
+            Self::LimitBelowObligations(detail) => (
+                StatusCode::CONFLICT,
+                "spend_limit_below_obligations",
+                detail.as_str(),
+            ),
             Self::BlueprintPlanChanged => (
                 StatusCode::CONFLICT,
                 "blueprint_plan_changed",

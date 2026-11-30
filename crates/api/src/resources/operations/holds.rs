@@ -115,15 +115,18 @@ async fn page(
     .fetch_optional(&mut *ctx.tx)
     .await?
     .ok_or(Problem::Missing)?;
-    let rows = sqlx::query(include_str!("holds.sql"))
-        .bind(&project)
-        .bind(filters.month.map(|m| format!("{m}-01")))
-        .bind(filters.state)
-        .bind(after.as_ref().map(|p| &p.ts))
-        .bind(after.as_ref().map(|p| &p.id))
-        .bind((filters.limit + 1) as i64)
-        .fetch_all(&mut *ctx.tx)
-        .await?;
+    let rows = sqlx::query(concat!(
+        include_str!("hold_source.sql"),
+        include_str!("holds.sql")
+    ))
+    .bind(&project)
+    .bind(filters.month.map(|m| format!("{m}-01")))
+    .bind(filters.state)
+    .bind(after.as_ref().map(|p| &p.ts))
+    .bind(after.as_ref().map(|p| &p.id))
+    .bind((filters.limit + 1) as i64)
+    .fetch_all(&mut *ctx.tx)
+    .await?;
     let mut months = BTreeSet::from([current.as_str()]);
     let mut items = Vec::new();
     for row in rows.iter().take(filters.limit) {

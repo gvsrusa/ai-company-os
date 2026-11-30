@@ -30,6 +30,7 @@ dependencies = [
  "aicos-push",
  "aicos-render",
  "aicos-stop-reports",
+ "aicos-temporal",
  "aicos-vault",
  "aicos-workspace",
  "anyhow",
@@ -232,6 +233,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aicos-temporal"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "temporalio-client",
+ "temporalio-common",
+ "temporalio-protos",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "aicos-vault"
 version = "0.1.0"
 dependencies = [
@@ -249,6 +262,7 @@ name = "aicos-workflows"
 version = "0.1.0"
 dependencies = [
  "aicos-postgres",
+ "aicos-temporal",
  "anyhow",
  "prost",
  "prost-reflect",
@@ -262,7 +276,6 @@ dependencies = [
  "temporalio-sdk",
  "temporalio-workflow",
  "tokio",
- "url",
  "uuid",
 ]
 

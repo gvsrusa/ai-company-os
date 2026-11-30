@@ -1,5 +1,6 @@
 mod delivery;
 mod holds;
+mod limits;
 mod usage;
 use super::{Page, PageKind, Position, change::Change, input, query, scope, uuid_param, write};
 use crate::{
@@ -19,6 +20,14 @@ use sqlx::Row;
 
 pub fn router() -> Router<App> {
     Router::new()
+        .route(
+            "/v1/projects/{project_id}/spend-limit",
+            get(limits::get).put(limits::put),
+        )
+        .route(
+            "/v1/tenants/{tenant_id}/ledger-workers",
+            get(ledger_workers),
+        )
         .route("/v1/tenants/{tenant_id}/delivery-cost", get(delivery::read))
         .route("/v1/tenants/{tenant_id}/audit-events", get(audit))
         .route(
@@ -101,4 +110,22 @@ async fn audit_page(
     let next = next_cursor(app, &list, &rows, page.limit)?;
     ctx.tx.commit().await?;
     Ok(Entity(json!({"items": items, "nextCursor": next})).into_response())
+}
+
+async fn ledger_workers(
+    State(app): State<App>,
+    Extension(id): Extension<RequestId>,
+    Path(tenant): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let result = async {
+        let ctx = scope(&app, &headers, Some(&tenant), "run.read").await?;
+        ctx.tx.commit().await?;
+        let state = app.ledger_workers.state().await;
+        Ok::<_, Problem>(
+            Entity(json!({"state":state.name(),"message":state.message()})).into_response(),
+        )
+    }
+    .await;
+    result.unwrap_or_else(|e| e.response(&id))
 }

@@ -17,7 +17,8 @@ import {
 import { modelRegistry } from '../../apps/worker/src/models.js';
 import { asRuntime, createTestDatabase, type TestDatabase } from '../support/db.js';
 import { pgUrl } from '../support/env.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import {
   UnboundedModel,
@@ -38,6 +39,8 @@ import {
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let rustAlice: ApiClient;
 let worker: TestWorker;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
@@ -118,7 +121,7 @@ const finished = (id: string) =>
     (r) => r.state !== 'queued' && r.state !== 'running',
   ).then((r) => AgentRun.parse(r));
 
-const limit = async (projectId: string, who = alice) =>
+const limit = async (projectId: string, who = rustAlice) =>
   ProjectSpendLimit.parse(
     (await who.get(`/v1/projects/${projectId}/spend-limit`, h).expect(200)).body,
   );
@@ -127,7 +130,7 @@ async function setLimit(projectId: string, limitMicros: number | null) {
   const cur = await limit(projectId);
   return ProjectSpendLimit.parse(
     (
-      await alice
+      await rustAlice
         .put(`/v1/projects/${projectId}/spend-limit`, { limitMicros }, ifm(cur.version))
         .expect(200)
     ).body,
@@ -186,6 +189,8 @@ async function until(f: () => Promise<boolean>, what: string, timeoutMs = 20_000
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl, { TEMPORAL_TASK_QUEUE: taskQueue });
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db, { taskQueue });
   // TEST-ONLY: `unbounded` is a paid endpoint served by the scripted model, which cannot bound
   // its usage; every other route goes to the production registry (real adapter, local stand-in).
@@ -273,6 +278,7 @@ beforeAll(async () => {
     .expect(200);
 });
 afterAll(async () => {
+  await stopNative(native?.child);
   await worker?.stop();
   await api?.close();
   standIn?.close();
@@ -282,7 +288,7 @@ afterAll(async () => {
 describe('the hard limit is the founder’s control', () => {
   it('owners and admins set it with If-Match; members read; other tenants see nothing', async () => {
     const pr = await project('limit-edit');
-    const none = await limit(pr, dave);
+    const none = await limit(pr, client(native.publicUrl, 'dave@alpha.test'));
     expect(none).toMatchObject({
       limitMicros: null,
       effectiveMonth: null,
@@ -292,15 +298,19 @@ describe('the hard limit is the founder’s control', () => {
       holds: [],
     });
     await dave.put(`/v1/projects/${pr}/spend-limit`, { limitMicros: 5 }, ifm(0)).expect(403);
-    await alice.put(`/v1/projects/${pr}/spend-limit`, { limitMicros: 5 }, h).expect(428);
-    await alice.put(`/v1/projects/${pr}/spend-limit`, { limitMicros: 5 }, ifm(3)).expect(412);
-    await alice.put(`/v1/projects/${pr}/spend-limit`, { limitMicros: -1 }, ifm(0)).expect(400);
+    await rustAlice.put(`/v1/projects/${pr}/spend-limit`, { limitMicros: 5 }, h).expect(428);
+    await rustAlice.put(`/v1/projects/${pr}/spend-limit`, { limitMicros: 5 }, ifm(3)).expect(412);
+    await rustAlice.put(`/v1/projects/${pr}/spend-limit`, { limitMicros: -1 }, ifm(0)).expect(400);
     await alice
       .put(`/v1/projects/${pr}/spend-limit`, { limitMicros: 5, projectId: pr }, ifm(0))
       .expect(400);
-    await bob.get(`/v1/projects/${pr}/spend-limit`, bh).expect(404);
+    await client(native.publicUrl, 'bob@beta.test')
+      .get(`/v1/projects/${pr}/spend-limit`, bh)
+      .expect(404);
     await bob.put(`/v1/projects/${pr}/spend-limit`, { limitMicros: 5 }, ifm(0, bh)).expect(404);
-    await bob.get(`/v1/projects/${pr}/spend-limit`, h).expect(404);
+    await client(native.publicUrl, 'bob@beta.test')
+      .get(`/v1/projects/${pr}/spend-limit`, h)
+      .expect(404);
 
     // The new definer must enforce scope and membership even without the API's role checks.
     const member = (
@@ -325,13 +335,17 @@ describe('the hard limit is the founder’s control', () => {
       code: '23503',
     });
 
-    const set = ProjectSpendLimit.parse(
-      (
-        await alice
-          .put(`/v1/projects/${pr}/spend-limit`, { limitMicros: 5_000 }, ifm(0))
-          .expect(200)
-      ).body,
+    const path = `/v1/projects/${pr}/spend-limit`;
+    const results = await Promise.all(
+      [alice, rustAlice].map((who) => who.put(path, { limitMicros: 5_000 }, ifm(0))),
     );
+    expect(results.map((r) => r.status).sort()).toEqual([200, 412]);
+    const set = ProjectSpendLimit.parse(results.find((r) => r.status === 200)!.body);
+    const [reference, result] = await Promise.all(
+      [alice, rustAlice].map((who) => who.get(path, h).expect(200)),
+    );
+    expect(result.text).toBe(reference.text);
+    expect(result.headers.etag).toBe(reference.headers.etag);
     const month = new Date().toISOString().slice(0, 7);
     expect(set).toMatchObject({
       limitMicros: 5_000,
@@ -379,7 +393,11 @@ describe('admission before any network I/O', () => {
         let editDone = false;
         const editing = pending.promise
           .then(() =>
-            alice.put(`/v1/projects/${pr}/spend-limit`, { limitMicros: 0 }, ifm(before.version)),
+            rustAlice.put(
+              `/v1/projects/${pr}/spend-limit`,
+              { limitMicros: 0 },
+              ifm(before.version),
+            ),
           )
           .finally(() => {
             editDone = true;
@@ -454,7 +472,7 @@ describe('admission before any network I/O', () => {
       (await reservations(pr)).map((x) => [x.state, x.reserved_micros, x.settled_micros]),
     ).toEqual([['settled', String(RESERVATION), '10']]);
     // A reduction below what the month already settled or holds is refused.
-    const low = await alice
+    const low = await rustAlice
       .put(`/v1/projects/${pr}/spend-limit`, { limitMicros: 9 }, ifm(view.version))
       .expect(409);
     expect(low.body.code).toBe('spend_limit_below_obligations');
@@ -669,6 +687,7 @@ describe('settlement and uncertainty', () => {
       deferral: { code: 'spend_history_unresolved' },
     });
     expect(set.deferral?.message).toMatch(/whose cost is unknown/);
+    expect(set).toEqual(await limit(pr, alice));
     const usageNow = MonthlyUsage.parse(
       (await alice.get(`/v1/tenants/${h['X-Tenant-Id']}/usage`, h).expect(200)).body,
     );

@@ -18,6 +18,7 @@ use tokio::net::TcpListener;
 
 #[derive(Clone)]
 struct App {
+    ledger_workers: Arc<aicos_temporal::LedgerWorkers>,
     renderer: Arc<aicos_render::Renderer>,
     external_db: Arc<aicos_integrations::Connector>,
     outbound: Arc<aicos_outbound::Transport>,
@@ -130,6 +131,7 @@ async fn main() -> Result<()> {
             .into(),
     );
     let state = App {
+        ledger_workers: Arc::new(aicos_temporal::LedgerWorkers::from_env()?),
         renderer: Arc::new(renderer),
         outbound: Arc::new(aicos_outbound::Transport::with_trust(&trust)?),
         github: resources::connections::github_client(&trust).ok(),

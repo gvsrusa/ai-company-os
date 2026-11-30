@@ -26,8 +26,10 @@ import { RuntimeService, type Ctx } from '../../apps/api/src/runtime/runtime.ser
 import { RunDispatchReconciler } from '../../apps/api/src/runtime/run-dispatch.reconciler.js';
 import { planWorkflowId } from '../../apps/api/src/planning/planning.service.js';
 import { asRuntime, createTestDatabase, type TestDatabase } from '../support/db.js';
+import { startNative, stopNative } from '../support/native-api.js';
 import { pgUrl } from '../support/env.js';
 import {
+  client,
   createTenant,
   startApi,
   TEST_ENVELOPE_KEY,
@@ -50,6 +52,8 @@ import { startTestWorker, waitForRun, type TestWorker } from '../support/runtime
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let rustAlice: ApiClient;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
 let bob: ApiClient; // owner of another tenant
@@ -196,7 +200,7 @@ async function agent(slug: string, modelRoutes: string[]) {
       .expect(201)
   ).body.id as string;
 }
-const limit = async (projectId: string, who = alice) =>
+const limit = async (projectId: string, who = rustAlice) =>
   ProjectSpendLimit.parse(
     (await who.get(`/v1/projects/${projectId}/spend-limit`, h).expect(200)).body,
   );
@@ -204,7 +208,7 @@ async function setLimit(projectId: string, limitMicros: number | null) {
   const cur = await limit(projectId);
   return ProjectSpendLimit.parse(
     (
-      await alice
+      await rustAlice
         .put(`/v1/projects/${projectId}/spend-limit`, { limitMicros }, ifm(cur.version))
         .expect(200)
     ).body,
@@ -294,6 +298,8 @@ async function arrange(sql: string, args: unknown[]) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl, { TEMPORAL_TASK_QUEUE: taskQueue });
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db, { taskQueue });
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -368,6 +374,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   for (const release of hanging.splice(0)) release();
   await ledger?.stop();
   await old?.stop();
@@ -524,7 +531,14 @@ describe('new work goes only to spend-ledger workers', () => {
     }).toEqual({ paid: 0, paid2: 0, legacy: 0 });
     expect(old!.handed).toBe(0);
     // The worker is now seen polling its queue.
-    await until(async () => (await limit(pr)).ledgerWorkers.state === 'online', 'online', 20_000);
+    await until(
+      async () => {
+        const views = await Promise.all([limit(pr), limit(pr, alice)]);
+        return views.every((view) => view.ledgerWorkers.state === 'online');
+      },
+      'both API processes to refresh their poller observations',
+      25_000,
+    );
     expect((await limit(pr)).ledgerWorkers).toMatchObject({
       waitingTaskRuns: 0,
       waitingPlanningRuns: 0,
@@ -576,6 +590,12 @@ describe('activation accounts for work outside the ledger', () => {
       [pr],
     );
     const draining = await limit(pr);
+    const reference = await limit(pr, alice);
+    // Each process samples Temporal on its own clock. The persisted limit and work must match.
+    expect({ ...draining, ledgerWorkers: { ...draining.ledgerWorkers, state: null } }).toEqual({
+      ...reference,
+      ledgerWorkers: { ...reference.ledgerWorkers, state: null },
+    });
     expect(draining).toMatchObject({
       enforcedThisMonth: true,
       activeThisMonth: false,
