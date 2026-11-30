@@ -1,4 +1,5 @@
 mod agents;
+pub(super) use agents::pool_status;
 mod endpoints;
 pub(super) mod grants;
 mod policy_write;

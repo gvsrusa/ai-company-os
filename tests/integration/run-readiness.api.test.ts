@@ -208,9 +208,15 @@ describe('attach a repository or design brief to a task (WORK-002)', () => {
   it('refuses a change after the first run (409 on the field); other edits still work', async () => {
     const a = await agent('runner');
     const t = await readyTask(p.commerceProject);
-    AgentRun.parse(
-      (await alice.post(`/v1/tasks/${t.id}/runs`, { agentId: a.id }, h).expect(202)).body,
+    const path = `/v1/tasks/${t.id}/runs`;
+    const headers = { ...h, 'Idempotency-Key': randomUUID() };
+    const started = AgentRun.parse(
+      (await rustAlice.post(path, { agentId: a.id }, headers).expect(202)).body,
     );
+    const replay = await alice.post(path, { agentId: a.id }, headers).expect(202);
+    expect(replay.body).toEqual(started);
+    const again = await rustAlice.post(path, { agentId: a.id }, headers).expect(202);
+    expect(again.body).toEqual(started);
     const cur = Task.parse((await alice.get(`/v1/tasks/${t.id}`, h).expect(200)).body.task);
     expect(cur.state).toBe('running');
     const r = await dave
@@ -353,7 +359,7 @@ describe('run readiness before dispatch (RUN-013)', () => {
     ]);
     // A start refuses with the first of them, exactly as before.
     const ready = await readyTask();
-    const start = await alice
+    const start = await rustAlice
       .post(`/v1/tasks/${ready.id}/runs`, { agentId: paused.id }, h)
       .expect(409);
     expect(start.body.detail).toContain('is paused');

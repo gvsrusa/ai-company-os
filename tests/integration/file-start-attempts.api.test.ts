@@ -41,6 +41,7 @@ let db: TestDatabase;
 let api: TestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let worker: TestWorker;
+let rustAlice: ApiClient;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor (reads, cannot start)
 let bob: ApiClient; // owner of another tenant
@@ -238,7 +239,11 @@ const finished = (runId: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
+  native = await startNative(db.runtimeUrl, {
+    TEMPORAL_TASK_QUEUE: taskQueue,
+    WORKER_POOLS_ENABLED: 'true',
+  });
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, modelFor, { repoFor });
   alice = await api.as('alice@alpha.test');
@@ -412,7 +417,7 @@ describe('choose an earlier attempt (ADR-0166)', () => {
     ] as const) {
       const s = await fileStart(src.runId);
       expect(s.source.refusal?.code).toBe(code);
-      const r = await alice
+      const r = await rustAlice
         .post(
           `/v1/tasks/${task}/runs`,
           {
@@ -433,7 +438,7 @@ describe('choose an earlier attempt (ADR-0166)', () => {
     const foreign = await storedAttempt(otherTask, 5, base, [['src/o.mjs', 'o\n']]);
     const fs = await fileStart(foreign.runId);
     expect(fs.source.eligible).toBe(true);
-    const r = await alice
+    const r = await rustAlice
       .post(`/v1/tasks/${task}/runs`, { agentId: hosted, startFrom: pinOf(fs) }, h)
       .expect(404);
     expect(r.body.code).toBe('not_found');
@@ -458,8 +463,8 @@ describe('choose an earlier attempt (ADR-0166)', () => {
     const py = pinOf(await fileStart(y.runId));
     script = () => ({ content: 'Kept the attempt’s files.' });
     const [rx, ry] = await Promise.all([
-      alice.post(`/v1/tasks/${t2}/runs`, { agentId: hosted, startFrom: px }, h),
-      alice.post(`/v1/tasks/${t2}/runs`, { agentId: hosted, startFrom: py }, h),
+      rustAlice.post(`/v1/tasks/${t2}/runs`, { agentId: hosted, startFrom: px }, h),
+      rustAlice.post(`/v1/tasks/${t2}/runs`, { agentId: hosted, startFrom: py }, h),
     ]);
     expect([rx.status, ry.status].sort()).toEqual([202, 409]);
     expect(await runsOf(t2)).toBe(3);
@@ -486,7 +491,7 @@ describe('choose an earlier attempt (ADR-0166)', () => {
     };
     const started = AgentRun.parse(
       (
-        await alice
+        await rustAlice
           .post(`/v1/tasks/${task}/runs`, { agentId: hosted, startFrom: pinOf(s) }, h)
           .expect(202)
       ).body,

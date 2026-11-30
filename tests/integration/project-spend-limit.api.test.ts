@@ -106,7 +106,7 @@ async function agent(slug: string, modelRoutes: string[], workerPoolId: string |
   ).body.id as string;
 }
 
-const start = async (projectId: string, agentId: string, who = alice) => {
+const start = async (projectId: string, agentId: string, who = rustAlice) => {
   const taskId = await readyTask(projectId);
   return AgentRun.parse(
     (await who.post(`/v1/tasks/${taskId}/runs`, { agentId }, h).expect(202)).body,
@@ -189,7 +189,10 @@ async function until(f: () => Promise<boolean>, what: string, timeoutMs = 20_000
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl, { TEMPORAL_TASK_QUEUE: taskQueue });
+  native = await startNative(db.runtimeUrl, {
+    TEMPORAL_TASK_QUEUE: taskQueue,
+    WORKER_POOLS_ENABLED: 'true',
+  });
   rustAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db, { taskQueue });
   // TEST-ONLY: `unbounded` is a paid endpoint served by the scripted model, which cannot bound
@@ -536,7 +539,9 @@ describe('admission before any network I/O', () => {
       blocking: true,
     });
     const before = { paid: calls.paid ?? 0, free: calls.free ?? 0 };
-    const refused = await alice.post(`/v1/tasks/${taskId}/runs`, { agentId: paid }, h).expect(409);
+    const refused = await rustAlice
+      .post(`/v1/tasks/${taskId}/runs`, { agentId: paid }, h)
+      .expect(409);
     expect(refused.body.code).toBe('project_spend_limit_exceeded');
     const ok = await finished((await start(pr, free)).id);
     expect(ok.outcome).toBe('completed_unverified');
@@ -587,7 +592,9 @@ describe('admission before any network I/O', () => {
     expect(pv.reasons.find((x) => x.code === 'pool_paid_route_capped')).toMatchObject({
       blocking: true,
     });
-    const r = await alice.post(`/v1/tasks/${taskId}/runs`, { agentId: paidOnPool }, h).expect(409);
+    const r = await rustAlice
+      .post(`/v1/tasks/${taskId}/runs`, { agentId: paidOnPool }, h)
+      .expect(409);
     expect(r.body.code).toBe('model_cost_unbounded');
     const fv = RunPreview.parse(
       (await alice.get(`/v1/tasks/${taskId}/run-preview?agentId=${freeOnPool}`, h)).body,

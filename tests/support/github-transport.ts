@@ -140,7 +140,11 @@ export function githubRepositoryTransport(
         ),
       );
     } catch (err) {
-      res.writeHead(err instanceof ProviderError ? err.status : 503).end();
+      if (err instanceof ProviderError && err.status === 0) {
+        res.destroy();
+      } else {
+        res.writeHead(err instanceof ProviderError ? err.status : 503).end();
+      }
     }
   });
 }

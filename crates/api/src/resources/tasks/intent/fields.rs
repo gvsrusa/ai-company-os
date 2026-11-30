@@ -95,6 +95,45 @@ fn optional_bool(obj: &Map<String, Value>, key: &str, errors: &mut Vec<Value>) {
         ));
     }
 }
+pub(in crate::resources::tasks) fn run_start(req: &Request) -> Result<Value, Problem> {
+    let obj = input::object(req)?;
+    let mut errors = vec![];
+    uuid(obj.get("agentId"), "agentId", &mut errors);
+    if let Some(v) = obj.get("expectedRepositoryId").filter(|v| !v.is_null()) {
+        uuid(Some(v), "expectedRepositoryId", &mut errors);
+    }
+    for field in [
+        "testRepair",
+        "publishOnlyIfGreen",
+        "repositoryChangeRequired",
+    ] {
+        optional_bool(obj, field, &mut errors);
+    }
+    if let Some(v) = obj.get("baselineCheckId") {
+        uuid(Some(v), "baselineCheckId", &mut errors);
+    }
+    if let Some(v) = obj.get("startFrom") {
+        source(v, &mut errors);
+    }
+    input::check_keys(
+        obj,
+        &[
+            "agentId",
+            "expectedRepositoryId",
+            "testRepair",
+            "publishOnlyIfGreen",
+            "repositoryChangeRequired",
+            "baselineCheckId",
+            "startFrom",
+        ],
+        &mut errors,
+    );
+    if errors.is_empty() {
+        Ok(Value::Object(obj.clone()))
+    } else {
+        Err(input::invalid(errors))
+    }
+}
 pub(super) fn parse(
     req: &Request,
     renew: bool,

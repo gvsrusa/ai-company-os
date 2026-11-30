@@ -5,7 +5,7 @@ import type { Logger } from 'pino';
 import { createApp, createLogger, defaultDeps, type AppDeps } from '../../apps/api/src/app.js';
 import { loadEnv } from '../../apps/api/src/config/env.js';
 import type { GitHubClientFactory } from '../../apps/api/src/engineering/engineering.service.js';
-import { OIDC } from './env.js';
+import { OIDC, TEST_ENVELOPE_KEY } from './env.js';
 import type { TestDatabase } from './db.js';
 
 export type TestUser =
@@ -100,7 +100,7 @@ export function client(server: Server | string, user?: TestUser): ApiClient {
   };
 }
 
-export const TEST_ENVELOPE_KEY = 'test-only-envelope-key-0123456789abcdef';
+export { TEST_ENVELOPE_KEY } from './env.js';
 
 export async function startApi(
   db: TestDatabase,

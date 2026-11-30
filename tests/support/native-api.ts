@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { expect } from 'vitest';
 import type { ApiClient } from './api.js';
-import { OIDC } from './env.js';
+import { OIDC, TEST_ENVELOPE_KEY } from './env.js';
 
 export async function startNative(databaseUrl: string, env: Record<string, string> = {}) {
   const binary = process.env.AICOS_API_BIN;
@@ -14,6 +14,7 @@ export async function startNative(databaseUrl: string, env: Record<string, strin
       env: {
         ...process.env,
         API_PORT: '0',
+        WORKER_ENVELOPE_KEY: TEST_ENVELOPE_KEY,
         MGMT_PORT: '0',
         DATABASE_POOL_MAX: '4',
         CORS_ORIGINS: '',

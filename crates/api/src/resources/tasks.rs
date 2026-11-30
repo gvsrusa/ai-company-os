@@ -5,6 +5,7 @@ mod evidence;
 mod fields;
 mod intent;
 mod list;
+mod start;
 use super::*;
 use crate::{idempotency::PostKey, tenants::issue};
 use axum::{
@@ -34,6 +35,7 @@ pub fn router() -> Router<App> {
             axum::routing::delete(intent::cancel).put(intent::put),
         )
         .route("/v1/tasks/{task_id}/run-intent/renew", post(intent::renew))
+        .route("/v1/tasks/{task_id}/runs", post(start::direct))
         .route("/v1/agent-runs/{run_id}", axum::routing::get(detail::run))
 }
 async fn view(tx: &mut Tx, key: &str, lock: bool) -> Result<Value, Problem> {

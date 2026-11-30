@@ -31,3 +31,5 @@ export const OIDC = {
   testClientId: 'aicos-test',
   password: 'dev-only-Password1!',
 };
+
+export const TEST_ENVELOPE_KEY = 'test-only-envelope-key-0123456789abcdef';

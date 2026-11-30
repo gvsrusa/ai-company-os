@@ -114,12 +114,14 @@ async fn read(app: &App, headers: &HeaderMap, task: &str, raw: &str) -> Result<R
     let (agent, from) = parameters(raw)?;
     let task = uuid_param("taskId", task)?;
     let t = task_row(&mut ctx.tx, &task, false).await?;
-    let a = employee(&mut ctx.tx, t.try_get("company_id")?, &agent)
+    let a = employee(&mut ctx.tx, t.try_get("company_id")?, &agent, false)
         .await?
         .ok_or(Problem::MissingDetail(
             "The agent was not found in this company.",
         ))?;
-    let mut dto = assess(&mut ctx, &task, &t, &agent, &a, app.pools.enabled).await?;
+    let mut dto = assess(&mut ctx, &task, &t, &agent, &a, app.pools.enabled)
+        .await?
+        .preview;
     if let Some(from) = from {
         let coding = t.try_get::<Option<&str>, _>("repository_id")?.is_some()
             && dto["effectiveTools"]
@@ -180,10 +182,25 @@ pub(super) async fn employee(
     tx: &mut Tx,
     company: &str,
     agent: &str,
+    lock: bool,
 ) -> Result<Option<PgRow>, Problem> {
-    Ok(sqlx::query("SELECT id::text,version,name,status,worker_pool_id::text,model_routes,allowed_tools FROM agents WHERE id=$1::text::uuid AND company_id=$2::text::uuid")
-        .bind(agent).bind(company).fetch_optional(&mut **tx).await?)
+    let sql = if lock {
+        concat!(include_str!("readiness/employee.sql"), " FOR SHARE")
+    } else {
+        include_str!("readiness/employee.sql")
+    };
+    Ok(sqlx::query(sql)
+        .bind(agent)
+        .bind(company)
+        .fetch_optional(&mut **tx)
+        .await?)
 }
+
+pub(super) struct Assessment {
+    pub(super) preview: Value,
+    pub(super) start_refusal: Option<Problem>,
+}
+
 pub(super) async fn assess(
     ctx: &mut TenantScope,
     task: &str,
@@ -191,7 +208,7 @@ pub(super) async fn assess(
     agent: &str,
     a: &PgRow,
     pools_enabled: bool,
-) -> Result<Value, Problem> {
+) -> Result<Assessment, Problem> {
     let company: &str = t.try_get("company_id")?;
     let name: &str = a.try_get("name")?;
     let mut reasons = vec![];
@@ -219,7 +236,8 @@ pub(super) async fn assess(
             ),
         ));
     }
-    if let Some(dep) = open_dependency(&mut ctx.tx, task).await? {
+    let dependency = open_dependency(&mut ctx.tx, task).await?;
+    if let Some(dep) = &dependency {
         reasons.push(reason(
             "dependency_open",
             true,
@@ -279,16 +297,77 @@ pub(super) async fn assess(
     )
     .await?;
     let ready = !reasons.iter().any(|r| r["blocking"] == true);
-    Ok(
-        json!({"taskId":task,"agentId":agent,"agentVersion":a.try_get::<i32,_>("version")?,
+    let mut start_refusal = None;
+    for r in reasons.iter().filter(|r| r["blocking"] == true) {
+        let message = r["message"].as_str().ok_or(Problem::Internal)?;
+        let code = match r["code"].as_str() {
+            Some("pool_offline") => continue, // Dispatch confirms liveness after the run is recorded.
+            Some("agent_paused" | "agent_retired") => {
+                start_refusal = Some(Problem::LifecycleConflict(format!(
+                    "Agent {name} is {}.",
+                    a.try_get::<&str, _>("status")?
+                )));
+                break;
+            }
+            Some("task_not_ready") => {
+                start_refusal = Some(Problem::LifecycleConflict(format!(
+                    "Only a ready task can be run (this one is {state})."
+                )));
+                break;
+            }
+            Some("dependency_open") => {
+                let d = dependency.as_ref().ok_or(Problem::Internal)?;
+                start_refusal = Some(Problem::LifecycleConflict(format!(
+                    "This task cannot become running: it depends on \"{}\" ({}), which is {} and not accepted yet.",
+                    d.try_get::<&str, _>("title")?,
+                    d.try_get::<&str, _>("id")?,
+                    d.try_get::<&str, _>("state")?
+                )));
+                break;
+            }
+            Some("pool_revoked" | "pools_disabled") => {
+                start_refusal =
+                    runtime_config::pool_status(pools_enabled, pool["status"].as_str()).err();
+                break;
+            }
+            Some("no_model_route") => {
+                start_refusal = Some(Problem::LifecycleConflict(if routing == "ordered" {
+                    format!(
+                        "Model route {} is not allowed by the company execution policy.",
+                        configured.first().map(String::as_str).unwrap_or("")
+                    )
+                } else {
+                    format!(
+                        "None of the agent's model routes ({}) is allowed by the company execution policy.",
+                        configured.join(", ")
+                    )
+                }));
+                break;
+            }
+            Some("pool_worker_outdated") => "pool_worker_outdated",
+            Some("pool_paid_route_capped" | "pool_paid_route_unbounded") => "model_cost_unbounded",
+            Some("spend_limit_exhausted") => "project_spend_limit_exceeded",
+            _ if r.get("repository").is_some() => "repository_not_codable",
+            _ => return Err(Problem::Internal),
+        };
+        start_refusal = Some(Problem::RunTerm {
+            code,
+            detail: message.to_owned(),
+            renewal_field: None,
+        });
+        break;
+    }
+    Ok(Assessment {
+        start_refusal,
+        preview: json!({"taskId":task,"agentId":agent,"agentVersion":a.try_get::<i32,_>("version")?,
         "ready":ready,"routing":routing,"modelRoutes":routes,"effectiveTools":tools,"workerPool":pool,
         "limits":{"maxSteps":policy["maxSteps"],"maxToolCalls":policy["maxToolCalls"],"maxTotalTokens":policy["maxTotalTokens"],
             "maxDurationSeconds":policy["maxDurationSeconds"],"maxCostMicros":policy["maxCostMicros"]},"policyVersion":policy["version"],"reasons":reasons}),
-    )
+    })
 }
 
 pub(super) async fn open_dependency(tx: &mut Tx, task: &str) -> Result<Option<PgRow>, Problem> {
-    Ok(sqlx::query("SELECT t.title,t.state FROM task_dependencies d JOIN tasks t ON t.id=d.depends_on_task_id
+    Ok(sqlx::query("SELECT t.id::text,t.title,t.state FROM task_dependencies d JOIN tasks t ON t.id=d.depends_on_task_id
         WHERE d.task_id=$1::text::uuid AND t.state NOT IN ('accepted','cancelled') AND NOT EXISTS(SELECT 1 FROM capability_request_links l
         JOIN capability_requests c ON c.id=l.request_id WHERE l.blocked_task_id=d.task_id AND c.provider_task_id=t.id AND c.state IN ('published','consumer_integration','verified_closed'))
         ORDER BY d.created_at,d.depends_on_task_id LIMIT 1").bind(task).fetch_optional(&mut **tx).await?)

@@ -48,6 +48,7 @@ let db: TestDatabase;
 let api: TestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let worker: TestWorker;
+let rustAlice: ApiClient;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor (reads, cannot start)
 let bob: ApiClient; // owner of another tenant
@@ -263,6 +264,7 @@ beforeAll(async () => {
     TEMPORAL_TASK_QUEUE: taskQueue,
     WORKER_POOLS_ENABLED: 'true',
   });
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, modelFor, { repoFor });
   alice = await api.as('alice@alpha.test');
@@ -321,7 +323,7 @@ beforeAll(async () => {
   ids.pooled = await agent('pool-engineer', pool.id);
   // An in-process private worker over the HTTPS job protocol.
   await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
-  const client = createPoolClient({
+  const poolClient = createPoolClient({
     apiUrl: `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`,
     token: pool.token!,
     version: 'test-pool/1',
@@ -336,9 +338,9 @@ beforeAll(async () => {
     concurrency: 1,
     waitSeconds: 2,
   });
-  const running = client.run();
+  const running = poolClient.run();
   stopPool = async () => {
-    client.stop();
+    poolClient.stop();
     await running;
   };
 }, 180_000);
@@ -392,7 +394,7 @@ describe('start a fresh run from an unpublished attempt (ADR-0161)', () => {
               ],
             };
     attempt = AgentRun.parse(
-      (await alice.post(`/v1/tasks/${task}/runs`, { agentId: ids.hosted }, h).expect(202)).body,
+      (await rustAlice.post(`/v1/tasks/${task}/runs`, { agentId: ids.hosted }, h).expect(202)).body,
     ).id;
     const done = await finished(attempt);
     expect(done.outcome).toBe('budget_exhausted');
@@ -445,7 +447,7 @@ describe('start a fresh run from an unpublished attempt (ADR-0161)', () => {
       .post(`/v1/tasks/${task}/runs`, { agentId: ids.hosted, startFrom: pin }, h)
       .expect(403);
     const other = await readyTask(r1.id, 'Another task');
-    const foreign = await alice
+    const foreign = await rustAlice
       .post(`/v1/tasks/${other}/runs`, { agentId: ids.hosted, startFrom: pin }, h)
       .expect(404);
     expect(foreign.body.code).toBe('not_found');
@@ -463,7 +465,7 @@ describe('start a fresh run from an unpublished attempt (ADR-0161)', () => {
     await bob
       .post(`/v1/tasks/${task}/runs`, { agentId: ids.hosted, startFrom: pin }, h)
       .expect(404);
-    const stale = await alice
+    const stale = await rustAlice
       .post(
         `/v1/tasks/${task}/runs`,
         { agentId: ids.hosted, startFrom: { ...pin, manifestDigest: `sha256:${'0'.repeat(64)}` } },
@@ -471,7 +473,7 @@ describe('start a fresh run from an unpublished attempt (ADR-0161)', () => {
       )
       .expect(412);
     expect(stale.body.code).toBe('precondition_failed');
-    await alice
+    await rustAlice
       .post(
         `/v1/tasks/${task}/runs`,
         { agentId: ids.hosted, startFrom: { ...pin, terminalSeq: pin.terminalSeq + 1 } },
@@ -508,8 +510,8 @@ describe('start a fresh run from an unpublished attempt (ADR-0161)', () => {
       return { content: 'Kept the attempt’s files and added extra.' };
     };
     const [a, b] = await Promise.all([
-      alice.post(`/v1/tasks/${task}/runs`, { agentId: ids.hosted, startFrom: pin }, h),
-      alice.post(`/v1/tasks/${task}/runs`, { agentId: ids.hosted, startFrom: pin }, h),
+      rustAlice.post(`/v1/tasks/${task}/runs`, { agentId: ids.hosted, startFrom: pin }, h),
+      rustAlice.post(`/v1/tasks/${task}/runs`, { agentId: ids.hosted, startFrom: pin }, h),
     ]);
     expect([a.status, b.status].sort()).toEqual([202, 409]);
     fresh = (a.status === 202 ? a : b).body.id as string;
@@ -590,7 +592,7 @@ describe('refusals of an attempt that cannot be reproduced or is not unpublished
     const s = await fileStart(attempt.runId);
     expect(s.source.eligible).toBe(false);
     expect(s.source.refusal?.code).toBe(expected);
-    const r = await alice
+    const r = await rustAlice
       .post(
         `/v1/tasks/${task}/runs`,
         {
@@ -708,7 +710,7 @@ describe('refusals of an attempt that cannot be reproduced or is not unpublished
     expect(pooled.reasons.find((r) => r.code === 'file_start_refused')?.message).toMatch(
       /private worker job/,
     );
-    const r = await alice
+    const r = await rustAlice
       .post(`/v1/tasks/${t}/runs`, { agentId: ids.pooled, startFrom: startFrom(s) }, h)
       .expect(409);
     expect(r.body.code).toBe('file_start_unavailable');
@@ -745,7 +747,7 @@ describe('on a private pool', () => {
       read = [...messages].reverse().find((m) => m.role === 'tool')?.content ?? '';
       return { content: 'Kept the attempt’s files.' };
     };
-    const started = await alice
+    const started = await rustAlice
       .post(`/v1/tasks/${task}/runs`, { agentId: ids.pooled, startFrom: startFrom(s) }, h)
       .expect(202);
     const done = await finished(started.body.id as string);

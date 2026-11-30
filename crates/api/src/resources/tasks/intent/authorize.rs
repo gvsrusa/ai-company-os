@@ -177,7 +177,7 @@ async fn check(
         ));
     }
     let agent = data["agentId"].as_str().ok_or(Problem::Internal)?;
-    let a = readiness::employee(&mut ctx.tx, t.try_get("company_id")?, agent).await?;
+    let a = readiness::employee(&mut ctx.tx, t.try_get("company_id")?, agent, false).await?;
     let Some(a) = a else {
         if renew && data.get("startFrom").is_some() {
             return Err(term(
@@ -192,7 +192,9 @@ async fn check(
             json!([issue("agentId", "Not an AI employee of this company.")]),
         ));
     };
-    let assessment = readiness::assess(ctx, task, t, agent, &a, pools_enabled).await?;
+    let assessment = readiness::assess(ctx, task, t, agent, &a, pools_enabled)
+        .await?
+        .preview;
     for reason in assessment["reasons"].as_array().ok_or(Problem::Internal)? {
         if reason["blocking"] == true
             && !matches!(

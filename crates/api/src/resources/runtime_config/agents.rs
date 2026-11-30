@@ -11,6 +11,19 @@ async fn usable_pool(
     pool: Option<&str>,
 ) -> Result<(), Problem> {
     let Some(pool) = pool else { return Ok(()) };
+    let status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM worker_pools WHERE id=$1::text::uuid AND company_id=$2::text::uuid",
+    )
+    .bind(pool)
+    .bind(company)
+    .fetch_optional(&mut **tx)
+    .await?;
+    pool_status(app.pools.enabled, status.as_deref())
+}
+pub(in crate::resources) fn pool_status(
+    enabled: bool,
+    status: Option<&str>,
+) -> Result<(), Problem> {
     let error = |missing, detail, message| {
         let errors = json!([issue("workerPoolId", message)]);
         if missing {
@@ -19,21 +32,14 @@ async fn usable_pool(
             Problem::ConflictFields(detail.into(), errors)
         }
     };
-    if !app.pools.enabled {
+    if !enabled {
         return Err(error(
             false,
             "Private worker pools are disabled on this deployment (WORKER_POOLS_ENABLED is not true); the agent cannot use its pool.",
             "Private worker pools are disabled on this deployment.",
         ));
     }
-    let status: Option<String> = sqlx::query_scalar(
-        "SELECT status FROM worker_pools WHERE id=$1::text::uuid AND company_id=$2::text::uuid",
-    )
-    .bind(pool)
-    .bind(company)
-    .fetch_optional(&mut **tx)
-    .await?;
-    match status.as_deref() {
+    match status {
         Some("active") => Ok(()),
         None => Err(error(
             true,

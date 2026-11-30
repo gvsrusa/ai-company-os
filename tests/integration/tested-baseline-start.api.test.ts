@@ -1,3 +1,5 @@
+import { githubRepositoryTransport } from '../support/github-transport.js';
+import { startNative, stopNative } from '../support/native-api.js';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
@@ -18,7 +20,7 @@ import { ProviderError, tenantSecretPrefix, type RepositoryService } from '@aico
 import { createPoolActivities } from '../../apps/worker/src/pool.js';
 import { createPoolClient } from '../../apps/worker/src/pool-client.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { git } from '../support/git.js';
 import {
@@ -44,7 +46,10 @@ const dockerUp = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0
 
 let db: TestDatabase;
 let api: TestApi;
+let transport: Awaited<ReturnType<typeof githubRepositoryTransport>>;
+let native: Awaited<ReturnType<typeof startNative>>;
 let worker: TestWorker;
+let rustAlice: ApiClient;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
 let bob: ApiClient; // another tenant
@@ -186,7 +191,7 @@ async function nothingStarted(taskId: string) {
   expect(r).toEqual({ runs: 0, reservations: 0, dispatches: 0, state: 'ready' });
 }
 
-const start = (taskId: string, agentId: string, baselineCheckId: string, c = alice, hh = h) =>
+const start = (taskId: string, agentId: string, baselineCheckId: string, c = rustAlice, hh = h) =>
   c.post(`/v1/tasks/${taskId}/runs`, { agentId, baselineCheckId }, hh);
 
 const finished = (runId: string) =>
@@ -237,6 +242,13 @@ beforeAll(async () => {
     .expect(200);
   const ref = `env:${tenantSecretPrefix(tenant)}TESTED_BASELINE_GH_TOKEN`;
   process.env[ref.slice(4)] = 'test-only-repo-token';
+  transport = await githubRepositoryTransport(repoFor);
+  native = await startNative(db.runtimeUrl, {
+    ...transport.env,
+    TEMPORAL_TASK_QUEUE: taskQueue,
+    WORKER_POOLS_ENABLED: 'true',
+  });
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
   connection = (
     await alice
       .post(
@@ -259,7 +271,7 @@ beforeAll(async () => {
     .post('/v1/worker-pools/heartbeat', { version: 'test-pool/1' })
     .set('Authorization', `Bearer ${pool.token}`)
     .expect(200);
-  const client = createPoolClient({
+  const poolClient = createPoolClient({
     apiUrl: `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`,
     token: pool.token!,
     version: 'test-pool/1',
@@ -274,9 +286,9 @@ beforeAll(async () => {
     concurrency: 1,
     waitSeconds: 2,
   });
-  const running = client.run();
+  const running = poolClient.run();
   stops.push(async () => {
-    client.stop();
+    poolClient.stop();
     await running;
   });
   ids.pooled = await agent('baseline-pooled', pool.id);
@@ -320,6 +332,8 @@ afterAll(async () => {
   hooks = {};
   for (const stop of stops.reverse()) await stop().catch(() => undefined);
   await worker?.stop();
+  await stopNative(native?.child);
+  await transport?.close();
   await api?.close();
   await db?.drop();
   for (const s of standIns.values()) s.remove();
@@ -339,7 +353,7 @@ describe.skipIf(!dockerUp)('a start from a tested baseline is re-checked (ADR-01
     expect(await q('SELECT 1 FROM agent_runs WHERE task_id = $1', [ids.otherTask])).toHaveLength(0);
     // An unknown check id is not found either; the body is strict.
     await start(taskId, ids.hosted!, randomUUID()).expect(404);
-    await alice
+    await rustAlice
       .post(
         `/v1/tasks/${taskId}/runs`,
         { agentId: ids.hosted, baselineCheckId: passed.id, baselineSha: passed.commitSha },
@@ -407,7 +421,7 @@ describe.skipIf(!dockerUp)('a start from a tested baseline is re-checked (ADR-01
     // The ordinary start stays available on the failing baseline.
     script = () => ({ content: 'Nothing to change.' });
     const plain = AgentRun.parse(
-      (await alice.post(`/v1/tasks/${brokenTask}/runs`, { agentId: ids.hosted }, h).expect(202))
+      (await rustAlice.post(`/v1/tasks/${brokenTask}/runs`, { agentId: ids.hosted }, h).expect(202))
         .body,
     );
     expect(plain).toMatchObject({ baselineCheckId: null, baselineSha: null });
@@ -440,7 +454,7 @@ describe.skipIf(!dockerUp)('a start from a tested baseline is re-checked (ADR-01
           : { content: 'Changed add.' };
       const run = AgentRun.parse(
         (
-          await alice
+          await rustAlice
             .post(
               `/v1/tasks/${taskId}/runs`,
               { agentId, baselineCheckId: passed.id, expectedRepositoryId: id },

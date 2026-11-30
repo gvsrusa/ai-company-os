@@ -42,6 +42,7 @@ import { startOllamaStub, type OllamaStub } from '../support/ollama-stub.js';
 let db: TestDatabase;
 let api: TestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
+let rustAlice: ApiClient;
 let apiUrl: string;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -149,6 +150,7 @@ beforeAll(async () => {
     TEMPORAL_TASK_QUEUE: taskQueue,
     WORKER_POOLS_ENABLED: 'true',
   });
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db, { taskQueue });
   await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
   apiUrl = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
@@ -228,7 +230,7 @@ describe('private worker version before a run (ADR-0123)', () => {
     expect(versionReasons(await preview(t, a, carol))[0]?.code).toBe('pool_worker_outdated');
 
     const before = await counts();
-    const start = await alice.post(`/v1/tasks/${t}/runs`, { agentId: a }, h).expect(409);
+    const start = await rustAlice.post(`/v1/tasks/${t}/runs`, { agentId: a }, h).expect(409);
     expect(start.body.code).toBe('pool_worker_outdated');
     expect(start.body.detail).toContain('reported aicos-private-worker/0.2.9');
     expect(start.body.detail).toContain('older than aicos-private-worker/0.4.0');
@@ -304,7 +306,7 @@ describe('private worker version before a run (ADR-0123)', () => {
     expect((await preview(t, a)).ready).toBe(true);
     stub.reset();
     const queued = AgentRun.parse(
-      (await alice.post(`/v1/tasks/${t}/runs`, { agentId: a }, h).expect(202)).body,
+      (await rustAlice.post(`/v1/tasks/${t}/runs`, { agentId: a }, h).expect(202)).body,
     );
     // Another worker of the pool, an old build with an unrecognized version, leases the job.
     const client = createPoolClient({

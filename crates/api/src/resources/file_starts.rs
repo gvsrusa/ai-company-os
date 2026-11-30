@@ -21,7 +21,7 @@ struct Source {
     files: Vec<Value>,
     total_bytes: i64,
     #[serde(skip)]
-    artifacts: Vec<(String, String)>,
+    revisions: Vec<(Option<String>, i32)>,
     manifest_digest: Option<String>,
     last_test: Option<Value>,
 }
@@ -127,9 +127,6 @@ async fn resolve(tx: &mut Tx, run: &str, row: PgRow) -> Result<Source, Problem> 
                 return Ok(missing(source));
             };
             mismatch |= !v.try_get::<bool, _>("verified")?;
-            source
-                .artifacts
-                .push((v.try_get("artifact_id")?, path.to_owned()));
             size
         };
         let mut file = json!({"path":path,"sha256":sha,"bytes":bytes});
@@ -138,6 +135,9 @@ async fn resolve(tx: &mut Tx, run: &str, row: PgRow) -> Result<Source, Problem> 
         }
         file["writes"] = json!(v.try_get::<i64, _>("writes")?);
         file["lastSeq"] = json!(v.try_get::<Option<i32>, _>("seq")?);
+        source
+            .revisions
+            .push((v.try_get("artifact_id")?, v.try_get("source_seq")?));
         source.files.push(file);
         total += i64::from(bytes);
         hash.update(path.as_bytes());
@@ -184,6 +184,11 @@ pub(super) struct PinnedSource {
     pub(super) digest: String,
     pub(super) base_sha: String,
     pub(super) files: usize,
+    rows: Vec<Value>,
+    revisions: Vec<(Option<String>, i32)>,
+    total_bytes: i64,
+    terminal_type: String,
+    repository: String,
 }
 
 pub(super) enum Choice {
@@ -233,7 +238,14 @@ pub(super) async fn choice(
         return Ok(Choice::Refused("The task was sent back to continue from a reviewed pull request; the next run starts there, not from these files.".into()));
     }
     if pool {
-        let (ids, paths): (Vec<_>, Vec<_>) = source.artifacts.into_iter().unzip();
+        let mut ids = vec![];
+        let mut paths = vec![];
+        for ((id, _), file) in source.revisions.iter().zip(&source.files) {
+            if let Some(id) = id {
+                ids.push(id.as_str());
+                paths.push(file["path"].as_str().ok_or(Problem::Internal)?);
+            }
+        }
         let mut bytes:i64=sqlx::query_scalar("SELECT coalesce(sum(octet_length(json_build_object('path',m.path,'content',convert_from(a.bytes,'UTF8'))::text)+1),0)::bigint
             FROM unnest($1::text[]::uuid[],$2::text[]) m(id,path) JOIN artifacts a ON a.id=m.id")
             .bind(ids).bind(paths).fetch_one(&mut **tx).await?;
@@ -247,6 +259,15 @@ pub(super) async fn choice(
         }
     }
     Ok(Choice::Eligible(PinnedSource {
+        terminal_type: source
+            .terminal
+            .as_ref()
+            .and_then(|t| t["type"].as_str())
+            .ok_or(Problem::Internal)?
+            .into(),
+        total_bytes: source.total_bytes,
+        revisions: source.revisions,
+        repository: source.repository_id.ok_or(Problem::Internal)?,
         terminal_seq: source
             .terminal
             .and_then(|t| t["seq"].as_i64())
@@ -255,7 +276,42 @@ pub(super) async fn choice(
         digest: source.manifest_digest.ok_or(Problem::Internal)?,
         base_sha: source.base_sha.ok_or(Problem::Internal)?,
         files: source.files.len(),
+        rows: source.files,
     }))
+}
+
+impl PinnedSource {
+    pub(super) async fn copy_to_run(
+        &self,
+        tx: &mut Tx,
+        c: &change::Change<'_>,
+        company: &str,
+        task: &str,
+        source: &str,
+    ) -> Result<(), Problem> {
+        sqlx::query("INSERT INTO run_file_starts(tenant_id,company_id,task_id,run_id,source_run_id,source_terminal_seq,source_terminal_type,repository_id,base_sha,manifest_digest,file_count,total_bytes,created_by)
+            VALUES ($1::text::uuid,$2::text::uuid,$3::text::uuid,$4::text::uuid,$5::text::uuid,$6,$7,$8::text::uuid,$9,$10,$11,$12,$13::text::uuid)")
+            .bind(c.tenant).bind(company).bind(task).bind(c.key).bind(source).bind(self.terminal_seq).bind(&self.terminal_type).bind(&self.repository)
+            .bind(&self.base_sha).bind(&self.digest).bind(self.files as i32).bind(self.total_bytes as i32).bind(c.user).execute(&mut **tx).await?;
+        for (ordinal, (file, (artifact, seq))) in self.rows.iter().zip(&self.revisions).enumerate()
+        {
+            let sha = file["sha256"].as_str().ok_or(Problem::Internal)?;
+            let copy: Option<String> = if let Some(id) = artifact {
+                Some(sqlx::query_scalar("INSERT INTO artifacts(tenant_id,company_id,kind,content_type,sha256,size_bytes,bytes,run_id)
+                        SELECT tenant_id,company_id,'file_content',content_type,sha256,size_bytes,bytes,$1::text::uuid FROM artifacts
+                        WHERE tenant_id=$2::text::uuid AND run_id=$3::text::uuid AND id=$4::text::uuid AND sha256=$5 RETURNING id::text")
+                    .bind(c.key).bind(c.tenant).bind(source).bind(id).bind(sha).fetch_optional(&mut **tx).await?
+                    .ok_or(Problem::RunTerm{code:"file_start_unavailable",detail:"The stored content of a final file of this run is missing.".into(),renewal_field:None})?)
+            } else {
+                None
+            };
+            sqlx::query("INSERT INTO run_file_start_files(tenant_id,company_id,run_id,ordinal,path,sha256,size_bytes,source_seq,source_artifact_id,artifact_id,deleted)
+                    VALUES($1::text::uuid,$2::text::uuid,$3::text::uuid,$4,$5,$6,$7,$8,$9::text::uuid,$10::text::uuid,$11)")
+                .bind(c.tenant).bind(company).bind(c.key).bind(ordinal as i32).bind(file["path"].as_str().ok_or(Problem::Internal)?)
+                .bind(sha).bind(file["bytes"].as_i64().ok_or(Problem::Internal)? as i32).bind(seq).bind(artifact).bind(copy).bind(file["deleted"]==true).execute(&mut **tx).await?;
+        }
+        Ok(())
+    }
 }
 
 async fn describe(
