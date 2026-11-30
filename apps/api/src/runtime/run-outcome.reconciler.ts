@@ -67,7 +67,7 @@ type Trx = Transaction<Schema>;
  */
 export async function moveTaskIfCurrentRun(
   trx: Trx,
-  ended: { task_id: string; created_at: Date },
+  ended: { task_id: string },
   runId: string,
   nextTask: 'failed' | 'ready',
 ): Promise<boolean> {
@@ -82,8 +82,9 @@ export async function moveTaskIfCurrentRun(
           selectFrom('agent_runs as n')
             .select('n.id')
             .where('n.task_id', '=', ended.task_id)
-            .where('n.id', '<>', runId)
-            .where('n.created_at', '>', ended.created_at),
+            .where(
+              sql<boolean>`(n.created_at, n.id) > (SELECT r.created_at, r.id FROM agent_runs r WHERE r.id = ${runId}::uuid)`,
+            ),
         ),
       ),
     )

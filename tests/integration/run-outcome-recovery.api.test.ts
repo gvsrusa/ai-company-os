@@ -9,9 +9,11 @@ import { createActivities } from '../../apps/worker/src/activities.js';
 import { modelRegistry } from '../../apps/worker/src/models.js';
 import { RuntimeService, type Ctx } from '../../apps/api/src/runtime/runtime.service.js';
 import { RunOutcomeReconciler } from '../../apps/api/src/runtime/run-outcome.reconciler.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { pgUrl } from '../support/env.js';
 import {
+  client,
   createTenant,
   startApi,
   TEST_ENVELOPE_KEY,
@@ -35,6 +37,8 @@ import {
  * whose workflow does not exist.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
+const migrated = new Map<ApiClient, ApiClient>();
 let api: TestApi;
 let worker: TestWorker;
 let alice: ApiClient; // owner
@@ -166,12 +170,17 @@ const closeOut = (runId: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, () => model);
   alice = await api.as('alice@alpha.test');
+  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   dave = await api.as('dave@alpha.test');
+  migrated.set(dave, client(native.publicUrl, 'dave@alpha.test'));
   carol = await api.as('carol@alpha.test');
+  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
   bob = await api.as('bob@beta.test');
+  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   tenant = await createTenant(alice, 'outcome-tenant');
   for (const [who, role] of [
     [dave, 'member'],
@@ -224,6 +233,7 @@ afterAll(async () => {
       .terminate('test cleanup')
       .catch(() => undefined);
   await worker?.stop();
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -298,7 +308,7 @@ describe('a workflow terminated after its first recorded activity', () => {
     expect(outbox[0]!.payload).toMatchObject({ outcome: 'failed', recovered: true, taskId });
 
     const check = RunOutcomeCheck.parse(
-      (await alice.get(`/v1/agent-runs/${runId}/outcome-check`, h).expect(200)).body,
+      await compareApiRead(migrated.get(alice)!, alice, `/v1/agent-runs/${runId}/outcome-check`, h),
     );
     expect(check).toMatchObject({ state: 'recovered', workflowStatus: 'TERMINATED', checks: 1 });
     expect(check.nextCheckAt).toBeNull();
@@ -335,13 +345,14 @@ describe('a workflow terminated after its first recorded activity', () => {
   });
 
   it('is readable by members and auditors only in its own tenant', async () => {
-    await dave.get(`/v1/agent-runs/${runId}/outcome-check`, h).expect(200);
-    await carol.get(`/v1/agent-runs/${runId}/outcome-check`, h).expect(200);
+    await migrated.get(dave)!.get(`/v1/agent-runs/${runId}/outcome-check`, h).expect(200);
+    await migrated.get(carol)!.get(`/v1/agent-runs/${runId}/outcome-check`, h).expect(200);
     // Another tenant (and a non-member using this tenant's header) never sees it.
-    await bob
+    await migrated
+      .get(bob)!
       .get(`/v1/agent-runs/${runId}/outcome-check`, { 'X-Tenant-Id': bobTenant })
       .expect(404);
-    await bob.get(`/v1/agent-runs/${runId}/outcome-check`, h).expect(404);
+    await migrated.get(bob)!.get(`/v1/agent-runs/${runId}/outcome-check`, h).expect(404);
     const other = await withTenantTx(
       api.deps.db,
       { tenantId: bobTenant, userId: (await bob.get('/v1/me').expect(200)).body.id },
@@ -407,7 +418,7 @@ describe('a healthy long-running workflow', () => {
     // Watching means not due: a pass leaves it alone.
     expect((await reconciler().runOnce({ firstCheckAfterSeconds: 0 })).claimed).toBe(0);
     const check = RunOutcomeCheck.parse(
-      (await alice.get(`/v1/agent-runs/${r.id}/outcome-check`, h).expect(200)).body,
+      await compareApiRead(migrated.get(alice)!, alice, `/v1/agent-runs/${r.id}/outcome-check`, h),
     );
     expect(check).toMatchObject({ state: 'watching', workflowStatus: 'RUNNING' });
     expect(check.nextCheckAt).not.toBeNull();
@@ -417,7 +428,12 @@ describe('a healthy long-running workflow', () => {
     expect(await terminalEvents(r.id)).toHaveLength(1);
     expect(
       RunOutcomeCheck.parse(
-        (await alice.get(`/v1/agent-runs/${r.id}/outcome-check`, h).expect(200)).body,
+        await compareApiRead(
+          migrated.get(alice)!,
+          alice,
+          `/v1/agent-runs/${r.id}/outcome-check`,
+          h,
+        ),
       ),
     ).toMatchObject({ state: 'closed', nextCheckAt: null });
   });
@@ -439,7 +455,7 @@ describe('when the outcome cannot be known', () => {
     expect((await task(taskId)).state).toBe('running');
     expect(await terminalEvents(runId)).toHaveLength(0);
     const check = RunOutcomeCheck.parse(
-      (await alice.get(`/v1/agent-runs/${runId}/outcome-check`, h).expect(200)).body,
+      await compareApiRead(migrated.get(alice)!, alice, `/v1/agent-runs/${runId}/outcome-check`, h),
     );
     expect(check).toMatchObject({ state: 'unknown', workflowStatus: 'UNREACHABLE', checks: 1 });
     expect(check.detail).toMatch(/could not be asked/);
@@ -460,7 +476,7 @@ describe('when the outcome cannot be known', () => {
     expect(row).toMatchObject({ state: 'unknown', workflow_status: 'NOT_FOUND' });
     expect(row!.next_check_at.getTime()).toBeGreaterThan(Date.now() + 30 * 60_000);
     const check = RunOutcomeCheck.parse(
-      (await alice.get(`/v1/agent-runs/${runId}/outcome-check`, h).expect(200)).body,
+      await compareApiRead(migrated.get(alice)!, alice, `/v1/agent-runs/${runId}/outcome-check`, h),
     );
     expect(check.detail).toMatch(/no history of this workflow/);
     await reconciler().runOnce({ firstCheckAfterSeconds: 0 });

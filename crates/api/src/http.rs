@@ -157,6 +157,7 @@ pub enum Problem {
     ArtifactAmbiguous(String, Vec<serde_json::Value>),
     ResourceConflict(&'static str),
     LifecycleConflict(String),
+    OutcomeKnown(String),
     SlugTaken(&'static str),
     FirstProjectExists,
     BlueprintPlanChanged,
@@ -269,6 +270,11 @@ impl Problem {
             Self::ArtifactAmbiguous(detail, _) => {
                 (StatusCode::CONFLICT, "artifact_ambiguous", detail.as_str())
             }
+            Self::OutcomeKnown(detail) => (
+                StatusCode::CONFLICT,
+                "run_outcome_not_unknown",
+                detail.as_str(),
+            ),
             Self::LifecycleConflict(detail) => (StatusCode::CONFLICT, "conflict", detail.as_str()),
             Self::ResourceConflict(detail) | Self::SlugTaken(detail) => {
                 (StatusCode::CONFLICT, "conflict", *detail)

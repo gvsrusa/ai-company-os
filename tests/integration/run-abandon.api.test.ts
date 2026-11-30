@@ -15,9 +15,11 @@ import { createActivities } from '../../apps/worker/src/activities.js';
 import { modelRegistry } from '../../apps/worker/src/models.js';
 import { RuntimeService, type Ctx } from '../../apps/api/src/runtime/runtime.service.js';
 import { RunOutcomeReconciler } from '../../apps/api/src/runtime/run-outcome.reconciler.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { pgUrl } from '../support/env.js';
 import {
+  client,
   createTenant,
   startApi,
   TEST_ENVELOPE_KEY,
@@ -36,6 +38,8 @@ import { ScriptedModel, startTestWorker, waitForRun, type TestWorker } from '../
  * never existed. "Unreachable" is a real client pointed at a closed port.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
+const migrated = new Map<ApiClient, ApiClient>();
 let api: TestApi;
 let worker: TestWorker;
 let alice: ApiClient; // owner
@@ -169,14 +173,16 @@ async function until(f: () => Promise<boolean>, what: string, timeoutMs = 40_000
 }
 const review = async (c: ApiClient, runId: string) =>
   RunAbandonmentReview.parse(
-    (await c.get(`/v1/agent-runs/${runId}/abandonment`, h).expect(200)).body,
+    await compareApiRead(migrated.get(c)!, c, `/v1/agent-runs/${runId}/abandonment`, h),
   );
 const abandon = (c: ApiClient, runId: string, checkRevision: number, extra: object = {}) =>
-  c.post(
-    `/v1/agent-runs/${runId}/abandon`,
-    { runId, checkRevision, reason: 'Temporal history expired; work is lost.', ...extra },
-    h,
-  );
+  migrated
+    .get(c)!
+    .post(
+      `/v1/agent-runs/${runId}/abandon`,
+      { runId, checkRevision, reason: 'Temporal history expired; work is lost.', ...extra },
+      h,
+    );
 
 /** A committed run whose hand-off is settled as started; no workflow was ever started for it. */
 async function settledRun(title: string) {
@@ -203,12 +209,17 @@ async function closable(title: string) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, () => model);
   alice = await api.as('alice@alpha.test');
+  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   dave = await api.as('dave@alpha.test');
+  migrated.set(dave, client(native.publicUrl, 'dave@alpha.test'));
   carol = await api.as('carol@alpha.test');
+  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
   bob = await api.as('bob@beta.test');
+  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   tenant = await createTenant(alice, 'abandon-tenant');
   for (const [who, role] of [
     [dave, 'member'],
@@ -261,6 +272,7 @@ afterAll(async () => {
       .terminate('test cleanup')
       .catch(() => undefined);
   await worker?.stop();
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -354,7 +366,7 @@ describe('closing a fenced run whose history is missing, with a paid call outsta
 
     // The observation stays unknown; the decision is shown beside it, and nothing re-checks it.
     const check = RunOutcomeCheck.parse(
-      (await alice.get(`/v1/agent-runs/${runId}/outcome-check`, h).expect(200)).body,
+      await compareApiRead(migrated.get(alice)!, alice, `/v1/agent-runs/${runId}/outcome-check`, h),
     );
     expect(check).toMatchObject({
       state: 'abandoned',
@@ -461,7 +473,8 @@ describe('refusals', () => {
     const res = await abandon(alice, c.runId, c.revision).expect(412);
     expect(res.body.code).toBe('precondition_failed');
     const other = await settledRun('Other');
-    await alice
+    await migrated
+      .get(alice)!
       .post(
         `/v1/agent-runs/${c.runId}/abandon`,
         { runId: other.runId, checkRevision: c.revision + 1, reason: 'wrong run' },
@@ -481,14 +494,16 @@ describe('refusals', () => {
     await abandon(dave, c.runId, c.revision).expect(403);
     await abandon(carol, c.runId, c.revision).expect(403);
     await abandon(bob, c.runId, c.revision).expect(404);
-    await bob
+    await migrated
+      .get(bob)!
       .post(
         `/v1/agent-runs/${c.runId}/abandon`,
         { runId: c.runId, checkRevision: c.revision, reason: 'x' },
         { 'X-Tenant-Id': bobTenant },
       )
       .expect(404);
-    await bob
+    await migrated
+      .get(bob)!
       .get(`/v1/agent-runs/${c.runId}/abandonment`, { 'X-Tenant-Id': bobTenant })
       .expect(404);
     // RLS, below the route: a member cannot record a decision or close the check, and an owner
@@ -628,7 +643,12 @@ describe('races and stale runs', () => {
         expect((await run(s.runId)).state).toBe('failed');
         expect(
           RunOutcomeCheck.parse(
-            (await alice.get(`/v1/agent-runs/${s.runId}/outcome-check`, h).expect(200)).body,
+            await compareApiRead(
+              migrated.get(alice)!,
+              alice,
+              `/v1/agent-runs/${s.runId}/outcome-check`,
+              h,
+            ),
           ).state,
         ).toBe('abandoned');
       } else {
@@ -640,37 +660,40 @@ describe('races and stale runs', () => {
     }
   });
 
-  it('an older run whose task has a newer run ends without moving the task', async () => {
-    const c = await closable('Superseded');
-    const cols = (
-      await db.su.query<{ column_name: string }>(
-        `SELECT column_name FROM information_schema.columns
+  it.each([false, true])(
+    'an older run ends without moving the newer run’s task (equal timestamps %s)',
+    async (tied) => {
+      const c = await closable('Superseded');
+      const cols = (
+        await db.su.query<{ column_name: string }>(
+          `SELECT column_name FROM information_schema.columns
           WHERE table_schema = 'public' AND table_name = 'agent_runs' ORDER BY ordinal_position`,
-      )
-    ).rows.map((x) => x.column_name);
-    const override: Record<string, string> = {
-      id: 'gen_random_uuid()',
-      workflow_id: `'agent-run-newer-' || gen_random_uuid()::text`,
-      state: `'failed'`,
-      outcome: `'dispatch_failed'`,
-      ended_at: `now() + interval '1 second'`,
-      created_at: `now() + interval '1 second'`,
-      failure_reason: `'newer run'`,
-      cancel_requested_at: 'NULL',
-      cancel_requested_by: 'NULL',
-    };
-    await db.su.query(
-      `INSERT INTO agent_runs (${cols.join(', ')})
+        )
+      ).rows.map((x) => x.column_name);
+      const override: Record<string, string> = {
+        id: tied ? "'ffffffff-ffff-4fff-bfff-ffffffffffff'::uuid" : 'gen_random_uuid()',
+        workflow_id: `'agent-run-newer-' || gen_random_uuid()::text`,
+        state: `'failed'`,
+        outcome: `'dispatch_failed'`,
+        ended_at: `now() + interval '1 second'`,
+        created_at: tied ? 'created_at' : `now() + interval '1 second'`,
+        failure_reason: `'newer run'`,
+        cancel_requested_at: 'NULL',
+        cancel_requested_by: 'NULL',
+      };
+      await db.su.query(
+        `INSERT INTO agent_runs (${cols.join(', ')})
        SELECT ${cols.map((x) => override[x] ?? x).join(', ')} FROM agent_runs WHERE id = $1`,
-      [c.runId],
-    );
-    await abandon(alice, c.runId, c.revision).expect(200);
-    expect((await run(c.runId)).state).toBe('failed');
-    expect(await terminalEvents(c.runId)).toHaveLength(1);
-    expect((await task(c.taskId)).state).toBe('running');
-    expect(await moves(c.taskId)).toEqual([]);
-    expect((await audits(c.runId))[0]!.event_metadata).toMatchObject({ taskMoved: false });
-  });
+        [c.runId],
+      );
+      await abandon(alice, c.runId, c.revision).expect(200);
+      expect((await run(c.runId)).state).toBe('failed');
+      expect(await terminalEvents(c.runId)).toHaveLength(1);
+      expect((await task(c.taskId)).state).toBe('running');
+      expect(await moves(c.taskId)).toEqual([]);
+      expect((await audits(c.runId))[0]!.event_metadata).toMatchObject({ taskMoved: false });
+    },
+  );
 
   it('a run whose task moved on ends without moving the task back', async () => {
     const c = await closable('Moved on');

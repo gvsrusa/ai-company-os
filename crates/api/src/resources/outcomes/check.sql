@@ -1,0 +1,8 @@
+SELECT json_build_object('runId',c.run_id,
+    'state',CASE WHEN r.state NOT IN ('queued','running') AND c.state IN ('watching','unknown') THEN 'closed' ELSE c.state END,
+    'workflowStatus',c.workflow_status,'detail',c.detail,'checks',c.checks,
+    'firstCheckedAt',to_char(c.first_checked_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+    'lastCheckedAt',to_char(c.last_checked_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+    'nextCheckAt',CASE WHEN r.state IN ('queued','running') THEN to_char(c.next_check_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') END,
+    'recoveredAt',to_char(c.recovered_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+    'revision',c.revision,'abandonment',
