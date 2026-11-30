@@ -2,7 +2,8 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { BlueprintPlan, BlueprintVersionSummary, InvitationCreated } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 
 /**
  * ADR-0154: a blueprint is applied exactly as the founder previewed it. The dry run returns a
@@ -12,6 +13,8 @@ import { createTenant, startApi, type ApiClient, type TestApi } from '../support
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let nativeOwner: ApiClient;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
 let bob: ApiClient; // owner of another tenant
@@ -37,7 +40,7 @@ const applyWith = (
   planDigest: string,
   versionId = version,
   allowWeakerPolicies = false,
-  as: ApiClient = alice,
+  as: ApiClient = nativeOwner,
 ) => as.post(path(companyId), { versionId, allowWeakerPolicies, planDigest }, h);
 const count = async (table: string, companyId: string) =>
   (
@@ -71,6 +74,8 @@ const setMergePolicy = (companyId: string, requiredApprovals: number) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
+  nativeOwner = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -106,6 +111,7 @@ beforeAll(async () => {
   version2 = await capture();
 }, 120_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -129,6 +135,29 @@ describe('confirmed blueprint plans (ADR-0154)', () => {
     const r = await alice.post(path(t), { versionId: version }, h).expect(400);
     expect(r.body.code).toBe('validation_failed');
     await untouched(t);
+  });
+
+  it('matches validation errors and replays an applied confirmation across servers', async () => {
+    const target = await company('bp-c-replay');
+    for (const body of [
+      { versionId: version },
+      { versionId: 'no', dryRun: true, planDigest: 'broken' },
+      { dryRun: 'yes', versionId: version },
+      { versionId: version, extra: true },
+    ]) {
+      const [a, b] = await Promise.all([
+        alice.post(path(target), body, h).expect(400),
+        nativeOwner.post(path(target), body, h).expect(400),
+      ]);
+      expect(b.body.errors).toEqual(a.body.errors);
+    }
+    const plan = await preview(target);
+    const body = { versionId: version, planDigest: plan.planDigest };
+    const headers = { ...h, 'Idempotency-Key': 'apply-confirmed-blueprint' };
+    const result = await nativeOwner.post(path(target), body, headers).expect(201);
+    const replay = await alice.post(path(target), body, headers).expect(201);
+    expect(replay.body).toEqual(result.body);
+    expect(await count('blueprint_applications', target)).toBe(1);
   });
 
   it('the weaker-policy choice is part of the preview: toggling it needs a new preview', async () => {
@@ -243,7 +272,7 @@ describe('confirmed blueprint plans (ADR-0154)', () => {
     const plan = await preview(t);
     const [a, b] = await Promise.all([
       applyWith(t, plan.planDigest),
-      applyWith(t, plan.planDigest),
+      applyWith(t, plan.planDigest, version, false, alice),
     ]);
     expect([a.status, b.status].sort()).toEqual([201, 409]);
     expect([a, b].find((r) => r.status === 409)!.body.code).toBe('blueprint_plan_changed');

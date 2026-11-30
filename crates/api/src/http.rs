@@ -151,6 +151,8 @@ pub enum Problem {
     LifecycleConflict(String),
     SlugTaken(&'static str),
     FirstProjectExists,
+    BlueprintPlanChanged,
+    BlueprintConflicts(String, serde_json::Value),
     KeyReuse,
     Throttled,
 }
@@ -229,6 +231,14 @@ impl Problem {
             Self::LifecycleConflict(detail) => (StatusCode::CONFLICT, "conflict", detail.as_str()),
             Self::ResourceConflict(detail) | Self::SlugTaken(detail) => {
                 (StatusCode::CONFLICT, "conflict", *detail)
+            }
+            Self::BlueprintPlanChanged => (
+                StatusCode::CONFLICT,
+                "blueprint_plan_changed",
+                "The plan for this company changed since it was previewed, or the confirmation is for another company, version or policy choice. Nothing was changed; preview the plan again and confirm that version.",
+            ),
+            Self::BlueprintConflicts(detail, _) => {
+                (StatusCode::CONFLICT, "conflict", detail.as_str())
             }
             Self::FirstProjectExists => (
                 StatusCode::CONFLICT,
@@ -316,7 +326,10 @@ impl Problem {
         if matches!(self, Self::InvalidTenant) {
             body["errors"] = json!([{"path":"tenantId","message":"must be a UUID"}]);
         }
-        if let Self::InvalidInput(_, errors) | Self::ValidationDetail(_, errors) = &self {
+        if let Self::InvalidInput(_, errors)
+        | Self::ValidationDetail(_, errors)
+        | Self::BlueprintConflicts(_, errors) = &self
+        {
             body["errors"] = errors.clone();
         }
         if matches!(self, Self::SlugTaken(_)) {

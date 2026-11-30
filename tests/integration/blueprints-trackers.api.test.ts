@@ -245,7 +245,7 @@ describe('blueprints (ORG-006)', () => {
   const previewDigest = async (
     companyId: string,
     versionId: string,
-    as: ApiClient = alice,
+    as: ApiClient = blueprintOwner,
     hh = h,
     allowWeakerPolicies = false,
   ) => {
@@ -261,7 +261,7 @@ describe('blueprints (ORG-006)', () => {
     companyId: string,
     versionId: string,
     dryRun = false,
-    as: ApiClient = alice,
+    as: ApiClient = blueprintOwner,
     hh = h,
   ) => ({
     expect: async (status: number) =>
@@ -491,6 +491,15 @@ describe('blueprints (ORG-006)', () => {
       conflicts: 0,
       applicationId: null,
     });
+    const mirror = await alice
+      .post(applyPath(ids.target), { versionId: ids.version, dryRun: true }, h)
+      .expect(200);
+    expect(mirror.body).toEqual(plan);
+    const nativePreview = await blueprintOwner
+      .post(applyPath(ids.target), { versionId: ids.version, dryRun: true }, h)
+      .expect(200);
+    expect(nativePreview.text).toBe(mirror.text);
+    expect(nativePreview.headers.etag).toBe(mirror.headers.etag);
     expect(plan.items.every((i) => i.action === 'create' && i.id === null)).toBe(true);
     expect(await count('departments', ids.target)).toBe(0);
     expect(await count('blueprint_applications', ids.target)).toBe(0);
@@ -501,7 +510,14 @@ describe('blueprints (ORG-006)', () => {
 
   it('applies in one transaction and re-applying creates nothing', async () => {
     const plan = BlueprintPlan.parse(
-      (await apply(ids.target!, ids.version!, false, carol).expect(201)).body,
+      (
+        await apply(
+          ids.target!,
+          ids.version!,
+          false,
+          client(native.publicUrl, 'carol@alpha.test'),
+        ).expect(201)
+      ).body,
     );
     expect(plan).toMatchObject({ dryRun: false, created: 10, present: 0 });
     expect(plan.applicationId).toEqual(expect.any(String));

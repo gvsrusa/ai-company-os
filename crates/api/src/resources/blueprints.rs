@@ -1,5 +1,8 @@
+mod apply;
 mod capture;
 mod content;
+mod install;
+mod plan;
 
 use super::{Tx, change::Change, ensure_company, input, scope, uuid_param};
 use crate::{
@@ -20,6 +23,10 @@ use sqlx::{Row, postgres::PgRow};
 
 pub fn router() -> Router<App> {
     Router::new()
+        .route(
+            "/v1/companies/{company_id}/apply-blueprint",
+            post(apply::handler),
+        )
         .route(
             "/v1/companies/{company_id}/blueprints/{blueprint_id}/versions",
             post(capture::handler),

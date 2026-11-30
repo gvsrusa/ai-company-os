@@ -34,6 +34,20 @@ static ROUTE: LazyLock<Regex> =
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
     Option::deserialize(d)
 }
+// PostgreSQL JSONB can spell a whole number as 1.0 in an older capture.
+fn integer<'de, D: Deserializer<'de>, T: TryFrom<u64>>(d: D) -> Result<T, D::Error> {
+    use serde::de::Error;
+    let n = serde_json::Number::deserialize(d)?;
+    let value = n
+        .as_u64()
+        .or_else(|| {
+            let f = n.as_f64()?;
+            (f.is_finite() && f.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(&f))
+                .then_some(f as u64)
+        })
+        .ok_or_else(|| D::Error::custom("expected a nonnegative integer"))?;
+    T::try_from(value).map_err(|_| D::Error::custom("blueprint integer exceeds supported range"))
+}
 fn default_cost() -> u64 {
     1_000_000
 }
@@ -47,89 +61,97 @@ fn none() -> String {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Content {
-    format: u8,
-    departments: Vec<Department>,
-    agents: Vec<Agent>,
+    #[serde(deserialize_with = "integer")]
+    pub(super) format: u8,
+    pub(super) departments: Vec<Department>,
+    pub(super) agents: Vec<Agent>,
     #[serde(deserialize_with = "present")]
-    execution_policy: Option<Execution>,
-    approval_policies: Vec<Approval>,
-    projects: Vec<Project>,
+    pub(super) execution_policy: Option<Execution>,
+    pub(super) approval_policies: Vec<Approval>,
+    pub(super) projects: Vec<Project>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Department {
-    key: String,
-    slug: String,
-    name: String,
+pub(super) struct Department {
+    pub(super) key: String,
+    pub(super) slug: String,
+    pub(super) name: String,
     #[serde(deserialize_with = "present")]
-    parent_key: Option<String>,
+    pub(super) parent_key: Option<String>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Agent {
-    key: String,
-    slug: String,
-    name: String,
-    role_title: String,
-    instructions: String,
-    allowed_tools: Vec<String>,
-    model_routes: Vec<String>,
-    design_role: String,
+pub(super) struct Agent {
+    pub(super) key: String,
+    pub(super) slug: String,
+    pub(super) name: String,
+    pub(super) role_title: String,
+    pub(super) instructions: String,
+    pub(super) allowed_tools: Vec<String>,
+    pub(super) model_routes: Vec<String>,
+    pub(super) design_role: String,
     #[serde(deserialize_with = "present")]
-    department_key: Option<String>,
+    pub(super) department_key: Option<String>,
     #[serde(deserialize_with = "present")]
-    reports_to_key: Option<String>,
+    pub(super) reports_to_key: Option<String>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Execution {
-    allowed_tools: Vec<String>,
-    allowed_model_routes: Vec<String>,
-    max_steps: u64,
-    max_tool_calls: u64,
-    max_total_tokens: u64,
-    max_duration_seconds: u64,
+pub(super) struct Execution {
+    pub(super) allowed_tools: Vec<String>,
+    pub(super) allowed_model_routes: Vec<String>,
+    #[serde(deserialize_with = "integer")]
+    pub(super) max_steps: u64,
+    #[serde(deserialize_with = "integer")]
+    pub(super) max_tool_calls: u64,
+    #[serde(deserialize_with = "integer")]
+    pub(super) max_total_tokens: u64,
+    #[serde(deserialize_with = "integer")]
+    pub(super) max_duration_seconds: u64,
     #[serde(default = "default_cost")]
-    max_cost_micros: u64,
+    #[serde(deserialize_with = "integer")]
+    pub(super) max_cost_micros: u64,
     #[serde(default = "ordered")]
-    routing: String,
+    pub(super) routing: String,
     #[serde(default = "none")]
-    sandbox_network: String,
+    pub(super) sandbox_network: String,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Approval {
-    action: String,
-    required_approvals: u64,
-    approver_role: String,
-    expires_after_hours: u64,
+pub(super) struct Approval {
+    pub(super) action: String,
+    #[serde(deserialize_with = "integer")]
+    pub(super) required_approvals: u64,
+    pub(super) approver_role: String,
+    #[serde(deserialize_with = "integer")]
+    pub(super) expires_after_hours: u64,
     #[serde(deserialize_with = "present")]
-    gated_environments: Option<Vec<String>>,
+    pub(super) gated_environments: Option<Vec<String>>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Project {
-    key: String,
-    slug: String,
-    name: String,
-    description: String,
-    requirements: Vec<Requirement>,
-    tasks: Vec<Task>,
+pub(super) struct Project {
+    pub(super) key: String,
+    pub(super) slug: String,
+    pub(super) name: String,
+    pub(super) description: String,
+    pub(super) requirements: Vec<Requirement>,
+    pub(super) tasks: Vec<Task>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Requirement {
-    key: String,
-    statement: String,
-    rationale: String,
+pub(super) struct Requirement {
+    pub(super) key: String,
+    pub(super) statement: String,
+    pub(super) rationale: String,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Task {
-    key: String,
-    title: String,
-    description: String,
-    acceptance_criteria: Vec<String>,
+pub(super) struct Task {
+    pub(super) key: String,
+    pub(super) title: String,
+    pub(super) description: String,
+    pub(super) acceptance_criteria: Vec<String>,
 }
 
 fn bounded(value: &str, max: usize) -> bool {
