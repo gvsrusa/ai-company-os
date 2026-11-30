@@ -537,3 +537,132 @@ describe('native browser and JSON middleware', () => {
     },
   );
 });
+
+it('shows suspension and reinstatement reasons only to the same roles as the original directory', async () => {
+  const owner = await legacy.as('alice@alpha.test');
+  const org = await createTenant(owner, 'native-directory');
+  const prefix = '/v1/tenants/' + org;
+  const path = prefix + '/members';
+  let memberId = '';
+  for (const [email, role] of [
+    ['dave@alpha.test', 'member'],
+    ['carol@alpha.test', 'auditor'],
+  ] as const) {
+    const who = await legacy.as(email);
+    const invite = await owner.post(prefix + '/invitations', { role }).expect(201);
+    await who.post('/v1/invitations/redeem', { code: invite.body.code }).expect(200);
+    if (role === 'member') memberId = (await who.get('/v1/me').expect(200)).body.id;
+  }
+  const auditor = await tokenFor('carol@alpha.test');
+  const compare = async (token: string) => {
+    const headers = { authorization: 'Bearer ' + token, 'x-request-id': crypto.randomUUID() };
+    const [a, b] = await Promise.all([
+      request(legacy.server).get(path).set(headers),
+      fetch(base + path, { headers }),
+    ]);
+    expect(b.status).toBe(a.status);
+    expect(await b.json()).toEqual(a.body);
+    expect(b.headers.get('etag')).toBe(a.get('etag'));
+    return a.body;
+  };
+  expect((await compare(bob)).code).toBe('not_found');
+  await compare(alice);
+  const suspend = await owner
+    .post(
+      path + '/' + memberId + '/suspension',
+      { reason: 'assignment ended' },
+      { 'if-match': '"1"' },
+    )
+    .expect(200);
+  for (const [token, detail] of [
+    [alice, true],
+    [auditor, false],
+  ] as const) {
+    const row = (await compare(token)).items.find((m: { userId: string }) => m.userId === memberId);
+    expect(row.state).toBe('suspended');
+    expect(row.suspension?.reason ?? null).toBe(detail ? 'assignment ended' : null);
+  }
+  await owner
+    .post(
+      path + '/' + memberId + '/reinstatement',
+      { reason: 'assignment resumed' },
+      { 'if-match': '"' + suspend.body.version + '"' },
+    )
+    .expect(200);
+  for (const [token, detail] of [
+    [alice, true],
+    [auditor, false],
+  ] as const) {
+    const row = (await compare(token)).items.find((m: { userId: string }) => m.userId === memberId);
+    expect(row.state).toBe('active');
+    expect(row.reinstatement?.reason ?? null).toBe(detail ? 'assignment resumed' : null);
+  }
+});
+
+it('issues, redeems, pages and revokes invitations across the two servers', async () => {
+  const owner = await legacy.as('alice@alpha.test');
+  const org = await createTenant(owner, 'native-invitations');
+  const path = '/v1/tenants/' + org + '/invitations';
+  const call = (path: string, token: string, method = 'GET', body?: object) =>
+    fetch(base + path, {
+      method,
+      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+  const created = await call(path, alice, 'POST', { role: 'member', note: '  newly invited  ' });
+  expect(created.status).toBe(201);
+  const invitation = await created.json();
+  expect(invitation.note).toBe('newly invited');
+  expect(invitation.code).toMatch(/^[A-Za-z0-9_-]{32}$/);
+  const oldBob = await legacy.as('bob@beta.test');
+  expect(
+    (await oldBob.post('/v1/invitations/redeem', { code: invitation.code }).expect(200)).body
+      .tenantId,
+  ).toBe(org);
+  const existing = (await owner.post(path, { role: 'admin', expiresInHours: 2 }).expect(201)).body;
+  const carol = await tokenFor('carol@alpha.test');
+  const redeemed = await call('/v1/invitations/redeem', carol, 'POST', { code: existing.code });
+  expect(await redeemed.json()).toEqual({ tenantId: org });
+  const open = (await owner.post(path, { role: 'auditor' }).expect(201)).body;
+  const openNext = await call(path, alice, 'POST', { role: 'member' });
+  expect(openNext.status).toBe(201);
+  for (const suffix of ['', '?status=open&limit=1', '?status=invalid&limit=0']) {
+    const headers = { authorization: 'Bearer ' + alice, 'x-request-id': crypto.randomUUID() };
+    const [a, b] = await Promise.all([
+      request(legacy.server)
+        .get(path + suffix)
+        .set(headers),
+      fetch(base + path + suffix, { headers }),
+    ]);
+    expect(b.status).toBe(a.status);
+    const body = await b.json();
+    expect(body).toEqual(a.body);
+    expect(b.headers.get('etag')).toBe(a.get('etag'));
+    expect(JSON.stringify(body)).not.toContain(invitation.code);
+    if (body.nextCursor) {
+      const q = '?status=open&limit=1&cursor=' + encodeURIComponent(body.nextCursor);
+      expect(await (await call(path + q, alice)).json()).toEqual((await owner.get(path + q)).body);
+    }
+  }
+  const revoked = await call(path + '/' + open.id + '/revoke', alice, 'POST');
+  expect((await revoked.json()).status).toBe('revoked');
+  const repeat = await call(path + '/' + open.id + '/revoke', alice, 'POST');
+  expect((await repeat.json()).code).toBe('invitation_not_open');
+  const rejected = await call('/v1/invitations/redeem', bob, 'POST', { code: open.code });
+  expect(rejected.status).toBe(404);
+  expect((await call(path, bob)).status).toBe(403);
+  const effects = await db.su.query(
+    "SELECT action,event_metadata FROM audit_events WHERE tenant_id=$1 AND resource_type='invitation'",
+    [org],
+  );
+  expect(effects.rows.map((r) => r.action).sort()).toEqual([
+    'invitation.created',
+    'invitation.created',
+    'invitation.created',
+    'invitation.created',
+    'invitation.redeemed',
+    'invitation.redeemed',
+    'invitation.revoked',
+  ]);
+  expect(JSON.stringify(effects.rows)).not.toContain(invitation.code);
+});

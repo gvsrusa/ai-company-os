@@ -1,4 +1,7 @@
+mod change;
 mod input;
+pub mod invitations;
+pub mod people;
 pub mod write;
 use crate::http::Entity;
 use crate::{
@@ -23,6 +26,8 @@ fn uuid_param(name: &'static str, value: &str) -> Result<String, Problem> {
         "companyId" => "companyId must be a UUID",
         "projectId" => "projectId must be a UUID",
         "tenantId" => "tenantId must be a UUID",
+        "invitationId" => "invitationId must be a UUID",
+        "userId" => "userId must be a UUID",
         _ => "X-Tenant-Id must be a UUID",
     };
     parsed_uuid(value).map(|u| u.to_string()).ok_or_else(|| {
@@ -30,12 +35,19 @@ fn uuid_param(name: &'static str, value: &str) -> Result<String, Problem> {
     })
 }
 
+struct TenantScope {
+    tx: Tx,
+    tenant: String,
+    user: String,
+    role: String,
+}
+
 async fn scope(
     app: &App,
     headers: &HeaderMap,
     path_tenant: Option<&str>,
     action: &str,
-) -> Result<(Tx, String, String), Problem> {
+) -> Result<TenantScope, Problem> {
     let (user, _) = actor(app, headers).await?;
     let tenant = match path_tenant {
         Some(s) => uuid_param("tenantId", s)?,
@@ -64,7 +76,12 @@ async fn scope(
         .bind(&tenant)
         .execute(&mut *tx)
         .await?;
-    Ok((tx, tenant, user))
+    Ok(TenantScope {
+        tx,
+        tenant,
+        user,
+        role: role.to_owned(),
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -120,15 +137,19 @@ struct Position {
     id: String,
 }
 struct Page {
+    open: bool,
     limit: usize,
     cursor: Option<String>,
 }
 impl Page {
-    fn parse(raw: &str) -> Result<Self, Problem> {
+    fn parse(raw: &str, invitations: bool) -> Result<Self, Problem> {
         let mut fields: HashMap<String, Vec<String>> = HashMap::new();
         let mut extras = Vec::new();
         for (key, value) in url::form_urlencoded::parse(raw.as_bytes()) {
-            if !matches!(key.as_ref(), "limit" | "cursor") && !fields.contains_key(key.as_ref()) {
+            if !matches!(key.as_ref(), "limit" | "cursor")
+                && !(invitations && key == "status")
+                && !fields.contains_key(key.as_ref())
+            {
                 extras.push(json!(key).to_string());
             }
             fields
@@ -137,6 +158,13 @@ impl Page {
                 .push(value.into_owned());
         }
         let mut errors = Vec::new();
+        let mut open = false;
+        if invitations && let Some(status) = fields.get("status") {
+            open = status.len() == 1 && status[0] == "open";
+            if !open {
+                errors.push(json!({"path":"status","message":"Invalid input: expected \"open\""}));
+            }
+        }
         let cursor = fields.get("cursor").and_then(|values| {
             let s = &values[0];
             let message = if values.len() > 1 {
@@ -155,7 +183,7 @@ impl Page {
                 Some(s.clone())
             }
         });
-        let mut limit = 25;
+        let mut limit = if invitations { 100 } else { 25 };
         if let Some(v) = fields.get("limit") {
             let s = v[0].trim();
             let number = if v.len() != 1 {
@@ -194,7 +222,11 @@ impl Page {
                 Value::Array(errors),
             ));
         }
-        Ok(Self { limit, cursor })
+        Ok(Self {
+            limit,
+            cursor,
+            open,
+        })
     }
 }
 
@@ -222,7 +254,7 @@ async fn get(
     resource: Resource,
     id: &str,
 ) -> Result<Response, Problem> {
-    let (mut tx, _, _) = scope(app, headers, None, resource.action()).await?;
+    let TenantScope { mut tx, .. } = scope(app, headers, None, resource.action()).await?;
     let id = uuid_param(resource.id_field(), id)?;
     let item = lookup(&mut tx, resource, &id).await?;
     let version = item["version"].as_i64().ok_or(Problem::Internal)?;
@@ -256,8 +288,9 @@ async fn list(
         Resource::Company => Some(parent),
         Resource::Project => None,
     };
-    let (mut tx, tenant, _) = scope(app, headers, path_tenant, resource.action()).await?;
-    let page = Page::parse(query)?;
+    let TenantScope { mut tx, tenant, .. } =
+        scope(app, headers, path_tenant, resource.action()).await?;
+    let page = Page::parse(query, false)?;
     let (scope, parent) = match resource {
         Resource::Company => (format!("companies:{tenant}"), tenant),
         Resource::Project => {

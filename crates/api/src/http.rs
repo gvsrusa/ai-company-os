@@ -116,6 +116,8 @@ pub enum Problem {
     PreconditionRequired,
     PreconditionFailed(&'static str, Option<i32>),
     ObjectiveMissing,
+    InvitationNotOpen(&'static str),
+    MissingDetail(&'static str),
     InvalidInput(&'static str, serde_json::Value),
     MediaType,
     MalformedBody,
@@ -209,6 +211,10 @@ impl Problem {
                 "precondition_failed",
                 *detail,
             ),
+            Self::InvitationNotOpen(detail) => {
+                (StatusCode::CONFLICT, "invitation_not_open", *detail)
+            }
+            Self::MissingDetail(detail) => (StatusCode::NOT_FOUND, "not_found", *detail),
             Self::ObjectiveMissing => (
                 StatusCode::NOT_FOUND,
                 "not_found",

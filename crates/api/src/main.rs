@@ -17,6 +17,7 @@ use tokio::net::TcpListener;
 
 #[derive(Clone)]
 struct App {
+    redeem_limit: Arc<std::sync::Mutex<RateLimiter>>,
     tenant_limit: Arc<std::sync::Mutex<RateLimiter>>,
     cursors: Arc<aicos_api_core::CursorCodec>,
     db: PgPool,
@@ -73,6 +74,7 @@ async fn main() -> Result<()> {
     );
     let state = App {
         cursors: Arc::new(aicos_api_core::CursorCodec::new(cursor_key.as_bytes())),
+        redeem_limit: Arc::new(std::sync::Mutex::new(RateLimiter::new(10, 60_000))),
         tenant_limit: Arc::new(std::sync::Mutex::new(RateLimiter::new(limit, 60_000))),
         db: db.clone(),
         verifier: Arc::new(auth::Verifier::new(
@@ -90,6 +92,10 @@ async fn main() -> Result<()> {
         .route("/v1/tenants", axum::routing::post(tenants::create))
         .route("/v1/tenants/{tenant_id}", get(identity::tenant))
         .route(
+            "/v1/tenants/{tenant_id}/members",
+            get(resources::people::members),
+        )
+        .route(
             "/v1/tenants/{tenant_id}/companies",
             get(resources::companies).post(resources::write::new_company),
         )
@@ -104,6 +110,18 @@ async fn main() -> Result<()> {
         .route(
             "/v1/projects/{project_id}",
             get(resources::project).patch(resources::write::project),
+        )
+        .route(
+            "/v1/tenants/{tenant_id}/invitations",
+            get(resources::invitations::list).post(resources::invitations::create),
+        )
+        .route(
+            "/v1/tenants/{tenant_id}/invitations/{invitation_id}/revoke",
+            axum::routing::post(resources::invitations::revoke),
+        )
+        .route(
+            "/v1/invitations/redeem",
+            axum::routing::post(resources::invitations::redeem),
         )
         .fallback(http::missing)
         .method_not_allowed_fallback(http::missing);
