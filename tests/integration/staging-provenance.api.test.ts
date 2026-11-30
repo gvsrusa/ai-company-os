@@ -1,3 +1,4 @@
+import { compareTrace } from '../support/deployment-verification.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -9,7 +10,6 @@ import {
   Build,
   ChangeRecord,
   Deployment,
-  DeploymentTrace,
   DeploymentVerification,
   InvitationCreated,
   SignalIntake,
@@ -69,8 +69,7 @@ const deploymentCalls = () => github.calls.length;
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const getDeployment = async (id: string) =>
   Deployment.parse(await compareApiRead(migrated.get(alice)!, alice, `/v1/deployments/${id}`, h));
-const trace = async (id: string) =>
-  DeploymentTrace.parse((await alice.get(`/v1/deployments/${id}/trace`, h).expect(200)).body);
+const trace = (id: string) => compareTrace(alice, native.publicUrl, id, h);
 const recordBuild = async (revision: string, digest: string) =>
   Build.parse(
     (
@@ -742,7 +741,7 @@ describe('promote the exact artifact verified in staging (ADR-0085)', () => {
 
   it('another tenant sees none of it', async () => {
     await promoteVerified(ids.stagingA!, bob, bh).expect(404);
-    await bob.get(`/v1/deployments/${ids.stagingA}/trace`, bh).expect(404);
+    await bob.at(native.publicUrl).get(`/v1/deployments/${ids.stagingA}/trace`, bh).expect(404);
     await migrated
       .get(bob)!
       .get(`/v1/applications/${p.commerceApp}/release-policy`, bh)

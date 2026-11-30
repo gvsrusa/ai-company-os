@@ -1,3 +1,4 @@
+import { compareTrace } from '../support/deployment-verification.js';
 import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
@@ -8,7 +9,6 @@ import {
   Build,
   ChangeRecord,
   Deployment,
-  DeploymentTrace,
   DeploymentVerification,
   InvitationCreated,
   ServiceOwnershipList,
@@ -58,8 +58,7 @@ const github = {
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const getDeployment = async (id: string) =>
   Deployment.parse((await alice.get(`/v1/deployments/${id}`, h).expect(200)).body);
-const trace = async (id: string) =>
-  DeploymentTrace.parse((await alice.get(`/v1/deployments/${id}/trace`, h).expect(200)).body);
+const trace = (id: string) => compareTrace(alice, native.publicUrl, id, h);
 const invalidation = async (id: string) => {
   const s = (await trace(id)).stagingEvidence;
   return s?.kind === 'production' ? s.invalidation : null;
@@ -530,7 +529,7 @@ describe('a live release whose staging evidence was invalidated (ADR-0089)', () 
   it('another tenant sees none of it', async () => {
     expect(await items(bob, ids.bobTenant)).toEqual([]);
     await bob.get(`/v1/tenants/${p.tenant}/work-queue?kind=staging_invalidated`).expect(404);
-    await bob.get(`/v1/deployments/${ids.prod}/trace`, bh).expect(404);
+    await bob.at(native.publicUrl).get(`/v1/deployments/${ids.prod}/trace`, bh).expect(404);
     // An unknown kind is refused.
     await dave.get(`/v1/tenants/${p.tenant}/work-queue?kind=staging`).expect(400);
   });

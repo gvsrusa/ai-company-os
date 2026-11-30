@@ -1,21 +1,25 @@
 import { expect } from 'vitest';
-import { DeploymentVerification } from '@aicos/contracts';
+import { DeploymentTrace, DeploymentVerification } from '@aicos/contracts';
 import type { ApiClient } from './api.js';
 
-export async function compareVerification(
+async function compare(
   caller: ApiClient,
   nativeUrl: string,
   id: string,
   headers: Record<string, string>,
+  section: 'trace' | 'verification',
 ) {
   const started = Date.now();
   const [native, original] = await Promise.all(
     [caller.at(nativeUrl), caller].map((c) =>
-      c.get(`/v1/deployments/${id}/verification`, headers).expect(200),
+      c.get(`/v1/deployments/${id}/${section}`, headers).expect(200),
     ),
   );
-  const actual = DeploymentVerification.parse(native.body);
-  const reference = DeploymentVerification.parse(original.body);
+  const expected = structuredClone(original.body);
+  const actualView = section === 'trace' ? native.body.verification : native.body;
+  const expectedView = section === 'trace' ? expected.verification : expected;
+  const actual = DeploymentVerification.parse(actualView);
+  const reference = DeploymentVerification.parse(expectedView);
   // The upper bound advances with the clock until 24 hours after the release.
   if (actual.nearbySignals.to !== reference.nearbySignals.to) {
     for (const bound of [actual.nearbySignals.to, reference.nearbySignals.to]) {
@@ -25,9 +29,26 @@ export async function compareVerification(
   } else {
     expect(native.headers.etag).toBe(original.headers.etag);
   }
-  expect(native.body).toEqual({
-    ...original.body,
-    nearbySignals: { ...original.body.nearbySignals, to: actual.nearbySignals.to },
-  });
-  return actual;
+  expectedView.nearbySignals.to = actual.nearbySignals.to;
+  expect(native.body).toEqual(expected);
+  return native.body;
+}
+
+export async function compareVerification(
+  caller: ApiClient,
+  nativeUrl: string,
+  id: string,
+  headers: Record<string, string>,
+) {
+  return DeploymentVerification.parse(
+    await compare(caller, nativeUrl, id, headers, 'verification'),
+  );
+}
+export async function compareTrace(
+  caller: ApiClient,
+  nativeUrl: string,
+  id: string,
+  headers: Record<string, string>,
+) {
+  return DeploymentTrace.parse(await compare(caller, nativeUrl, id, headers, 'trace'));
 }

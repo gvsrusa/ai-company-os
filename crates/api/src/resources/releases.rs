@@ -7,6 +7,8 @@ mod overview;
 mod pick;
 mod record;
 mod staging;
+mod staging_view;
+mod trace;
 mod verification;
 mod verification_write;
 use super::*;
@@ -28,6 +30,10 @@ enum View {
 }
 pub fn router() -> Router<App> {
     Router::new()
+        .route(
+            "/v1/deployments/{deployment_id}/trace",
+            axum::routing::get(trace::handle),
+        )
         .route(
             "/v1/deployments/{deployment_id}/checks/{check_id}/remediation-tasks",
             verification_write::recovery::post(false),

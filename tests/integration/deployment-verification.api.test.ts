@@ -1,10 +1,9 @@
-import { compareVerification } from '../support/deployment-verification.js';
+import { compareTrace, compareVerification } from '../support/deployment-verification.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   ChangeRecord,
   Deployment,
-  DeploymentTrace,
   DeploymentVerification,
   InvitationCreated,
   ReleaseOverviewPage,
@@ -188,9 +187,7 @@ describe('deployment verification', () => {
     expect(v.checks).toEqual([]);
     expect((await cell('staging')).verification.status).toBe('unknown');
     // The trace carries the same section.
-    const t = DeploymentTrace.parse(
-      (await alice.get(`/v1/deployments/${ids.first}/trace`, h).expect(200)).body,
-    );
+    const t = await compareTrace(alice, native.publicUrl, ids.first!, h);
     expect(t.verification.summary.status).toBe('unknown');
   });
 

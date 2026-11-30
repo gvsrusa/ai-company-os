@@ -1,9 +1,11 @@
+import { compareTrace } from '../support/deployment-verification.js';
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { Build, Deployment, DeploymentTrace, InvitationCreated } from '@aicos/contracts';
+import { Build, Deployment, InvitationCreated } from '@aicos/contracts';
 import {
   GitHubRepositoryService,
   signGitHubPayload,
@@ -26,6 +28,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * PostgreSQL with RLS, Keycloak tokens.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
@@ -56,8 +59,7 @@ const github = {
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const getDeployment = async (id: string) =>
   Deployment.parse((await alice.get(`/v1/deployments/${id}`, h).expect(200)).body);
-const trace = async (id: string) =>
-  DeploymentTrace.parse((await alice.get(`/v1/deployments/${id}/trace`, h).expect(200)).body);
+const trace = (id: string) => compareTrace(alice, native.publicUrl, id, h);
 const success = (id: number) =>
   github.statuses.set(id, [
     ...(github.statuses.get(id) ?? []),
@@ -205,6 +207,7 @@ beforeAll(async () => {
       ? Promise.reject(new DOMException('The operation timed out.', 'TimeoutError'))
       : fetch(input, init);
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetchImpl, github.url),
   });
@@ -281,6 +284,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   github.server?.close();
@@ -465,7 +469,7 @@ describe('GitHub deployments finish without a browser action (ADR-0089)', () => 
     expect((await getDeployment(d.id)).status).toBe('in_progress');
     expect(github.deployments.filter((x) => x.id > d.gh)).toHaveLength(0);
     // Another tenant sees none of it.
-    await bob.get(`/v1/deployments/${d.id}/trace`, bh).expect(404);
+    await bob.at(native.publicUrl).get(`/v1/deployments/${d.id}/trace`, bh).expect(404);
     // Clean up through the catch-up.
     expect((await reconciler.runOnce()).finished).toBe(1);
   });

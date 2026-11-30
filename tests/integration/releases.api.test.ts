@@ -1,3 +1,4 @@
+import { compareTrace } from '../support/deployment-verification.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -11,7 +12,6 @@ import {
   BuildSyncResult,
   Deployment,
   DeploymentList,
-  DeploymentTrace,
   InvitationCreated,
 } from '@aicos/contracts';
 import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
@@ -972,9 +972,7 @@ describe('non-production promotion and rollback', () => {
 
 describe('trace from a deployed revision (LIF-009)', () => {
   it('returns deployment → artifact → repository → PR → task → tests/evidence → design', async () => {
-    const t = DeploymentTrace.parse(
-      (await dave.get(`/v1/deployments/${ids.prod}/trace`, h).expect(200)).body,
-    );
+    const t = await compareTrace(dave, native.publicUrl, ids.prod!, h);
     expect(t.deployment).toMatchObject({ id: ids.prod, status: 'succeeded', revision: MERGE });
     expect(t.artifact).toMatchObject({
       status: 'known',
@@ -1022,16 +1020,12 @@ describe('trace from a deployed revision (LIF-009)', () => {
   });
 
   it('marks links it cannot establish as unknown, never guessed', async () => {
-    const requested = DeploymentTrace.parse(
-      (await alice.get(`/v1/deployments/${ids.prodStale}/trace`, h).expect(200)).body,
-    );
+    const requested = await compareTrace(alice, native.publicUrl, ids.prodStale!, h);
     expect(requested.artifact).toMatchObject({
       status: 'known',
       value: { via: 'deployment_record' },
     });
-    const local = DeploymentTrace.parse(
-      (await alice.get(`/v1/deployments/${ids.stagingFirst}/trace`, h).expect(200)).body,
-    );
+    const local = await compareTrace(alice, native.publicUrl, ids.stagingFirst!, h);
     expect(local.repository).toMatchObject({ status: 'known', value: { provider: 'local_git' } });
     expect(local.pullRequests).toEqual({
       status: 'unknown',
@@ -1045,7 +1039,7 @@ describe('tenant isolation and roles', () => {
     const d = await getDeployment(ids.prod!);
     const calls: [string, () => Promise<{ status: number }>][] = [
       ['get', () => bob.get(`/v1/deployments/${ids.prod}`, bh)],
-      ['trace', () => bob.get(`/v1/deployments/${ids.prod}/trace`, bh)],
+      ['trace', () => bob.at(native.publicUrl).get(`/v1/deployments/${ids.prod}/trace`, bh)],
       [
         'patch',
         () =>

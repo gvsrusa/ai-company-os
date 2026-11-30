@@ -115,52 +115,6 @@ pub(in crate::resources::releases) async fn handle(
         .unwrap_or_else(|p| p.response(&id))
 }
 
-async fn invalidation(tx: &mut Tx, d: &Value) -> Result<Option<String>, Problem> {
-    let (Some(staging), Some(bound)) = (
-        d["stagingDeploymentId"].as_str(),
-        d["stagingCheckId"].as_str(),
-    ) else {
-        return Ok(None);
-    };
-    if d["environment"] != "production" || d["status"] == "requested" {
-        return Ok(None);
-    }
-    let latest = sqlx::query(
-        "SELECT check_id::text,problem FROM staging_verified_check($1::text::uuid,true)",
-    )
-    .bind(staging)
-    .fetch_optional(&mut **tx)
-    .await?;
-    let latest = latest.as_ref();
-    let check = latest.and_then(|r| r.get::<Option<&str>, _>("check_id"));
-    if latest.is_some_and(|r| r.get::<Option<&str>, _>("problem").is_none()) && check == Some(bound)
-    {
-        return Ok(None);
-    }
-    let status: Option<String> =
-        sqlx::query_scalar("SELECT status FROM deployments WHERE id=$1::text::uuid")
-            .bind(staging)
-            .fetch_optional(&mut **tx)
-            .await?;
-    let Some(status) = status else {
-        return Ok(None);
-    };
-    if status != "succeeded" {
-        return Ok(Some(format!("{staging}:status:{status}")));
-    }
-    if let Some(c) = check.filter(|c| *c != bound) {
-        return Ok(Some(format!("{staging}:check:{c}")));
-    }
-    let link:Option<String>=sqlx::query_scalar("SELECT w.link_id::text FROM deployment_verification_evidence ev JOIN evidence_records r ON r.id=ev.evidence_id
-        JOIN deployment_verification_links l ON l.change_record_id=r.subject_id JOIN deployment_verification_link_withdrawals w ON w.link_id=l.id
-        WHERE ev.verification_id=$1::text::uuid AND l.deployment_id=$2::text::uuid AND r.subject_type='change_record' ORDER BY w.created_at DESC,w.link_id DESC LIMIT 1")
-        .bind(bound).bind(staging).fetch_optional(&mut **tx).await?;
-    Ok(Some(match link {
-        Some(l) => format!("{staging}:withdrawal:{l}"),
-        None => format!("{staging}:check:{}", check.unwrap_or(bound)),
-    }))
-}
-
 const WITHDRAWN: &str =
     "The evidence’s change record was linked to this deployment, but that link was withdrawn.";
 async fn evidence(tx: &mut Tx, d: &Value, ids: &[&str]) -> Result<(), Problem> {
@@ -299,7 +253,7 @@ async fn create(app: &App, id: &RequestId, key: &str, req: Request) -> Result<Re
         }
     }
     if let Some(addresses) = input.addresses {
-        let current=invalidation(&mut ctx.tx,&d).await?.ok_or_else(||invalid("The staging evidence of this deployment holds (or it has none); there is no invalidation to address.","addressesStagingInvalidation"))?;
+        let current=staging_view::locked_invalidation(&mut ctx.tx,&d).await?.ok_or_else(||invalid("The staging evidence of this deployment holds (or it has none); there is no invalidation to address.","addressesStagingInvalidation"))?;
         if current != addresses {
             return Err(Problem::ResourceConflict(
                 "The staging evidence changed again: this check would address an invalidation that is no longer the current one. Reload and review the current one.",
