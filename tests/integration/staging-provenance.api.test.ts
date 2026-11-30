@@ -16,7 +16,8 @@ import {
 } from '@aicos/contracts';
 import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -32,6 +33,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+const migrated = new Map<ApiClient, ApiClient>();
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin
 let dave: ApiClient; // member
@@ -287,13 +290,18 @@ beforeAll(async () => {
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
   alice = await api.as('alice@alpha.test');
+  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   carol = await api.as('carol@alpha.test');
+  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
   dave = await api.as('dave@alpha.test');
+  migrated.set(dave, client(native.publicUrl, 'dave@alpha.test'));
   bob = await api.as('bob@beta.test');
+  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   const tenant = await createTenant(alice, 'staging-provenance');
   for (const [who, role] of [
     [carol, 'admin'],
@@ -341,6 +349,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   github.server?.close();
@@ -510,29 +519,52 @@ describe('promote the exact artifact verified in staging (ADR-0085)', () => {
   });
 
   it('the opt-in policy refuses a forward production release without staging evidence', async () => {
-    const pol = async () =>
-      ApplicationReleasePolicy.parse(
-        (await alice.get(`/v1/applications/${p.commerceApp}/release-policy`, h).expect(200)).body,
+    const path = `/v1/applications/${p.commerceApp}/release-policy`;
+    const pol = async () => {
+      const [actual, original] = await Promise.all(
+        [migrated.get(alice)!, alice].map((c) => c.get(path, h).expect(200)),
       );
+      expect(actual.body).toEqual(original.body);
+      expect(actual.headers.etag).toBe(original.headers.etag);
+      return ApplicationReleasePolicy.parse(actual.body);
+    };
     expect(await pol()).toMatchObject({ requireVerifiedStaging: false, version: 0 });
     const put = (as: ApiClient, v: number, value = true, headers = h) =>
-      as.put(
-        `/v1/applications/${p.commerceApp}/release-policy`,
-        { requireVerifiedStaging: value },
-        { ...headers, 'If-Match': `"${v}"` },
-      );
+      migrated
+        .get(as)!
+        .put(path, { requireVerifiedStaging: value }, { ...headers, 'If-Match': `"${v}"` });
     await put(dave, 0).expect(403);
     await put(bob, 0, true, bh).expect(404);
     await put(alice, 3).expect(412);
-    await alice
-      .put(
-        `/v1/applications/${p.commerceApp}/release-policy`,
-        { requireVerifiedStaging: true, x: 1 },
-        ifm(0),
-      )
+    await migrated
+      .get(alice)!
+      .put(path, { requireVerifiedStaging: true, x: 1 }, ifm(0))
       .expect(400);
     const on = ApplicationReleasePolicy.parse((await put(carol, 0).expect(200)).body);
     expect(on).toMatchObject({ requireVerifiedStaging: true, version: 1 });
+    expect(await pol()).toEqual(on);
+    const race = await Promise.all(
+      [carol, migrated.get(carol)!].map((c) =>
+        c.put(path, { requireVerifiedStaging: true }, ifm(1)),
+      ),
+    );
+    expect(race.map((r) => r.status).sort()).toEqual([200, 412]);
+    expect(await pol()).toMatchObject({ requireVerifiedStaging: true, version: 2 });
+    const audits = await db.su.query(
+      "SELECT event_metadata FROM audit_events WHERE resource_id=$1 AND action='application.release_policy_set' ORDER BY event_metadata->>'previous'",
+      [p.commerceApp],
+    );
+    expect(audits.rows.map((row) => row.event_metadata)).toEqual([
+      { requireVerifiedStaging: true, previous: false },
+      { requireVerifiedStaging: true, previous: true },
+    ]);
+    const events = await db.su.query(
+      "SELECT aggregate_version,payload->>'id' AS id FROM outbox_events WHERE aggregate_id=$1 AND event_type='ApplicationReleasePolicySet' ORDER BY aggregate_version",
+      [p.commerceApp],
+    );
+    expect(events.rows).toEqual(
+      [1, 2].map((aggregate_version) => ({ aggregate_version, id: p.commerceApp })),
+    );
     // A direct production request is refused; the unbound one requested earlier cannot get an
     // approval, nor be promoted (the database repeats the rule).
     const r = await request({
@@ -695,6 +727,9 @@ describe('promote the exact artifact verified in staging (ADR-0085)', () => {
   it('another tenant sees none of it', async () => {
     await promoteVerified(ids.stagingA!, bob, bh).expect(404);
     await bob.get(`/v1/deployments/${ids.stagingA}/trace`, bh).expect(404);
-    await bob.get(`/v1/applications/${p.commerceApp}/release-policy`, bh).expect(404);
+    await migrated
+      .get(bob)!
+      .get(`/v1/applications/${p.commerceApp}/release-policy`, bh)
+      .expect(404);
   });
 });

@@ -326,6 +326,10 @@ async fn main() -> Result<()> {
             get(resources::profiles::read).put(resources::profiles::update),
         )
         .route(
+            "/v1/applications/{application_id}/release-policy",
+            get(resources::release_policy::read).put(resources::release_policy::update),
+        )
+        .route(
             "/v1/repositories/{repository_id}/merge-policy",
             get(resources::merge_policy::read).put(resources::merge_policy::update),
         )

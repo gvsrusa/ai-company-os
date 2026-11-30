@@ -289,3 +289,24 @@ pub(super) fn bounded_integer(
     }
     number as i32
 }
+
+pub(super) fn required_boolean(req: &Request, key: &str) -> Result<bool, Problem> {
+    let obj = object(req)?;
+    let mut errors = vec![];
+    let field = obj.get(key);
+    let required = field.and_then(Value::as_bool);
+    if required.is_none() {
+        errors.push(issue(
+            key,
+            &format!(
+                "Invalid input: expected boolean, received {}",
+                type_name(field)
+            ),
+        ));
+    }
+    check_keys(obj, &[key], &mut errors);
+    if !errors.is_empty() {
+        return Err(invalid(errors));
+    }
+    required.ok_or(Problem::Internal)
+}

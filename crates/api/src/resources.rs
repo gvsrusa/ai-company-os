@@ -24,6 +24,7 @@ pub mod profiles;
 pub mod project_insights;
 mod query;
 pub mod reconciliation;
+pub mod release_policy;
 pub mod required_checks;
 pub mod requirements;
 pub mod review_questions;

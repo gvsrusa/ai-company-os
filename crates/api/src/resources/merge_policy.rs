@@ -3,7 +3,6 @@ use super::{Tx, change::Change, input, scope, uuid_param, write};
 use crate::{
     App,
     http::{Problem, RequestId},
-    tenants::{issue, type_name},
 };
 use axum::{
     extract::{Extension, Path, Request, State},
@@ -73,24 +72,7 @@ pub async fn update(
 async fn store(app: &App, id: &RequestId, key: &str, req: Request) -> Result<Response, Problem> {
     let mut ctx = scope(app, req.headers(), None, "policy.manage").await?;
     let key = uuid_param("repositoryId", key)?;
-    let obj = input::object(&req)?;
-    let mut errors = vec![];
-    let field = obj.get("requireContractEvidence");
-    let required = field.and_then(Value::as_bool);
-    if required.is_none() {
-        errors.push(issue(
-            "requireContractEvidence",
-            &format!(
-                "Invalid input: expected boolean, received {}",
-                type_name(field)
-            ),
-        ));
-    }
-    input::check_keys(obj, &["requireContractEvidence"], &mut errors);
-    if !errors.is_empty() {
-        return Err(input::invalid(errors));
-    }
-    let required = required.ok_or(Problem::Internal)?;
+    let required = input::required_boolean(&req, "requireContractEvidence")?;
     let expected = write::expected_or_zero(req.headers())?;
     let current = view(&mut ctx.tx, &key).await?;
     if current["version"].as_i64() != Some(expected) {
