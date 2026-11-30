@@ -477,6 +477,14 @@ async fn main() -> Result<()> {
         )
         .route("/v1/agent-runs/{run_id}/files", get(resources::runs::files))
         .route(
+            "/v1/agent-runs/{run_id}/publication-checks/{check_id}/task-evidence",
+            axum::routing::post(resources::runs::publication::attach),
+        )
+        .route(
+            "/v1/agent-runs/{run_id}/publication-checks",
+            get(resources::runs::publication::list).post(resources::runs::publication::check),
+        )
+        .route(
             "/v1/agent-runs/{run_id}/files/compare",
             get(resources::runs::compare),
         )

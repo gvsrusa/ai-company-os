@@ -2,6 +2,7 @@
 pub mod archive;
 pub mod diff;
 pub mod file;
+pub mod publication_tree;
 use memchr::memmem::Finder;
 use ring::digest::{SHA256, digest};
 

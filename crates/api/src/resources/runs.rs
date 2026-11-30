@@ -5,6 +5,7 @@ pub(super) use events::PAGE_SIZE;
 mod evidence;
 mod files;
 mod leases;
+pub(crate) mod publication;
 
 use super::{TenantScope, scope, uuid_param};
 use crate::{

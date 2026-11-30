@@ -13,6 +13,7 @@ fn unavailable() -> Problem {
 
 pub(in crate::resources) enum ReadError {
     Temporary,
+    Timeout,
     Http(StatusCode, String, bool),
     Json,
 }
@@ -27,11 +28,15 @@ impl ReadError {
         match self {
             Self::Http(_, m, _) => m,
             Self::Temporary => "GitHub unreachable (TypeError)",
+            Self::Timeout => "GitHub unreachable (TimeoutError)",
             Self::Json => "GitHub returned invalid JSON",
         }
     }
     pub(in crate::resources) fn transient(&self) -> bool {
-        matches!(self, Self::Temporary | Self::Http(_, _, true))
+        matches!(
+            self,
+            Self::Temporary | Self::Timeout | Self::Http(_, _, true)
+        )
     }
 }
 pub(in crate::resources) fn repository_url(owner: &str, name: &str) -> Result<Url, ReadError> {
@@ -103,7 +108,7 @@ pub(in crate::resources) async fn request_page(
             .map_err(|_| ReadError::Json)
     })
     .await
-    .map_err(|_| ReadError::Temporary)?
+    .map_err(|_| ReadError::Timeout)?
 }
 async fn read(client: &Client, url: Url, token: &str) -> Result<Option<Value>, Problem> {
     match request(client, url, token).await {
@@ -114,7 +119,7 @@ async fn read(client: &Client, url: Url, token: &str) -> Result<Option<Value>, P
             format!("GitHub refused the request: {msg}"),
             token,
         ))),
-        Err(ReadError::Temporary) => Err(unavailable()),
+        Err(ReadError::Temporary | ReadError::Timeout) => Err(unavailable()),
         Err(ReadError::Json) => Err(Problem::Internal),
     }
 }

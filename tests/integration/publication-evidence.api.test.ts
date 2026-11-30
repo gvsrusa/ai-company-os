@@ -13,6 +13,8 @@ import {
   TaskPublicationEvidence,
 } from '@aicos/contracts';
 import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
+import { githubTransport } from '../support/github-transport.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
@@ -31,6 +33,8 @@ import { git, gitRoot, type GitRoot } from '../support/git.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let transport: Awaited<ReturnType<typeof githubTransport>>;
+let native: Awaited<ReturnType<typeof startNative>>;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
 let carol: ApiClient; // auditor
@@ -241,10 +245,15 @@ async function failedRun(opts: { state?: string; authorize?: boolean } = {}) {
 
 const list = async (runId: string, c: ApiClient = alice, hh = h) =>
   RunPublicationChecks.parse(
-    (await c.get(`/v1/agent-runs/${runId}/publication-checks`, hh).expect(200)).body,
+    await compareApiRead(
+      c.at(native.publicUrl),
+      c,
+      `/v1/agent-runs/${runId}/publication-checks`,
+      hh,
+    ),
   );
 async function check(runId: string, c: ApiClient = alice) {
-  const r = await c.post(`/v1/agent-runs/${runId}/publication-checks`, {}, h);
+  const r = await c.at(native.publicUrl).post(`/v1/agent-runs/${runId}/publication-checks`, {}, h);
   expect(r.status, JSON.stringify(r.body)).toBe(201);
   return RunPublicationCheck.parse(r.body);
 }
@@ -275,6 +284,9 @@ beforeAll(async () => {
   dir = `${repo.root}/acme/orders`;
   baseSha = git(dir, 'rev-parse', 'main');
   github.server = serveGitHub();
+  transport = await githubTransport((req, res) => {
+    if (!github.timeout) github.server!.emit('request', req, res);
+  });
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   const timingFetch: typeof fetch = (input, init) =>
@@ -349,9 +361,12 @@ beforeAll(async () => {
       [tenant, p.company, sha('a'), ids.alice],
     )
   )[0]!.id;
+  native = await startNative(db.runtimeUrl, transport.env);
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
+  await transport?.close();
   await api?.close();
   await db?.drop();
   await new Promise((r) => github.server?.close(r));
@@ -362,7 +377,7 @@ afterAll(async () => {
 const attachPath = (runId: string, checkId: string) =>
   `/v1/agent-runs/${runId}/publication-checks/${checkId}/task-evidence`;
 const attach = (runId: string, c: RunPublicationCheck, who: ApiClient = alice) =>
-  who.post(
+  who.at(native.publicUrl).post(
     attachPath(runId, c.id),
     {
       pullRequestNumber: c.observed.pullRequest?.number ?? 1,
@@ -532,6 +547,7 @@ describe('attach a recovered pull request to its task (ADR-0170)', () => {
     const x = await recovered(70);
     github.requests = [];
     const stale = await alice
+      .at(native.publicUrl)
       .post(attachPath(x.runId, x.c.id), { pullRequestNumber: 70, headSha: 'f'.repeat(40) }, h)
       .expect(412);
     expect(stale.body.code).toBe('precondition_failed');
@@ -564,9 +580,11 @@ describe('attach a recovered pull request to its task (ADR-0170)', () => {
     // An auditor reads checks but cannot write task evidence; another tenant finds nothing.
     await attach(x.runId, x.c, carol).expect(403);
     await bob
+      .at(native.publicUrl)
       .post(attachPath(x.runId, x.c.id), { pullRequestNumber: 80, headSha: x.head }, bh)
       .expect(404);
     await alice
+      .at(native.publicUrl)
       .post(attachPath(x.runId, randomUUID()), { pullRequestNumber: 80, headSha: x.head }, h)
       .expect(404);
     // The member demoted to auditor after seeing the check.
@@ -585,6 +603,7 @@ describe('attach a recovered pull request to its task (ADR-0170)', () => {
     expect(await trace(x.runId)).toEqual(before);
     // Unknown body fields are refused.
     await alice
+      .at(native.publicUrl)
       .post(attachPath(x.runId, x.c.id), { pullRequestNumber: 80, headSha: x.head, extra: 1 }, h)
       .expect(400);
     // The link is immutable and invisible without a tenant context.

@@ -6,6 +6,8 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { InvitationCreated, RunPublicationCheck, RunPublicationChecks } from '@aicos/contracts';
 import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
+import { githubTransport } from '../support/github-transport.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
@@ -22,6 +24,8 @@ import { git, gitRoot, type GitRoot } from '../support/git.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let transport: Awaited<ReturnType<typeof githubTransport>>;
+let native: Awaited<ReturnType<typeof startNative>>;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
 let carol: ApiClient; // auditor
@@ -227,10 +231,15 @@ async function failedRun(opts: { state?: string; authorize?: boolean } = {}) {
 
 const list = async (runId: string, c: ApiClient = alice, hh = h) =>
   RunPublicationChecks.parse(
-    (await c.get(`/v1/agent-runs/${runId}/publication-checks`, hh).expect(200)).body,
+    await compareApiRead(
+      c.at(native.publicUrl),
+      c,
+      `/v1/agent-runs/${runId}/publication-checks`,
+      hh,
+    ),
   );
 async function check(runId: string, c: ApiClient = alice) {
-  const r = await c.post(`/v1/agent-runs/${runId}/publication-checks`, {}, h);
+  const r = await c.at(native.publicUrl).post(`/v1/agent-runs/${runId}/publication-checks`, {}, h);
   expect(r.status, JSON.stringify(r.body)).toBe(201);
   return RunPublicationCheck.parse(r.body);
 }
@@ -261,6 +270,9 @@ beforeAll(async () => {
   dir = `${repo.root}/acme/orders`;
   baseSha = git(dir, 'rev-parse', 'main');
   github.server = serveGitHub();
+  transport = await githubTransport((req, res) => {
+    if (!github.timeout) github.server!.emit('request', req, res);
+  });
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   const timingFetch: typeof fetch = (input, init) =>
@@ -335,9 +347,12 @@ beforeAll(async () => {
       [tenant, p.company, sha('a'), ids.alice],
     )
   )[0]!.id;
+  native = await startNative(db.runtimeUrl, transport.env);
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
+  await transport?.close();
   await api?.close();
   await db?.drop();
   await new Promise((r) => github.server?.close(r));
@@ -498,7 +513,7 @@ describe('check publication on GitHub (ADR-0167)', () => {
       'provider_unavailable',
     ]);
     await untouched(runId, EVENTS);
-  });
+  }, 60_000);
 
   it('refuses runs that cannot be checked, before any provider read', async () => {
     github.requests = [];
@@ -525,7 +540,10 @@ describe('check publication on GitHub (ADR-0167)', () => {
       [recorded.runId, 'pull_request_recorded'],
     ] as const) {
       expect((await list(run)).refusal?.code).toBe(code);
-      const r = await alice.post(`/v1/agent-runs/${run}/publication-checks`, {}, h).expect(409);
+      const r = await alice
+        .at(native.publicUrl)
+        .post(`/v1/agent-runs/${run}/publication-checks`, {}, h)
+        .expect(409);
       expect(r.body).toMatchObject({ code: 'publication_check_unavailable', status: 409 });
       expect(r.body.detail).toBe((await list(run)).refusal?.message);
     }
@@ -538,12 +556,22 @@ describe('check publication on GitHub (ADR-0167)', () => {
     await check(runId);
     expect((await list(runId, carol)).checkCount).toBe(1);
     const denied = await carol
+      .at(native.publicUrl)
       .post(`/v1/agent-runs/${runId}/publication-checks`, {}, h)
       .expect(403);
     expect(denied.body.code).toBe('forbidden');
-    await bob.get(`/v1/agent-runs/${runId}/publication-checks`, bh).expect(404);
-    await bob.post(`/v1/agent-runs/${runId}/publication-checks`, {}, bh).expect(404);
-    await alice.get(`/v1/agent-runs/${randomUUID()}/publication-checks`, h).expect(404);
+    await bob
+      .at(native.publicUrl)
+      .get(`/v1/agent-runs/${runId}/publication-checks`, bh)
+      .expect(404);
+    await bob
+      .at(native.publicUrl)
+      .post(`/v1/agent-runs/${runId}/publication-checks`, {}, bh)
+      .expect(404);
+    await alice
+      .at(native.publicUrl)
+      .get(`/v1/agent-runs/${randomUUID()}/publication-checks`, h)
+      .expect(404);
     expect((await list(runId)).checkCount).toBe(1);
 
     const rt = new pg.Client({ connectionString: db.runtimeUrl });
