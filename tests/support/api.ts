@@ -54,6 +54,7 @@ export interface TestApi {
 }
 
 export interface ApiClient {
+  at(server: Server | string): ApiClient;
   get(path: string, headers?: Record<string, string>): request.Test;
   post(path: string, body?: unknown, headers?: Record<string, string>): request.Test;
   patch(path: string, body?: unknown, headers?: Record<string, string>): request.Test;
@@ -92,6 +93,7 @@ export function client(server: Server | string, user?: TestUser): ApiClient {
     return r;
   };
   return {
+    at: (target) => client(target, user),
     get: (p, h) => auth(request(server).get(p), h),
     post: (p, b, h) => auth(request(server).post(p), h).send(b as object),
     patch: (p, b, h) => auth(request(server).patch(p), h).send(b as object),

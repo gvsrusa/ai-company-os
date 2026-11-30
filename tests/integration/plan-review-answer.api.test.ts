@@ -22,6 +22,7 @@ import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
 import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runtime.js';
@@ -38,6 +39,7 @@ import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runt
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let worker: TestWorker;
 let relayDb: Kysely<DB>;
 let alice: ApiClient; // owner
@@ -135,19 +137,23 @@ const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const getDraft = async (id: string) =>
   PlanDraft.parse((await alice.get(`/v1/plan-drafts/${id}`, h).expect(200)).body);
 const review = async (id: string, c: ApiClient) =>
-  PlanReview.parse((await c.get(`/v1/plan-drafts/${id}/review`, h).expect(200)).body);
-const handOff = (c: ApiClient, id: string, v: number, to: string, rev: number, note?: string) =>
-  c.post(
-    `/v1/plan-drafts/${id}/review-handoffs`,
-    { assigneeId: to, expectedRevision: rev, ...(note === undefined ? {} : { note }) },
-    ifm(v),
+  PlanReview.parse(
+    await compareApiRead(c.at(native.publicUrl), c, `/v1/plan-drafts/${id}/review`, h),
   );
+const handOff = (c: ApiClient, id: string, v: number, to: string, rev: number, note?: string) =>
+  c
+    .at(native.publicUrl)
+    .post(
+      `/v1/plan-drafts/${id}/review-handoffs`,
+      { assigneeId: to, expectedRevision: rev, ...(note === undefined ? {} : { note }) },
+      ifm(v),
+    );
 const answer = (
   c: ApiClient,
   id: string,
   v: number,
   body: { assignmentId: string; expectedRevision: number; answer: string; assigneeId?: string },
-) => c.post(`/v1/plan-drafts/${id}/review-answers`, body, ifm(v));
+) => c.at(native.publicUrl).post(`/v1/plan-drafts/${id}/review-answers`, body, ifm(v));
 const counts = async (draftId: string) =>
   (
     await db.su.query<{ answers: number; assignments: number }>(
@@ -244,6 +250,7 @@ beforeAll(async () => {
   const vapid = createECDH('prime256v1');
   vapid.generateKeys();
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     taskQueue,
     env: {
@@ -345,6 +352,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await worker?.stop();
   await relayDb?.destroy();
   await api?.close();

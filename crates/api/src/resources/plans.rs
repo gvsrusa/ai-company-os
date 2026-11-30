@@ -4,6 +4,7 @@ mod confirm;
 mod edit;
 mod graph;
 mod remap;
+mod review;
 use super::*;
 use axum::{
     Router,
@@ -19,6 +20,19 @@ pub fn router() -> Router<App> {
         )
         .route("/v1/plan-drafts/{draft_id}/cancel", post(cancel::cancel))
         .route("/v1/plan-drafts/{draft_id}/apply", post(apply::apply))
+        .route("/v1/plan-drafts/{draft_id}/review", get(review::get_review))
+        .route(
+            "/v1/plan-drafts/{draft_id}/review-handoffs",
+            post(review::handoff),
+        )
+        .route(
+            "/v1/plan-drafts/{draft_id}/review-answers",
+            post(review::answer),
+        )
+        .route(
+            "/v1/plan-drafts/{draft_id}/queue-dismissal",
+            post(review::dismiss),
+        )
         .route(
             "/v1/plan-drafts/{draft_id}/successor-remaps",
             post(remap::remap),

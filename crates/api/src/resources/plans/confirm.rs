@@ -67,14 +67,20 @@ async fn record(app: &App, id: &RequestId, key: &str, req: Request) -> Result<Re
     let serves:i32=sqlx::query_scalar("SELECT coalesce(max(to_objective_version),$2) FROM plan_draft_objective_confirmations WHERE draft_id=$1::text::uuid")
         .bind(&key).bind(d.try_get::<i32,_>("objective_version")?).fetch_one(&mut *ctx.tx).await?;
     if from != i64::from(serves) {
-        return Err(Problem::PlanVersionChanged(format!(
-            "This plan's objective revision was confirmed since you opened it (it serves version {serves} now). Reload and review again; nothing was confirmed."
-        )));
+        return Err(Problem::PlanVersionChanged(
+            format!(
+                "This plan's objective revision was confirmed since you opened it (it serves version {serves} now). Reload and review again; nothing was confirmed."
+            ),
+            None,
+        ));
     }
     if to != i64::from(version) {
-        return Err(Problem::PlanVersionChanged(format!(
-            "The objective changed again since you compared it (version {to}, now {version}). Reload and review the latest change; nothing was confirmed."
-        )));
+        return Err(Problem::PlanVersionChanged(
+            format!(
+                "The objective changed again since you compared it (version {to}, now {version}). Reload and review the latest change; nothing was confirmed."
+            ),
+            None,
+        ));
     }
     if matches!(status.as_str(), "achieved" | "abandoned") {
         return Err(Problem::PlanConflict(

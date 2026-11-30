@@ -353,6 +353,22 @@ pub(super) fn positive_integer(
     field: &str,
     errors: &mut Vec<Value>,
 ) -> Option<i64> {
+    integer_at_least(
+        revision,
+        field,
+        1,
+        "Too small: expected number to be >0",
+        errors,
+    )
+}
+
+pub(super) fn integer_at_least(
+    revision: Option<&Value>,
+    field: &str,
+    min: i32,
+    too_small: &str,
+    errors: &mut Vec<Value>,
+) -> Option<i64> {
     match revision.and_then(Value::as_f64) {
         None => errors.push(issue(
             field,
@@ -375,8 +391,8 @@ pub(super) fn positive_integer(
                     },
                 ))
             }
-            if n <= 0.0 {
-                errors.push(issue(field, "Too small: expected number to be >0"))
+            if n < f64::from(min) {
+                errors.push(issue(field, too_small))
             }
         }
     }

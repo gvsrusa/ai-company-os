@@ -160,7 +160,8 @@ pub enum Problem {
     ResourceConflict(&'static str),
     LifecycleConflict(String),
     PlanConflict(&'static str, String),
-    PlanVersionChanged(String),
+    PlanVersionChanged(String, Option<i32>),
+    PlanReviewerIneligible(&'static str),
     OutcomeKnown(String),
     ContractEvidenceStale(String),
     SlugTaken(&'static str),
@@ -311,7 +312,10 @@ impl Problem {
                 detail.as_str(),
             ),
             Self::PlanConflict(code, detail) => (StatusCode::CONFLICT, *code, detail.as_str()),
-            Self::PlanVersionChanged(detail) => (
+            Self::PlanReviewerIneligible(detail) => {
+                (StatusCode::CONFLICT, "plan_reviewer_ineligible", *detail)
+            }
+            Self::PlanVersionChanged(detail, _) => (
                 StatusCode::PRECONDITION_FAILED,
                 "precondition_failed",
                 detail.as_str(),
@@ -448,6 +452,9 @@ impl Problem {
         if let Self::ReviewTeammate(detail) = &self {
             body["errors"] = json!([{"path":"assigneeUserId","message":detail}]);
         }
+        if let Self::PlanReviewerIneligible(detail) = &self {
+            body["errors"] = json!([{"path":"assigneeId","message":detail}]);
+        }
         if matches!(self, Self::InvalidTenant) {
             body["errors"] = json!([{"path":"tenantId","message":"must be a UUID"}]);
         }
@@ -467,8 +474,9 @@ impl Problem {
             "content-type",
             HeaderValue::from_static("application/problem+json; charset=utf-8"),
         );
-        if let Self::PreconditionFailed(_, Some(version)) | Self::CoordinatorChanged(_, version) =
-            &self
+        if let Self::PreconditionFailed(_, Some(version))
+        | Self::CoordinatorChanged(_, version)
+        | Self::PlanVersionChanged(_, Some(version)) = &self
         {
             res.headers_mut().insert(
                 header::ETAG,

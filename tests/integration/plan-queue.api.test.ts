@@ -11,6 +11,7 @@ import {
   WorkQueuePage,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
+import { startNative, stopNative } from '../support/native-api.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runtime.js';
@@ -24,6 +25,7 @@ import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runt
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let worker: TestWorker;
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin
@@ -58,7 +60,7 @@ const itemFor = async (c: ApiClient, draftId: string) =>
 const getDraft = async (id: string) =>
   PlanDraft.parse((await alice.get(`/v1/plan-drafts/${id}`, h).expect(200)).body);
 const dismiss = (c: ApiClient, id: string, version: number) =>
-  c.post(`/v1/plan-drafts/${id}/queue-dismissal`, {}, ifm(version));
+  c.at(native.publicUrl).post(`/v1/plan-drafts/${id}/queue-dismissal`, {}, ifm(version));
 
 /** Dave asks for a plan and goes away: nobody reads the draft; his queue shows it when ready. */
 async function delegate(): Promise<string> {
@@ -91,6 +93,7 @@ const sideEffects = async () =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, (route) => {
     if (route !== SCRIPTED) throw new Error(`no model for ${route}`);
@@ -169,6 +172,7 @@ beforeAll(async () => {
   bobTenant = await createTenant(bob, 'plan-queue-other');
 }, 120_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await worker?.stop();
   await api?.close();
   await db?.drop();

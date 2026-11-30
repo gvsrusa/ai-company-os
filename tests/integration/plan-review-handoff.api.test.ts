@@ -20,6 +20,7 @@ import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
 import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runtime.js';
@@ -34,6 +35,7 @@ import { expectQueueParity } from '../support/queue-parity.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let worker: TestWorker;
 let relayDb: Kysely<DB>;
 let alice: ApiClient; // owner
@@ -143,7 +145,9 @@ const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const getDraft = async (id: string, c: ApiClient = alice) =>
   PlanDraft.parse((await c.get(`/v1/plan-drafts/${id}`, h).expect(200)).body);
 const review = async (id: string, c: ApiClient = alice) =>
-  PlanReview.parse((await c.get(`/v1/plan-drafts/${id}/review`, h).expect(200)).body);
+  PlanReview.parse(
+    await compareApiRead(c.at(native.publicUrl), c, `/v1/plan-drafts/${id}/review`, h),
+  );
 const queue = async (c: ApiClient) => {
   const r = await c.get(`/v1/tenants/${tenant}/work-queue?kind=plan_ready&limit=100`);
   // A suspended member is refused the tenant entirely: they have no queue.
@@ -171,7 +175,9 @@ const handOff = (
   assigneeId: string,
   expectedRevision: number,
 ) =>
-  c.post(`/v1/plan-drafts/${id}/review-handoffs`, { assigneeId, expectedRevision }, ifm(version));
+  c
+    .at(native.publicUrl)
+    .post(`/v1/plan-drafts/${id}/review-handoffs`, { assigneeId, expectedRevision }, ifm(version));
 const assignments = async (draftId: string) =>
   (
     await db.su.query<{
@@ -249,6 +255,7 @@ beforeAll(async () => {
   const vapid = createECDH('prime256v1');
   vapid.generateKeys();
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     taskQueue,
     env: {
@@ -347,6 +354,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await worker?.stop();
   await relayDb?.destroy();
   await api?.close();
@@ -599,6 +607,7 @@ describe('dismissal per assignment episode', () => {
     const x = PlanDraftQueueDismissal.parse(
       (
         await carol
+          .at(native.publicUrl)
           .post(`/v1/plan-drafts/${ids.first}/queue-dismissal`, {}, ifm(d.version))
           .expect(200)
       ).body,
@@ -611,6 +620,7 @@ describe('dismissal per assignment episode', () => {
     // Handed on again (7) before Dave dismissed what he saw (6): it is no longer his to dismiss.
     await handOff(alice, ids.first!, d.version, ids.carol!, 6).expect(200);
     const stale = await dave
+      .at(native.publicUrl)
       .post(
         `/v1/plan-drafts/${ids.first}/queue-dismissal`,
         { assignmentRevision: 6 },
@@ -626,6 +636,7 @@ describe('dismissal per assignment episode', () => {
     expect(
       (
         await carol
+          .at(native.publicUrl)
           .post(
             `/v1/plan-drafts/${ids.first}/queue-dismissal`,
             { assignmentRevision: 5 },
@@ -636,6 +647,7 @@ describe('dismissal per assignment episode', () => {
     ).toBe('precondition_failed');
     expect(await has(carol, ids.first!)).toBeDefined();
     await carol
+      .at(native.publicUrl)
       .post(
         `/v1/plan-drafts/${ids.first}/queue-dismissal`,
         { assignmentRevision: 7 },
