@@ -469,6 +469,12 @@ describe('implemented-UI review (DES-006, DES-008)', () => {
         .post(`/v1/design-briefs/${ids.brief}/implementation-reviews`, { pullRequestId, html }, h)
         .expect(status)
     ).body;
+  const reviewClient = (who: ApiClient) =>
+    who === carol
+      ? client(native.publicUrl, 'carol@alpha.test')
+      : who === dave
+        ? designer
+        : systems;
   const accept = async (status: number) => {
     const t = (await alice.get(`/v1/tasks/${ids.task}`, h).expect(200)).body as {
       task: { version: number };
@@ -495,6 +501,13 @@ describe('implemented-UI review (DES-006, DES-008)', () => {
       designSystemVersionId: ids.v1,
       requestedBy: ids.dave,
     });
+    const url = `/v1/design-implementation-reviews/${r.id}`;
+    const [original, result] = await Promise.all([
+      carol.get(url, h).expect(200),
+      reviewClient(carol).get(url, h).expect(200),
+    ]);
+    expect(result.text).toBe(original.text);
+    expect(result.headers.etag).toBe(original.headers.etag);
     expect(r.renders.map((x) => [x.viewport, x.deviation])).toEqual([
       ['desktop', 0],
       ['narrow', 0],
@@ -526,7 +539,7 @@ describe('implemented-UI review (DES-006, DES-008)', () => {
     expect(blocked.body.detail).toMatch(/pull request #3 awaits design re-review/);
 
     const decide = (who: ApiClient, v: number | null, decision = 'approved') =>
-      who.post(
+      reviewClient(who).post(
         `/v1/design-implementation-reviews/${r.id}/decision`,
         { decision, notes: 'The plain layout is an intended simplification.' },
         v === null ? h : ifm(v),
@@ -604,9 +617,10 @@ describe('implemented-UI review (DES-006, DES-008)', () => {
       ['get', `/v1/companies/${p.company}/design-systems`],
     ];
     for (const [m, url, body] of cases) {
-      const reader = url.includes('/design-system')
-        ? client(native.publicUrl, 'bob@beta.test')
-        : bob;
+      const reader =
+        url.includes('/design-system') || url.includes('/design-implementation-reviews/')
+          ? client(native.publicUrl, 'bob@beta.test')
+          : bob;
       const r = m === 'get' ? await reader.get(url, bobH) : await reader.post(url, body, bobH);
       expect([url, r.status]).toEqual([url, 404]);
     }
@@ -617,7 +631,7 @@ describe('implemented-UI review (DES-006, DES-008)', () => {
         { ...bobH, 'If-Match': '"2"' },
       )
       .expect(404);
-    await bob
+    await client(native.publicUrl, 'bob@beta.test')
       .post(
         `/v1/design-implementation-reviews/${review}/decision`,
         { decision: 'approved', notes: 'x' },

@@ -90,6 +90,7 @@ fn uuid_param(name: &'static str, value: &str) -> Result<String, Problem> {
         "poolId" => "poolId must be a UUID",
         "jobId" => "jobId must be a UUID",
         "objectiveId" => "objectiveId must be a UUID",
+        "reviewId" => "reviewId must be a UUID",
         "requestId" => "requestId must be a UUID",
         "requirementId" => "requirementId must be a UUID",
         "repositoryId" => "repositoryId must be a UUID",

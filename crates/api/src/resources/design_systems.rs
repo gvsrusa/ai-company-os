@@ -1,4 +1,5 @@
 mod publish;
+mod reviews;
 use super::{
     Tx, change::Change, ensure_company, input, integration_input, scope, uuid_param,
     valid_dto_uuid, write,
@@ -21,6 +22,14 @@ use sqlx::Row;
 
 pub fn router() -> Router<App> {
     Router::new()
+        .route(
+            "/v1/design-implementation-reviews/{review_id}",
+            get(reviews::read),
+        )
+        .route(
+            "/v1/design-implementation-reviews/{review_id}/decision",
+            axum::routing::post(reviews::decide),
+        )
         .route(
             "/v1/design-systems/{system_id}/versions",
             axum::routing::post(publish::handler),
