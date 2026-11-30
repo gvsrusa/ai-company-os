@@ -15,16 +15,7 @@ pub(super) const BUILTIN: &[&str] = &[
     "knowledge_search",
     "request_pull_request_merge",
 ];
-const ACTIONS: &[&str] = &[
-    "pull_request.merge",
-    "http.write",
-    "mcp.call",
-    "data.export",
-    "deployment.promote",
-    "architecture.reuse",
-    "contract.retire_exception",
-    "change.implement",
-];
+use crate::resources::approvals::ACTIONS;
 static KEY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-z_]+:[A-Za-z0-9._:/-]{1,280}$").unwrap());
 static SLUG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9][a-z0-9-]{2,62}$").unwrap());

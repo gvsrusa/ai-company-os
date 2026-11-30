@@ -17,7 +17,8 @@ import {
 import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
 import { closeRenderer } from '../../apps/api/src/design/renderer.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -33,6 +34,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let rustAlice: ApiClient;
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin
 let dave: ApiClient; // member
@@ -264,6 +267,8 @@ beforeAll(async () => {
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
@@ -408,6 +413,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await closeRenderer();
   await api?.close();
   await db?.drop();
@@ -931,19 +937,19 @@ describe('non-production promotion and rollback', () => {
   it('gates other environments when the approval policy says so', async () => {
     const path = `/v1/companies/${p.company}/approval-policies/deployment.promote`;
     const policy = { requiredApprovals: 1, approverRole: 'admin', expiresAfterHours: 24 };
-    await alice
+    await rustAlice
       .put(
         `/v1/companies/${p.company}/approval-policies/pull_request.merge`,
         { ...policy, gatedEnvironments: ['production'] },
         ifm(0),
       )
       .expect(400);
-    await alice.put(path, { ...policy, gatedEnvironments: ['staging'] }, ifm(0)).expect(400);
-    await alice
+    await rustAlice.put(path, { ...policy, gatedEnvironments: ['staging'] }, ifm(0)).expect(400);
+    await rustAlice
       .put(path, { ...policy, gatedEnvironments: ['staging', 'production'] }, ifm(0))
       .expect(200);
     const list = ApprovalPolicyList.parse(
-      (await alice.get(`/v1/companies/${p.company}/approval-policies`, h).expect(200)).body,
+      (await rustAlice.get(`/v1/companies/${p.company}/approval-policies`, h).expect(200)).body,
     );
     expect(list.items.find((x) => x.action === 'deployment.promote')).toMatchObject({
       version: 1,

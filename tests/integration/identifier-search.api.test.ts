@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AgentRun, ApprovalRequest, Build, Deployment, SearchPage, Task } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -14,6 +15,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let alice: ApiClient; // owner
 let bob: ApiClient; // owner of another tenant
 let p: Portfolio;
@@ -113,6 +115,7 @@ const merge = (repo: string, number: number) => ({
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   bob = await api.as('bob@beta.test');
@@ -241,6 +244,7 @@ beforeAll(async () => {
   );
 });
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -369,7 +373,11 @@ describe('approval titles', () => {
 
   it('matches a legacy target by the same fallback title the approval center shows', async () => {
     const shown = ApprovalRequest.parse(
-      (await alice.get(`/v1/approval-requests/${ids.legacy}`, h).expect(200)).body,
+      (
+        await client(native.publicUrl, 'alice@alpha.test')
+          .get(`/v1/approval-requests/${ids.legacy}`, h)
+          .expect(200)
+      ).body,
     );
     expect(shown.title).toBe('Promote a deployment (earlier request format)');
     const page = await ok(alice, 'earlier request format');

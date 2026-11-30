@@ -12,7 +12,8 @@ import {
 } from '@aicos/contracts';
 import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import {
   call,
@@ -34,6 +35,8 @@ import {
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let rustAlice: ApiClient;
 let worker: TestWorker;
 let model: ScriptedModel;
 let alice: ApiClient; // owner
@@ -74,8 +77,19 @@ function ghPr(n: number) {
 
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const me = async (c: ApiClient) => (await c.get('/v1/me').expect(200)).body.id as string;
-const get = async (id: string, as: ApiClient = alice) =>
-  ApprovalRequest.parse((await as.get(`/v1/approval-requests/${id}`, h).expect(200)).body);
+const get = async (id: string, as: ApiClient = alice) => {
+  const rust =
+    as === alice
+      ? rustAlice
+      : client(native.publicUrl, as === carol ? 'carol@alpha.test' : 'dave@alpha.test');
+  const path = `/v1/approval-requests/${id}`;
+  const [reference, result] = await Promise.all(
+    [as, rust].map((who) => who.get(path, h).expect(200)),
+  );
+  expect(result.text).toBe(reference.text);
+  expect(result.headers.etag).toBe(reference.headers.etag);
+  return ApprovalRequest.parse(result.body);
+};
 const ask = async (as: ApiClient, n: number, extra: Record<string, unknown> = {}) => {
   const r = await as.post(
     `/v1/companies/${p.company}/approval-requests`,
@@ -176,6 +190,8 @@ beforeAll(async () => {
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db, {
     taskQueue,
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
@@ -262,6 +278,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await worker?.stop();
   await api?.close();
   await db?.drop();
@@ -271,9 +288,15 @@ afterAll(async () => {
 
 describe('approval policies (ORG-005)', () => {
   it('returns the conservative default without writing it, and versions updates', async () => {
-    const list = ApprovalPolicyList.parse(
-      (await carol.get(`/v1/companies/${p.company}/approval-policies`, h).expect(200)).body,
+    const policyList = `/v1/companies/${p.company}/approval-policies`;
+    const [reference, result] = await Promise.all(
+      [carol, client(native.publicUrl, 'carol@alpha.test')].map((user) =>
+        user.get(policyList, h).expect(200),
+      ),
     );
+    expect(result.text).toBe(reference.text);
+    expect(result.headers.etag).toBe(reference.headers.etag);
+    const list = ApprovalPolicyList.parse(result.body);
     expect(list.items).toEqual(
       [
         'pull_request.merge',
@@ -309,7 +332,21 @@ describe('approval policies (ORG-005)', () => {
       .put(`/v1/companies/${p.company}/approval-policies/deploy.promote`, body, ifm(0))
       .expect(400);
     await alice.put(path, { ...body, requiredApprovals: 4 }, ifm(0)).expect(400);
-    await alice.put(path, { ...body, extra: true }, ifm(0)).expect(400);
+    for (const bad of [
+      {},
+      { ...body, extra: true },
+      { ...body, allowSoleApprover: null },
+      { ...body, gatedEnvironments: [] },
+      { ...body, gatedEnvironments: ['staging', 'staging'] },
+      { ...body, gatedEnvironments: [null, 'x', 'x', 'x'] },
+      { ...body, gatedEnvironments: ['production'] },
+    ]) {
+      const [a, b] = await Promise.all(
+        [alice, rustAlice].map((user) => user.put(path, bad, ifm(0)).expect(400)),
+      );
+      expect(b.body.detail).toBe(a.body.detail);
+      expect(b.body.errors).toEqual(a.body.errors);
+    }
     await bob
       .put(`/v1/companies/${p.company}/approval-policies/pull_request.merge`, body, {
         ...bh,
@@ -463,11 +500,17 @@ describe('gated pull request merge', () => {
 
   it('enforces distinct approvers under a two-approver policy, and re-approval after a policy change', async () => {
     const path = `/v1/companies/${p.company}/approval-policies/pull_request.merge`;
-    const v1 = (
-      await alice
-        .put(path, { requiredApprovals: 2, approverRole: 'admin', expiresAfterHours: 24 }, ifm(0))
-        .expect(200)
-    ).body;
+    const attempts = await Promise.all(
+      [alice, rustAlice].map((user) =>
+        user.put(
+          path,
+          { requiredApprovals: 2, approverRole: 'admin', expiresAfterHours: 24 },
+          ifm(0),
+        ),
+      ),
+    );
+    expect(attempts.map((r) => r.status).sort()).toEqual([200, 412]);
+    const v1 = attempts.find((r) => r.status === 200)!.body;
     expect(v1).toMatchObject({ version: 1, isDefault: false, requiredApprovals: 2 });
     const r = await ask(dave, 3);
     expect(r.policy).toEqual({ version: 1, requiredApprovals: 2, approverRole: 'admin' });
@@ -692,24 +735,34 @@ describe('gated pull request merge', () => {
   });
 
   it('lists requests per company and shows them in the approval center', async () => {
-    const pending = ApprovalRequestList.parse(
-      (
-        await carol
-          .get(`/v1/companies/${p.company}/approval-requests?status=pending`, h)
-          .expect(200)
-      ).body,
-    ).items;
+    const path = `/v1/companies/${p.company}/approval-requests?status=pending`;
+    const [reference, result] = await Promise.all(
+      [carol, client(native.publicUrl, 'carol@alpha.test')].map((who) =>
+        who.get(path, h).expect(200),
+      ),
+    );
+    expect(result.text).toBe(reference.text);
+    expect(result.headers.etag).toBe(reference.headers.etag);
+    const pending = ApprovalRequestList.parse(result.body).items;
     expect(pending.map((x) => x.id)).toContain(ids.req1);
     expect(pending.every((x) => x.status === 'pending')).toBe(true);
-    await carol.get(`/v1/companies/${p.company}/approval-requests?status=nope`, h).expect(400);
+    await rustAlice.get(`/v1/companies/${p.company}/approval-requests?status=nope`, h).expect(400);
     const center = ApprovalList.parse(
-      (await carol.get(`/v1/tenants/${p.tenant}/approvals`).expect(200)).body,
+      (
+        await client(native.publicUrl, 'carol@alpha.test')
+          .get(`/v1/tenants/${p.tenant}/approvals`)
+          .expect(200)
+      ).body,
     );
     const gated = center.items.filter((i) => i.kind === 'gated_action');
     const one = gated.find((i) => i.id === ids.req1);
     expect(one).toMatchObject({ state: 'pending', canDecide: true, requestedBy: ids.dave });
     const forDave = ApprovalList.parse(
-      (await dave.get(`/v1/tenants/${p.tenant}/approvals`).expect(200)).body,
+      (
+        await client(native.publicUrl, 'dave@alpha.test')
+          .get(`/v1/tenants/${p.tenant}/approvals`)
+          .expect(200)
+      ).body,
     );
     expect(forDave.items.find((i) => i.id === ids.req1)?.canDecide).toBe(false);
     // Closed requests are not listed.
@@ -885,7 +938,7 @@ describe('sole approver (ADR-0050)', () => {
     ).items.find((x) => x.action === 'pull_request.merge')!;
   const setSole = async (allowSoleApprover: boolean) => {
     const cur = await policy();
-    await alice
+    await rustAlice
       .put(
         policyPath(),
         { requiredApprovals: 1, approverRole: 'admin', expiresAfterHours: 72, allowSoleApprover },

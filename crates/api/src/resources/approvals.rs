@@ -1,0 +1,47 @@
+pub(super) mod center;
+mod policies;
+mod requests;
+mod title;
+use super::{Tx, change::Change, ensure_company, input, scope, uuid_param, write};
+use crate::{
+    App,
+    http::{Entity, Problem, RequestId},
+    tenants::{issue, type_name},
+};
+use axum::{
+    Router,
+    extract::{Extension, Path, Request, State},
+    http::HeaderMap,
+    response::{IntoResponse, Response},
+    routing::{get, put},
+};
+use serde_json::{Value, json};
+
+pub(super) const ACTIONS: &[&str] = &[
+    "pull_request.merge",
+    "http.write",
+    "mcp.call",
+    "data.export",
+    "deployment.promote",
+    "architecture.reuse",
+    "contract.retire_exception",
+    "change.implement",
+];
+
+pub fn router() -> Router<App> {
+    Router::new()
+        .route("/v1/tenants/{tenant_id}/approvals", get(center::get))
+        .route(
+            "/v1/companies/{company_id}/approval-requests",
+            get(requests::list),
+        )
+        .route("/v1/approval-requests/{request_id}", get(requests::get))
+        .route(
+            "/v1/companies/{company_id}/approval-policies",
+            get(policies::list),
+        )
+        .route(
+            "/v1/companies/{company_id}/approval-policies/{action}",
+            put(policies::put),
+        )
+}

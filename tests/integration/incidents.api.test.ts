@@ -18,7 +18,8 @@ import {
 } from '@aicos/contracts';
 import { GitHubRepositoryService, signEvent, tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -34,6 +35,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin
 let dave: ApiClient; // member
@@ -135,6 +137,7 @@ beforeAll(async () => {
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
@@ -192,6 +195,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   await new Promise((r) => github.server?.close(r));
@@ -742,9 +746,14 @@ describe('service ownership and attestations (OPS-006)', () => {
 
 describe('reliability metrics (OPS-006)', () => {
   it('are computed from the recorded incidents, vulnerabilities, changes and attestations', async () => {
-    const s = OperationsSummary.parse(
-      (await dave.get(`/v1/tenants/${p.tenant}/operations`, h).expect(200)).body,
-    ).reliability;
+    const report = `/v1/tenants/${p.tenant}/operations`;
+    const [reference, result] = await Promise.all(
+      [dave, client(native.publicUrl, 'dave@alpha.test')].map((who) =>
+        who.get(report, h).expect(200),
+      ),
+    );
+    expect({ ...result.body, generatedAt: null }).toEqual({ ...reference.body, generatedAt: null });
+    const s = OperationsSummary.parse(result.body).reliability;
     const mttr = await db.su.query(
       `SELECT round(avg(extract(epoch FROM closed_at - received_at)))::float8 AS s, count(*)::int AS n
          FROM signals WHERE tenant_id = $1 AND kind = 'incident' AND status = 'closed'`,
@@ -768,7 +777,11 @@ describe('reliability metrics (OPS-006)', () => {
     ).toEqual(['approval_policy', 'execution_policy', 'worker_pools']);
     // Another tenant with no records: rates are n/a, never 0.
     const other = OperationsSummary.parse(
-      (await bob.get(`/v1/tenants/${bp.tenant}/operations`, bh).expect(200)).body,
+      (
+        await client(native.publicUrl, 'bob@beta.test')
+          .get(`/v1/tenants/${bp.tenant}/operations`, bh)
+          .expect(200)
+      ).body,
     ).reliability;
     expect(other).toMatchObject({ mttrSeconds: null, changeFailureRate: null, incidentsClosed: 0 });
   });

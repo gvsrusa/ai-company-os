@@ -186,7 +186,9 @@ export class OperationsService {
       // Gated high-risk actions (ADR-0033): pending decisions, and approvals awaiting execution.
       items.push(...(await this.gated.centerItems(trx, { scope, role }, id)));
 
-      return items.sort((a, b) => b.requestedAt.localeCompare(a.requestedAt));
+      return items.sort(
+        (a, b) => b.requestedAt.localeCompare(a.requestedAt) || a.id.localeCompare(b.id),
+      );
     });
   }
 

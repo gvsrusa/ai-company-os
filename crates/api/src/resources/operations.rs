@@ -20,6 +20,7 @@ use sqlx::Row;
 
 pub fn router() -> Router<App> {
     Router::new()
+        .route("/v1/tenants/{tenant_id}/operations", get(summary))
         .route(
             "/v1/projects/{project_id}/spend-limit",
             get(limits::get).put(limits::put),
@@ -125,6 +126,40 @@ async fn ledger_workers(
         Ok::<_, Problem>(
             Entity(json!({"state":state.name(),"message":state.message()})).into_response(),
         )
+    }
+    .await;
+    result.unwrap_or_else(|e| e.response(&id))
+}
+
+async fn summary(
+    State(app): State<App>,
+    Extension(id): Extension<RequestId>,
+    Path(tenant): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    use chrono::{Duration, DurationRound, SecondsFormat, TimeDelta, Utc};
+    let result = async {
+        let mut ctx = scope(&app, &headers, Some(&tenant), "run.read").await?;
+        let now = Utc::now()
+            .duration_trunc(TimeDelta::milliseconds(1))
+            .map_err(|_| Problem::Internal)?;
+        let pending = super::approvals::center::count(&mut ctx).await?;
+        let report: String = sqlx::query_scalar(include_str!("operations/summary.sql"))
+            .bind(now - Duration::days(7))
+            .bind(pending)
+            .bind(now - Duration::days(1))
+            .fetch_one(&mut *ctx.tx)
+            .await?;
+        let reliability: String = sqlx::query_scalar(include_str!("operations/reliability.sql"))
+            .bind(now - Duration::days(30))
+            .bind(now)
+            .fetch_one(&mut *ctx.tx)
+            .await?;
+        let mut body = parse(&report)?;
+        body["reliability"] = parse(&reliability)?;
+        ctx.tx.commit().await?;
+        body["generatedAt"] = json!(Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true));
+        Ok::<_, Problem>(Entity(body).into_response())
     }
     .await;
     result.unwrap_or_else(|e| e.response(&id))

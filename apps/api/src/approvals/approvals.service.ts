@@ -241,12 +241,19 @@ export class ApprovalsService {
         updated_by: ctx.scope.userId,
         updated_at: new Date(),
       };
-      if (current.isDefault)
-        await trx
+      if (current.isDefault) {
+        const inserted = await trx
           .insertInto('approval_policies')
           .values({ tenant_id: ctx.scope.tenantId, company_id: companyId, action, ...values })
-          .execute();
-      else {
+          .onConflict((oc) => oc.columns(['tenant_id', 'company_id', 'action']).doNothing())
+          .returning('version')
+          .executeTakeFirst();
+        if (!inserted)
+          throw new DomainError(
+            'precondition_failed',
+            'If-Match does not match the current version.',
+          );
+      } else {
         const r = await trx
           .updateTable('approval_policies')
           .set(values)

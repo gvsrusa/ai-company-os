@@ -60,8 +60,19 @@ const v21 = () =>
     o.properties.refundedCents = { type: 'integer' };
   });
 
-const approvals = async (who: ApiClient) =>
-  ApprovalList.parse((await who.get(`/v1/tenants/${tenant}/approvals`).expect(200)).body).items;
+const approvals = async (who: ApiClient) => {
+  const rust =
+    who === alice
+      ? rustAlice
+      : client(native.publicUrl, who === carol ? 'carol@alpha.test' : 'dave@alpha.test');
+  const path = `/v1/tenants/${tenant}/approvals`;
+  const [reference, result] = await Promise.all(
+    [who, rust].map((user) => user.get(path).expect(200)),
+  );
+  expect(result.text).toBe(reference.text);
+  expect(result.headers.etag).toBe(reference.headers.etag);
+  return ApprovalList.parse(result.body).items;
+};
 const taskState = async (id: string) =>
   (await db.su.query(`SELECT state FROM tasks WHERE id = $1`, [id])).rows[0].state as string;
 
@@ -269,9 +280,15 @@ describe('M6 acceptance: breaking change and missing capability across two teams
       expect.objectContaining({ kind: 'task_review', id: providerTask }),
     );
 
-    const ops = OperationsSummary.parse(
-      (await alice.get(`/v1/tenants/${tenant}/operations`).expect(200)).body,
+    const reportPath = `/v1/tenants/${tenant}/operations`;
+    const [oldReport, newReport] = await Promise.all(
+      [alice, rustAlice].map((user) => user.get(reportPath).expect(200)),
     );
+    expect({ ...newReport.body, generatedAt: null }).toEqual({
+      ...oldReport.body,
+      generatedAt: null,
+    });
+    const ops = OperationsSummary.parse(newReport.body);
     expect(ops.runsByState).toMatchObject({ succeeded: 1 });
     expect(ops.usageByProject).toEqual([
       {
