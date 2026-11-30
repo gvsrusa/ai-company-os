@@ -20,6 +20,7 @@ pub mod requirements;
 pub mod runs;
 pub mod secrets;
 pub mod subscriptions;
+pub mod task_coordinator;
 pub mod task_dependencies;
 pub mod write;
 use crate::http::Entity;

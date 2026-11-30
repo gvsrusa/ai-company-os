@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { InvitationCreated, Task, TaskCoordinator, TaskDetail, TaskPage } from '@aicos/contracts';
+import { startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 
 /**
  * ADR-0192: a task's coordinator, the person who agreed to move it forward. An append-only
@@ -14,6 +15,7 @@ import { createTenant, startApi, type ApiClient, type TestApi } from '../support
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
 let carol: ApiClient; // auditor
@@ -23,10 +25,29 @@ let h: Record<string, string>;
 let bh: Record<string, string>;
 const ids: Record<string, string> = {};
 const ifm = (v: number | string) => ({ ...h, 'If-Match': `"${v}"` });
-const read = async (taskId: string, who = alice) =>
-  TaskCoordinator.parse((await who.get(`/v1/tasks/${taskId}/coordinator`, h).expect(200)).body);
+function rust(who: ApiClient) {
+  const user =
+    who === dave
+      ? 'dave@alpha.test'
+      : who === carol
+        ? 'carol@alpha.test'
+        : who === bob
+          ? 'bob@beta.test'
+          : 'alice@alpha.test';
+  return client(native.publicUrl, user);
+}
+const read = async (taskId: string, who = alice) => {
+  const path = `/v1/tasks/${taskId}/coordinator`;
+  const [nest, response] = await Promise.all([
+    who.get(path, h).expect(200),
+    rust(who).get(path, h).expect(200),
+  ]);
+  expect(response.body).toEqual(nest.body);
+  expect(response.headers.etag).toBe(nest.headers.etag);
+  return TaskCoordinator.parse(response.body);
+};
 const assign = (taskId: string, coordinatorId: string, v: number, who = alice) =>
-  who.put(`/v1/tasks/${taskId}/coordinator`, { coordinatorId }, ifm(v));
+  rust(who).put(`/v1/tasks/${taskId}/coordinator`, { coordinatorId }, ifm(v));
 const page = async (q: string, who = alice) =>
   TaskPage.parse((await who.get(`/v1/projects/${ids.project}/tasks?${q}`, h).expect(200)).body);
 async function all(q: string, who = alice) {
@@ -64,6 +85,7 @@ const suspend = (userId: string, state: 'suspended' | 'active') =>
 beforeAll(async () => {
   db = await createTestDatabase();
   api = await startApi(db);
+  native = await startNative(db.runtimeUrl);
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -156,6 +178,7 @@ beforeAll(async () => {
   ).id;
 }, 180_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -237,7 +260,7 @@ describe('a task coordinator (ADR-0192)', () => {
   it('two simultaneous claims: one winner, the other told who holds it', async () => {
     const [a, d] = await Promise.all([
       assign(ids.login!, ids.alice!, 0),
-      assign(ids.login!, ids.dave!, 0, dave),
+      dave.put(`/v1/tasks/${ids.login}/coordinator`, { coordinatorId: ids.dave }, ifm(0)),
     ]);
     expect([a.status, d.status].sort()).toEqual([200, 412]);
     const lost = a.status === 412 ? a : d;
@@ -270,13 +293,13 @@ describe('a task coordinator (ADR-0192)', () => {
       revision: newer.revision,
       coordinator: { id: to },
     });
-    await alice
+    await rust(alice)
       .put(`/v1/tasks/${ids.login}/coordinator`, { coordinatorId: ids.alice }, h)
       .expect(428);
-    await alice
+    await rust(alice)
       .put(`/v1/tasks/${ids.login}/coordinator`, { coordinatorId: ids.alice }, ifm('x'))
       .expect(412);
-    await alice
+    await rust(alice)
       .put(
         `/v1/tasks/${ids.login}/coordinator`,
         { coordinatorId: ids.alice, x: 1 },
@@ -361,18 +384,18 @@ describe('a task coordinator (ADR-0192)', () => {
     });
     expect((await assign(ids.pC!, ids.carol!, 0, carol).expect(403)).body.code).toBe('forbidden');
     expect((await assign(ids.pC!, ids.alice!, 0, carol).expect(403)).body.code).toBe('forbidden');
-    await bob.get(`/v1/tasks/${ids.pC}/coordinator`, bh).expect(404);
-    await bob
+    await rust(bob).get(`/v1/tasks/${ids.pC}/coordinator`, bh).expect(404);
+    await rust(bob)
       .put(
         `/v1/tasks/${ids.pC}/coordinator`,
         { coordinatorId: ids.bob },
         { ...bh, 'If-Match': '"0"' },
       )
       .expect(404);
-    const r = await bob.get(`/v1/tasks/${ids.pC}/coordinator`, h);
+    const r = await rust(bob).get(`/v1/tasks/${ids.pC}/coordinator`, h);
     expect([403, 404]).toContain(r.status);
     // Alice's tenant cannot reach Bob's task either.
-    await alice.get(`/v1/tasks/${ids.foreignTask}/coordinator`, h).expect(404);
+    await rust(alice).get(`/v1/tasks/${ids.foreignTask}/coordinator`, h).expect(404);
     await assign(ids.foreignTask!, ids.alice!, 0).expect(404);
     expect((await read(ids.pC!)).revision).toBe(0);
   });

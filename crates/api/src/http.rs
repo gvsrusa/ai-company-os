@@ -132,6 +132,10 @@ pub enum Problem {
     ForbiddenDetail(&'static str),
     Cursor,
     PreconditionRequired,
+    CoordinatorRevisionRequired,
+    CoordinatorChanged(String, i32),
+    CoordinatorIneligible(String),
+    CoordinationClosed(String),
     PreconditionFailed(&'static str, Option<i32>),
     ObjectiveMissing,
     InvitationNotOpen(&'static str),
@@ -257,6 +261,26 @@ impl Problem {
                 "forbidden",
                 "Your role does not permit this action.",
             ),
+            Self::CoordinatorRevisionRequired => (
+                StatusCode::PRECONDITION_REQUIRED,
+                "precondition_required",
+                "If-Match with the current coordination revision is required.",
+            ),
+            Self::CoordinatorChanged(detail, _) => (
+                StatusCode::PRECONDITION_FAILED,
+                "task_coordinator_changed",
+                detail.as_str(),
+            ),
+            Self::CoordinatorIneligible(detail) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "coordinator_not_eligible",
+                detail.as_str(),
+            ),
+            Self::CoordinationClosed(detail) => (
+                StatusCode::CONFLICT,
+                "task_coordination_closed",
+                detail.as_str(),
+            ),
             Self::PreconditionRequired => (
                 StatusCode::PRECONDITION_REQUIRED,
                 "precondition_required",
@@ -288,7 +312,7 @@ impl Problem {
                 "tenantId must be a UUID",
             ),
         };
-        let mut body = json!({"type":format!("urn:aicos:problem:{code}"),"title":match self { Self::KeyReuse => Some("Unprocessable Content"), Self::LargeBody => Some("Content Too Large"), _ => status.canonical_reason() },"status":status.as_u16(),"code":code,"detail":detail,"correlationId":id.0});
+        let mut body = json!({"type":format!("urn:aicos:problem:{code}"),"title":match self { Self::KeyReuse | Self::CoordinatorIneligible(_) => Some("Unprocessable Content"), Self::LargeBody => Some("Content Too Large"), _ => status.canonical_reason() },"status":status.as_u16(),"code":code,"detail":detail,"correlationId":id.0});
         if matches!(self, Self::InvalidTenant) {
             body["errors"] = json!([{"path":"tenantId","message":"must be a UUID"}]);
         }
@@ -303,7 +327,9 @@ impl Problem {
             "content-type",
             HeaderValue::from_static("application/problem+json; charset=utf-8"),
         );
-        if let Self::PreconditionFailed(_, Some(version)) = &self {
+        if let Self::PreconditionFailed(_, Some(version)) | Self::CoordinatorChanged(_, version) =
+            &self
+        {
             res.headers_mut().insert(
                 header::ETAG,
                 HeaderValue::from_str(&format!("\"{version}\"")).expect("version tag"),
