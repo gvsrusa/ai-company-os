@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -36,6 +37,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 let db: TestDatabase;
 let api: TestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
+let rustDave: ApiClient;
+let rustAlice: ApiClient;
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin
 let dave: ApiClient; // member
@@ -78,10 +81,10 @@ const deliver = (sourceId: string, body: unknown, opts: { ts?: number; secret?: 
     .set('X-AICOS-Signature', signEvent(raw, ts, opts.secret ?? SECRET))
     .send(raw);
 };
-const signal = async (id: string, as: ApiClient = alice) =>
+const signal = async (id: string, as: ApiClient = rustAlice) =>
   SignalDetail.parse((await as.get(`/v1/signals/${id}`, h).expect(200)).body);
 const change = async (id: string) =>
-  ChangeRecord.parse((await alice.get(`/v1/change-records/${id}`, h).expect(200)).body);
+  ChangeRecord.parse((await rustAlice.get(`/v1/change-records/${id}`, h).expect(200)).body);
 const step = async (
   id: string,
   action: string,
@@ -138,6 +141,8 @@ beforeAll(async () => {
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
+  rustDave = client(native.publicUrl, 'dave@alpha.test');
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
@@ -204,31 +209,18 @@ afterAll(async () => {
 
 describe('signal sources and the signed webhook (OPS-004)', () => {
   it('only owners/admins register a source, with a secret in the tenant namespace', async () => {
-    await dave
-      .post(
-        `/v1/companies/${p.company}/signal-sources`,
-        { name: 'Pager', secretRef: `env:${ids.secretVar}` },
-        h,
-      )
-      .expect(403);
-    await alice
-      .post(
-        `/v1/companies/${p.company}/signal-sources`,
-        { name: 'Pager', secretRef: 'env:OTHER_TENANT_SECRET' },
-        h,
-      )
-      .expect(400);
-    const s = SignalSource.parse(
-      (
-        await alice
-          .post(
-            `/v1/companies/${p.company}/signal-sources`,
-            { name: 'Pager', secretRef: `env:${ids.secretVar}` },
-            h,
-          )
-          .expect(201)
-      ).body,
-    );
+    const path = `/v1/companies/${p.company}/signal-sources`;
+    const body = { name: 'Pager', secretRef: `env:${ids.secretVar}` };
+    await rustDave.post(path, body, h).expect(403);
+    await rustAlice.post(path, { ...body, secretRef: 'env:OTHER_TENANT_SECRET' }, h).expect(400);
+    const headers = { ...h, 'Idempotency-Key': randomUUID() };
+    const created = await rustAlice.post(path, body, headers).expect(201);
+    const replayed = await alice.post(path, body, headers).expect(201);
+    expect(replayed.body).toEqual(created.body);
+    const s = SignalSource.parse(created.body);
+    const listed = await rustAlice.get(path, h).expect(200);
+    expect(listed.body).toEqual((await alice.get(path, h).expect(200)).body);
+    expect(listed.body.items).toContainEqual(created.body);
     expect(s.webhookPath).toBe(`/webhooks/signals/${s.id}`);
     ids.source = s.id;
   });
@@ -318,8 +310,8 @@ describe('signal sources and the signed webhook (OPS-004)', () => {
           .expect(201)
       ).body,
     );
-    await alice.post(`/v1/signal-sources/${s.id}/disable`, {}, h).expect(428);
-    await alice.post(`/v1/signal-sources/${s.id}/disable`, {}, ifm(s.version)).expect(200);
+    await rustAlice.post(`/v1/signal-sources/${s.id}/disable`, {}, h).expect(428);
+    await rustAlice.post(`/v1/signal-sources/${s.id}/disable`, {}, ifm(s.version)).expect(200);
     const r = await deliver(s.id, {
       kind: 'alert',
       severity: 'high',
@@ -368,7 +360,8 @@ describe('member intake, threshold and triage (OPS-004)', () => {
       .expect(200);
     expect(again.body.status).toBe('duplicate');
     const queue = SignalList.parse(
-      (await dave.get(`/v1/companies/${p.company}/signals?unassigned=true`, h).expect(200)).body,
+      (await rustDave.get(`/v1/companies/${p.company}/signals?unassigned=true`, h).expect(200))
+        .body,
     );
     expect(queue.items.map((s) => s.id)).toEqual([orphan.signal.id]);
     expect(queue.severityThreshold).toBe('high');
@@ -425,26 +418,26 @@ describe('member intake, threshold and triage (OPS-004)', () => {
 
   it('owners/admins set the threshold; members cannot', async () => {
     const cur = OperationsSettings.parse(
-      (await dave.get(`/v1/companies/${p.company}/operations-settings`, h).expect(200)).body,
+      (await rustDave.get(`/v1/companies/${p.company}/operations-settings`, h).expect(200)).body,
     );
     expect(cur).toMatchObject({ severityThreshold: 'high', isDefault: true, version: 0 });
-    await dave
+    await rustDave
       .put(`/v1/companies/${p.company}/operations-settings`, { severityThreshold: 'low' }, ifm(0))
       .expect(403);
-    await alice
+    await rustAlice
       .put(`/v1/companies/${p.company}/operations-settings`, { severityThreshold: 'low' }, ifm(1))
       .expect(412);
-    const s = OperationsSettings.parse(
-      (
-        await alice
-          .put(
-            `/v1/companies/${p.company}/operations-settings`,
-            { severityThreshold: 'medium' },
-            { ...h, 'If-Match': '"0"' },
-          )
-          .expect(200)
-      ).body,
+    const attempts = await Promise.all(
+      [alice, rustAlice].map((user) =>
+        user.put(
+          `/v1/companies/${p.company}/operations-settings`,
+          { severityThreshold: 'medium' },
+          ifm(0),
+        ),
+      ),
     );
+    expect(attempts.map((r) => r.status).sort()).toEqual([200, 412]);
+    const s = OperationsSettings.parse(attempts.find((r) => r.status === 200)!.body);
     expect(s).toMatchObject({ severityThreshold: 'medium', version: 1, isDefault: false });
     const r = SignalIntake.parse(
       (
@@ -610,6 +603,17 @@ describe('remediation change records (OPS-005)', () => {
     );
     expect(closed).toMatchObject({ status: 'closed', closingChangeRecordId: ids.highChange });
     const detail = await signal(ids.incident!);
+    for (const path of [
+      `/v1/signals/${ids.incident}`,
+      `/v1/change-records/${ids.highChange}`,
+      `/v1/tasks/${ids.incidentTask}/change-records`,
+    ]) {
+      const [original, migrated] = await Promise.all(
+        [alice, rustAlice].map((who) => who.get(path, h).expect(200)),
+      );
+      expect(migrated.body).toEqual(original.body);
+      expect(migrated.headers.etag).toEqual(original.headers.etag);
+    }
     expect(detail.changeRecords.map((c) => c.status).sort()).toEqual([
       'draft',
       'rolled_back',
@@ -627,7 +631,8 @@ describe('Dependabot alerts (OPS-004)', () => {
     );
     expect(r).toMatchObject({ outcome: 'synced', openAlerts: 2, recorded: 2, closed: 0 });
     const v = SignalList.parse(
-      (await dave.get(`/v1/companies/${p.company}/signals?kind=vulnerability`, h).expect(200)).body,
+      (await rustDave.get(`/v1/companies/${p.company}/signals?kind=vulnerability`, h).expect(200))
+        .body,
     );
     const crit = v.items.find((s) => s.externalId === '1')!;
     expect(crit).toMatchObject({
@@ -672,7 +677,7 @@ describe('Dependabot alerts (OPS-004)', () => {
 describe('service ownership and attestations (OPS-006)', () => {
   it('shows app → project → department → manager with the on-call person', async () => {
     const list = ServiceOwnershipList.parse(
-      (await dave.get(`/v1/companies/${p.company}/service-ownership`, h).expect(200)).body,
+      (await rustDave.get(`/v1/companies/${p.company}/service-ownership`, h).expect(200)).body,
     );
     const app = list.items.find((o) => o.applicationId === p.commerceApp)!;
     expect(app).toMatchObject({
@@ -681,21 +686,21 @@ describe('service ownership and attestations (OPS-006)', () => {
       onCallUserId: null,
     });
     expect(app.openSignals).toBeGreaterThan(0);
-    await dave
+    await rustDave
       .put(
         `/v1/applications/${p.commerceApp}/on-call`,
         { onCallUserId: ids.carol },
         ifm(app.version + 3),
       )
       .expect(412);
-    await dave
+    await rustDave
       .put(
         `/v1/applications/${p.commerceApp}/on-call`,
         { onCallUserId: '00000000-0000-4000-8000-000000000000' },
         ifm(app.version),
       )
       .expect(400);
-    const o = await dave
+    const o = await rustDave
       .put(
         `/v1/applications/${p.commerceApp}/on-call`,
         { onCallUserId: ids.carol },
@@ -706,23 +711,25 @@ describe('service ownership and attestations (OPS-006)', () => {
   });
 
   it('owners/admins attest with an expiry; lapsed or missing attestations are overdue', async () => {
-    await dave
+    await rustDave
       .post(`/v1/companies/${p.company}/policy-attestations`, { subject: 'access_grants' }, h)
       .expect(403);
-    await alice
+    await rustAlice
       .post(
         `/v1/companies/${p.company}/policy-attestations`,
         { subject: 'access_grants', validDays: 400 },
         h,
       )
       .expect(400);
-    const a = await carol
-      .post(
-        `/v1/companies/${p.company}/policy-attestations`,
-        { subject: 'access_grants', note: 'Reviewed all grants' },
-        h,
-      )
+    const path = `/v1/companies/${p.company}/policy-attestations`;
+    const retry = { ...h, 'Idempotency-Key': randomUUID() };
+    const a = await client(native.publicUrl, 'carol@alpha.test')
+      .post(path, { subject: 'access_grants', note: 'Reviewed all grants' }, retry)
       .expect(201);
+    const replay = await carol
+      .post(path, { subject: 'access_grants', note: ' Reviewed all grants ' }, retry)
+      .expect(201);
+    expect(replay.body).toEqual(a.body);
     const days = (Date.parse(a.body.expiresAt) - Date.parse(a.body.attestedAt)) / 86_400_000;
     expect(Math.round(days)).toBe(90);
     // An attestation that lapsed yesterday (arranged directly: the API never backdates).
@@ -732,7 +739,7 @@ describe('service ownership and attestations (OPS-006)', () => {
       [p.tenant, p.company, ids.alice],
     );
     const list = PolicyAttestationList.parse(
-      (await dave.get(`/v1/companies/${p.company}/policy-attestations`, h).expect(200)).body,
+      (await rustDave.get(`/v1/companies/${p.company}/policy-attestations`, h).expect(200)).body,
     );
     const by = Object.fromEntries(list.status.map((s) => [s.subject, s.overdue]));
     expect(by).toEqual({
@@ -831,15 +838,13 @@ describe('tenant isolation (cross-tenant ids are 404)', () => {
   ] as const)('%s %s', async (method, path, body) => {
     const hdr = { ...bh, 'If-Match': '"1"' };
     const b = body ? body() : {};
-    const r =
-      method === 'get'
-        ? await bob.get(path(), bh)
-        : method === 'patch'
-          ? await bob.patch(path(), b, hdr)
-          : method === 'put'
-            ? await bob.put(path(), b, hdr)
-            : await bob.post(path(), b, hdr);
-    expect(r.status).toBe(404);
+    const uri = path();
+    const migrated =
+      method === 'get' || method === 'put' || /signal-sources|policy-attestations/.test(uri);
+    for (const who of migrated ? [bob, client(native.publicUrl, 'bob@beta.test')] : [bob]) {
+      const r = method === 'get' ? await who.get(uri, bh) : await who[method](uri, b, hdr);
+      expect(r.status).toBe(404);
+    }
   });
 });
 

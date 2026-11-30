@@ -7,6 +7,7 @@ pub mod catalog;
 mod change;
 pub mod connections;
 pub mod design_systems;
+pub mod incidents;
 mod input;
 mod integration_input;
 pub mod invitations;
@@ -81,6 +82,9 @@ fn valid_dto_uuid(s: &str) -> bool {
 
 fn uuid_param(name: &'static str, value: &str) -> Result<String, Problem> {
     let detail = match name {
+        "changeRecordId" => "changeRecordId must be a UUID",
+        "signalId" => "signalId must be a UUID",
+        "sourceId" => "sourceId must be a UUID",
         "conceptId" => "conceptId must be a UUID",
         "connectionId" => "connectionId must be a UUID",
         "checkId" => "checkId must be a UUID",
