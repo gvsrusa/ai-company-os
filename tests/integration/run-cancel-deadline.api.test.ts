@@ -22,7 +22,9 @@ import { RunCancelReconciler } from '../../apps/api/src/runtime/run-cancel.recon
 import { authorizeEffect } from '../../apps/worker/src/run-fence.js';
 import { workflowsPath } from '../../apps/worker/src/worker.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { runNativeCancelReconcile } from '../../apps/api/src/operations/native-reconcile.js';
 import { fetchHistory } from '../support/history.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { pgUrl } from '../support/env.js';
@@ -45,6 +47,14 @@ import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let rustAlice: ApiClient;
+const recoverNative = (namespace = 'aicos') =>
+  runNativeCancelReconcile(
+    db.runtimeUrl,
+    process.env.TEMPORAL_ADDRESS ?? '127.0.0.1:7233',
+    namespace,
+  );
 let worker: TestWorker;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
@@ -242,6 +252,8 @@ const repoFor = (token: string): RepositoryService =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, (r) => route(r), { repoFor });
   alice = await api.as('alice@alpha.test');
@@ -293,6 +305,7 @@ afterAll(async () => {
       .terminate('test cleanup')
       .catch(() => undefined);
   await worker?.stop();
+  await stopNative(native?.child);
   await api?.close();
   standIn?.remove();
   await db?.drop();
@@ -324,9 +337,17 @@ describe('cancellation after the workflow started (ADR-0092)', () => {
     // Not yet due: the after-commit delivery has its grace period.
     expect((await reconciler().runOnce()).claimed).toBe(0);
 
-    // A restarted API: the reconciler delivers the request to the still-running workflow.
+    // A missing namespace also reports NOT_FOUND. Keep this request for the correct namespace.
     await overdue(run.id);
-    expect(await reconciler().runOnce()).toMatchObject({ claimed: 1, delivered: 1 });
+    expect(await recoverNative('missing-' + randomUUID())).toMatchObject({
+      claimed: 1,
+      pending: 1,
+    });
+    expect(await cancellation(run.id)).toMatchObject({ state: 'pending' });
+
+    // A restarted API delivers the request to the still-running workflow.
+    await overdue(run.id);
+    expect(await recoverNative()).toMatchObject({ claimed: 1, delivered: 1 });
     expect(await cancellation(run.id)).toMatchObject({ state: 'delivered' });
     g.open();
     const done = await finished(run.id);
@@ -366,7 +387,7 @@ describe('cancellation after the workflow started (ADR-0092)', () => {
     const { run } = await start(ids.solo!);
     await until('the model call', () => route('test:primary').calls === 1);
     const first = AgentRun.parse(
-      (await alice.post(`/v1/agent-runs/${run.id}/cancel`, {}, h).expect(202)).body,
+      (await rustAlice.post(`/v1/agent-runs/${run.id}/cancel`, {}, h).expect(202)).body,
     );
     expect(first).toMatchObject({ cancelRequestedBy: ids.alice, cancelDelivery: 'delivered' });
     const again = AgentRun.parse(
@@ -391,7 +412,7 @@ describe('cancellation after the workflow started (ADR-0092)', () => {
       [run.id],
     );
     expect(audits).toHaveLength(1);
-    await alice.post(`/v1/agent-runs/${run.id}/cancel`, {}, h).expect(409);
+    await rustAlice.post(`/v1/agent-runs/${run.id}/cancel`, {}, h).expect(409);
   });
 
   it('cancellation committed first refuses the fallback: no outbound call', async () => {
@@ -566,7 +587,7 @@ describe('cancellation after the workflow started (ADR-0092)', () => {
     expect(route('test:primary').calls).toBe(1);
     expect(await taskState(taskId)).toBe('ready');
     await overdue(run.id);
-    expect(await reconciler().runOnce()).toMatchObject({ claimed: 1, settled: 1 });
+    expect(await recoverNative()).toMatchObject({ claimed: 1, settled: 1 });
     expect(await cancellation(run.id)).toMatchObject({ state: 'run_ended' });
   });
 
@@ -606,13 +627,19 @@ describe('cancellation after the workflow started (ADR-0092)', () => {
     });
     const { run } = await start(ids.solo!);
     await until('the model call', () => route('test:primary').calls === 1);
-    await bob.post(`/v1/agent-runs/${run.id}/cancel`, {}, bh).expect(404);
-    await bob.post(`/v1/agent-runs/${run.id}/cancel`, {}, h).expect(404);
-    await carol.post(`/v1/agent-runs/${run.id}/cancel`, {}, h).expect(403);
+    await client(native.publicUrl, 'bob@beta.test')
+      .post(`/v1/agent-runs/${run.id}/cancel`, {}, bh)
+      .expect(404);
+    await client(native.publicUrl, 'bob@beta.test')
+      .post(`/v1/agent-runs/${run.id}/cancel`, {}, h)
+      .expect(404);
+    await client(native.publicUrl, 'carol@alpha.test')
+      .post(`/v1/agent-runs/${run.id}/cancel`, {}, h)
+      .expect(403);
     expect((await getRun(run.id)).cancelRequestedAt).toBeNull();
     expect(await cancellation(run.id)).toBeUndefined();
     // Records of this tenant stay invisible from another tenant (RLS).
-    await alice.post(`/v1/agent-runs/${run.id}/cancel`, {}, h).expect(202);
+    await rustAlice.post(`/v1/agent-runs/${run.id}/cancel`, {}, h).expect(202);
     const bobId = await me(bob);
     const seen = await withTenantTx(
       api.deps.db,

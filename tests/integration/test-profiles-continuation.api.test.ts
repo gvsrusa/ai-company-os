@@ -21,7 +21,8 @@ import { createPoolActivities } from '../../apps/worker/src/pool.js';
 import { createPoolClient } from '../../apps/worker/src/pool-client.js';
 import { workspaceDir } from '../../apps/worker/src/workspace.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import {
   call,
@@ -46,6 +47,7 @@ const dockerUp = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0
 
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let worker: TestWorker;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -211,6 +213,7 @@ const prOf = async (runId: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue });
   await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
   worker = await startTestWorker(db, taskQueue, modelFor, { repoFor });
@@ -311,6 +314,7 @@ beforeAll(async () => {
 afterAll(async () => {
   for (const stop of stops.reverse()) await stop().catch(() => undefined);
   await worker?.stop();
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   for (const s of standIns.values()) s.remove();
@@ -713,7 +717,12 @@ describe.skipIf(!dockerUp)('rework continues from the reviewed pull request (ADR
         head_sha: replacement.headSha,
       });
       const c = RunContinuation.parse(
-        (await dave.get(`/v1/agent-runs/${r.id}/continuation`, h).expect(200)).body,
+        await compareApiRead(
+          client(native.publicUrl, 'dave@alpha.test'),
+          dave,
+          `/v1/agent-runs/${r.id}/continuation`,
+          h,
+        ),
       );
       expect(c).toMatchObject({
         pullRequestId: a.pr.id,
@@ -721,7 +730,9 @@ describe.skipIf(!dockerUp)('rework continues from the reviewed pull request (ADR
         headSha: a.pr.head_sha,
         replacement: { pullRequestId: row.id, number: replacement.number },
       });
-      await bob.get(`/v1/agent-runs/${r.id}/continuation`, bh).expect(404);
+      await client(native.publicUrl, 'bob@beta.test')
+        .get(`/v1/agent-runs/${r.id}/continuation`, bh)
+        .expect(404);
       // Both pull requests stay on the task, each with its own record.
       const evidence = TaskEvidence.parse(
         (await alice.get(`/v1/tasks/${a.taskId}/evidence`, h).expect(200)).body,

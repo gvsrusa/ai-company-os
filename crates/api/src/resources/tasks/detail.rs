@@ -23,19 +23,23 @@ pub(super) async fn run(
     let result = async {
         let mut ctx = scope(&app, &headers, None, "run.read").await?;
         let key = uuid_param("runId", &key)?;
-        let dto = rows(
-            &mut ctx.tx,
-            &key,
-            concat!(include_str!("run.sql"), " WHERE r.id=$1::text::uuid"),
-        )
-        .await?
-        .pop()
-        .ok_or(Problem::Missing)?;
+        let dto = run_view(&mut ctx.tx, &key).await?;
         ctx.tx.commit().await?;
-        Ok::<_, Problem>(Entity(run_defaults(dto)).into_response())
+        Ok::<_, Problem>(Entity(dto).into_response())
     }
     .await;
     result.unwrap_or_else(|e| e.response(&id))
+}
+pub(in crate::resources) async fn run_view(tx: &mut Tx, key: &str) -> Result<Value, Problem> {
+    let dto = rows(
+        tx,
+        key,
+        concat!(include_str!("run.sql"), " WHERE r.id=$1::text::uuid"),
+    )
+    .await?
+    .pop()
+    .ok_or(Problem::Missing)?;
+    Ok(run_defaults(dto))
 }
 pub(super) async fn task(
     State(app): State<App>,

@@ -90,14 +90,14 @@ export class RunCancelReconciler {
     return pass;
   }
 
-  start(intervalMs: number): { stop(): Promise<void> } {
+  start(intervalMs: number, runPass = () => this.runOnce()): { stop(): Promise<void> } {
     let stopped = false;
     let wake: (() => void) | null = null;
     const loop = (async () => {
       while (!stopped) {
         let full = false;
         try {
-          const p = await this.runOnce();
+          const p = await runPass();
           full = p.claimed >= BATCH;
           if (p.claimed) this.log.info(p, 'run cancellation reconciler pass');
         } catch (e) {

@@ -17,7 +17,8 @@ import { pino } from 'pino';
 import { createPoolActivities } from '../../apps/worker/src/pool.js';
 import { createPoolClient } from '../../apps/worker/src/pool-client.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import {
   call,
@@ -45,6 +46,7 @@ import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let worker: TestWorker;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor (reads, cannot start)
@@ -185,7 +187,14 @@ const finished = (runId: string) =>
     240_000,
   ).then((r) => AgentRun.parse(r));
 const fileStart = async (runId: string, c: ApiClient = alice) =>
-  RunFileStart.parse((await c.get(`/v1/agent-runs/${runId}/file-start`, h).expect(200)).body);
+  RunFileStart.parse(
+    await compareApiRead(
+      client(native.publicUrl, c === alice ? 'alice@alpha.test' : 'carol@alpha.test'),
+      c,
+      `/v1/agent-runs/${runId}/file-start`,
+      h,
+    ),
+  );
 const startFrom = (s: ReturnType<typeof RunFileStart.parse>) => ({
   runId: s.runId,
   terminalSeq: s.source.terminal!.seq,
@@ -250,6 +259,7 @@ async function untriggered(table: string, text: string, values: unknown[]) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, modelFor, { repoFor });
   alice = await api.as('alice@alpha.test');
@@ -333,6 +343,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await stopPool().catch(() => undefined);
   await worker?.stop();
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   for (const s of standIns.values()) s.remove();
@@ -409,7 +420,9 @@ describe('start a fresh run from an unpublished attempt (ADR-0161)', () => {
     expect((await fileStart(attempt, carol)).source.manifestDigest).toBe(
       source.source.manifestDigest,
     );
-    await bob.get(`/v1/agent-runs/${attempt}/file-start`, { 'X-Tenant-Id': bobTenant }).expect(404);
+    await client(native.publicUrl, 'bob@beta.test')
+      .get(`/v1/agent-runs/${attempt}/file-start`, { 'X-Tenant-Id': bobTenant })
+      .expect(404);
     // The preview of such a start is ready.
     const preview = RunPreview.parse(
       (

@@ -122,7 +122,7 @@ async fn ledger_workers(
     let result = async {
         let ctx = scope(&app, &headers, Some(&tenant), "run.read").await?;
         ctx.tx.commit().await?;
-        let state = app.ledger_workers.state().await;
+        let state = app.execution.ledger_worker_state().await;
         Ok::<_, Problem>(
             Entity(json!({"state":state.name(),"message":state.message()})).into_response(),
         )

@@ -188,7 +188,7 @@ fn month_words(month: &str) -> Result<String, Problem> {
 
 async fn respond(app: &App, ctx: TenantScope, mut view: Value) -> Result<Response, Problem> {
     ctx.tx.commit().await?;
-    view["ledgerWorkers"]["state"] = json!(app.ledger_workers.state().await.name());
+    view["ledgerWorkers"]["state"] = json!(app.execution.ledger_worker_state().await.name());
     Ok(write::versioned(view))
 }
 pub(super) async fn get(

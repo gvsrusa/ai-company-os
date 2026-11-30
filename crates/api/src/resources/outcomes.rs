@@ -150,15 +150,7 @@ async fn close(app: &App, id: &RequestId, key: &str, req: Request) -> Result<Res
             None,
         ));
     }
-    sqlx::query("SELECT 1 FROM agent_runs WHERE id=$1::text::uuid")
-        .bind(&key)
-        .fetch_optional(&mut *ctx.tx)
-        .await?
-        .ok_or(Problem::Missing)?;
-    sqlx::query("SELECT run_effect_lock($1::text::uuid)")
-        .bind(&key)
-        .execute(&mut *ctx.tx)
-        .await?;
+    super::cancellation::lock_visible_run(&mut ctx.tx, &key).await?;
     let run=sqlx::query("SELECT id,state,company_id::text,task_id::text,cancel_requested_at,worker_pool_id IS NOT NULL AS pooled,usage::text FROM agent_runs WHERE id=$1::text::uuid FOR NO KEY UPDATE").bind(&key).fetch_one(&mut *ctx.tx).await?;
     let state: &str = run.try_get("state")?;
     if !matches!(state, "queued" | "running") {

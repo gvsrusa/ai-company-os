@@ -72,8 +72,8 @@ export class FileStartAttemptsService {
          WHERE r.tenant_id = ${scope.tenantId}::uuid AND r.task_id = ${taskId}::uuid
            AND ${
              after
-               ? sql`((extract(epoch FROM r.created_at) * 1000000)::bigint < ${after.us}::bigint
-                      OR ((extract(epoch FROM r.created_at) * 1000000)::bigint = ${after.us}::bigint
+               ? sql`((extract(epoch FROM r.created_at) * 1000000)::bigint < ${after.us}::numeric
+                      OR ((extract(epoch FROM r.created_at) * 1000000)::bigint = ${after.us}::numeric
                           AND r.id < ${after.runId}::uuid))`
                : sql`true`
            }

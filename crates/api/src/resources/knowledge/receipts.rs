@@ -91,18 +91,6 @@ fn run_cursor(raw: Option<&str>) -> Result<(i32, i32), Problem> {
         b.parse().map_err(|_| Problem::ListCursor)?,
     ))
 }
-fn item_cursor(raw: Option<&str>) -> Result<(Option<&str>, Option<&str>), Problem> {
-    let Some(raw) = raw else {
-        return Ok((None, None));
-    };
-    let (us, id) = raw
-        .split_once('.')
-        .filter(|(us, id)| {
-            digits(us, 20) && uuid::Uuid::parse_str(id).is_ok_and(|v| v.to_string() == *id)
-        })
-        .ok_or(Problem::ListCursor)?;
-    Ok((Some(us), Some(id)))
-}
 async fn read(
     app: &App,
     headers: &HeaderMap,
@@ -131,29 +119,7 @@ async fn read(
     )?;
     let fields = query::fields(raw);
     let mut errors = vec![];
-    let cursor = fields.get("cursor").and_then(|v| {
-        let s = v.as_str();
-        if let Some(s) = s {
-            if s.is_empty() {
-                errors.push(issue(
-                    "cursor",
-                    "Too small: expected string to have >=1 characters",
-                ))
-            }
-            if s.encode_utf16().count() > 200 {
-                errors.push(issue(
-                    "cursor",
-                    "Too big: expected string to have <=200 characters",
-                ))
-            }
-        } else {
-            errors.push(issue(
-                "cursor",
-                "Invalid input: expected string, received array",
-            ))
-        }
-        s
-    });
+    let cursor = query::cursor_field(&fields, &mut errors);
     let accepted = list == List::Accepted;
     let (default, max) = if accepted { (20, 50) } else { (50, 100) };
     let limit = query::integer(&fields, "limit", default, 1, Some(max), &mut errors);
@@ -190,7 +156,7 @@ async fn read(
             .bind(seq)
             .bind(pos)
     } else {
-        let (us, id) = item_cursor(cursor)?;
+        let (us, id) = query::time_id_cursor(cursor)?;
         sqlx::query_scalar(if accepted { ACCEPTED } else { ITEM })
             .bind(&ctx.tenant)
             .bind(&key)

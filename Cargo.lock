@@ -239,6 +239,7 @@ name = "aicos-temporal"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "prost",
  "temporalio-client",
  "temporalio-common",
  "temporalio-protos",

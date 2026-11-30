@@ -19,7 +19,7 @@ use tokio::net::TcpListener;
 #[derive(Clone)]
 struct App {
     service_signing: Arc<resources::service_tokens::Signing>,
-    ledger_workers: Arc<aicos_temporal::LedgerWorkers>,
+    execution: Arc<aicos_temporal::ExecutionService>,
     renderer: Arc<aicos_render::Renderer>,
     external_db: Arc<aicos_integrations::Connector>,
     outbound: Arc<aicos_outbound::Transport>,
@@ -76,6 +76,16 @@ async fn main() -> Result<()> {
             opts.application_name("aicos-api")
                 .options([("statement_timeout", "10000")]),
         );
+    if let Some(command) = env::args().nth(1) {
+        ensure!(
+            command == "reconcile-cancellations" && env::args().len() == 2,
+            "usage: aicos-api [reconcile-cancellations]"
+        );
+        let execution = aicos_temporal::ExecutionService::from_env()?;
+        let pass = resources::cancellation::reconcile(&db, &execution).await?;
+        println!("{}", serde_json::to_string(&pass)?);
+        return Ok(());
+    }
     let limit = env::var("TENANT_CREATE_LIMIT_PER_MIN")
         .unwrap_or_else(|_| "10".into())
         .parse::<u32>()?;
@@ -154,7 +164,7 @@ async fn main() -> Result<()> {
         service_signing: Arc::new(resources::service_tokens::Signing::from_env(&env::var(
             "OIDC_ISSUER",
         )?)?),
-        ledger_workers: Arc::new(aicos_temporal::LedgerWorkers::from_env()?),
+        execution: Arc::new(aicos_temporal::ExecutionService::from_env()?),
         renderer: Arc::new(renderer),
         outbound: Arc::new(aicos_outbound::Transport::with_trust(&trust)?),
         github: resources::connections::github_client(&trust).ok(),
@@ -353,6 +363,8 @@ async fn main() -> Result<()> {
         .merge(resources::objectives::router())
         .merge(resources::operations::router())
         .merge(resources::outcomes::router())
+        .merge(resources::cancellation::router())
+        .merge(resources::file_starts::router())
         .merge(resources::approvals::router())
         .merge(resources::incidents::router())
         .merge(resources::runtime_config::router())

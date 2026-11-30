@@ -38,13 +38,13 @@ impl WorkerState {
     }
 }
 
-pub struct LedgerWorkers {
+pub struct ExecutionService {
     queue: String,
     client: OnceCell<Client>,
     cached: Mutex<Option<(Instant, WorkerState)>>,
 }
 
-impl LedgerWorkers {
+impl ExecutionService {
     pub fn from_env() -> Result<Self> {
         let base = value("TEMPORAL_TASK_QUEUE").unwrap_or_else(|| "agent-runs".to_owned());
         let queue = value("TEMPORAL_LEDGER_TASK_QUEUE")
@@ -66,6 +66,28 @@ impl LedgerWorkers {
             client: OnceCell::new(),
             cached: Mutex::new(None),
         })
+    }
+
+    /// Returns false when Temporal confirms that the stored workflow is already gone.
+    pub async fn cancel_workflow(&self, workflow: &str) -> Result<bool> {
+        use temporalio_client::{UntypedWorkflow, errors::WorkflowInteractionError};
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let client = self.client.get_or_try_init(connect).await?;
+            match client
+                .get_workflow_handle::<UntypedWorkflow>(workflow)
+                .cancel(Default::default())
+                .await
+            {
+                Ok(()) => Ok(true),
+                Err(WorkflowInteractionError::NotFound(status))
+                    if super::workflow_missing(&status) =>
+                {
+                    Ok(false)
+                }
+                Err(e) => Err(e.into()),
+            }
+        })
+        .await?
     }
 
     async fn describe(&self) -> Result<WorkerState> {
@@ -97,7 +119,7 @@ impl LedgerWorkers {
         })
     }
 
-    pub async fn state(&self) -> WorkerState {
+    pub async fn ledger_worker_state(&self) -> WorkerState {
         let mut cached = self.cached.lock().await;
         if let Some((at, state)) = *cached
             && at.elapsed() < Duration::from_secs(10)

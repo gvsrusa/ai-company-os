@@ -1,5 +1,5 @@
 use super::js_number;
-use crate::tenants::issue;
+use crate::{http::Problem, tenants::issue};
 use serde_json::{Map, Value, json};
 
 pub(super) fn fields(raw: &str) -> Map<String, Value> {
@@ -69,4 +69,47 @@ pub(super) fn integer(
         }
     }
     n as i64
+}
+
+pub(super) fn time_id_cursor(raw: Option<&str>) -> Result<(Option<&str>, Option<&str>), Problem> {
+    let Some(raw) = raw else {
+        return Ok((None, None));
+    };
+    let (us, id) = raw
+        .split_once('.')
+        .filter(|(us, id)| {
+            (!us.is_empty() && us.len() <= 20 && us.bytes().all(|b| b.is_ascii_digit()))
+                && uuid::Uuid::parse_str(id).is_ok_and(|v| v.to_string() == *id)
+        })
+        .ok_or(Problem::ListCursor)?;
+    Ok((Some(us), Some(id)))
+}
+
+pub(super) fn cursor_field<'a>(
+    fields: &'a Map<String, Value>,
+    errors: &mut Vec<Value>,
+) -> Option<&'a str> {
+    fields.get("cursor").and_then(|v| {
+        let s = v.as_str();
+        if let Some(s) = s {
+            if s.is_empty() {
+                errors.push(issue(
+                    "cursor",
+                    "Too small: expected string to have >=1 characters",
+                ))
+            }
+            if s.encode_utf16().count() > 200 {
+                errors.push(issue(
+                    "cursor",
+                    "Too big: expected string to have <=200 characters",
+                ))
+            }
+        } else {
+            errors.push(issue(
+                "cursor",
+                "Invalid input: expected string, received array",
+            ))
+        }
+        s
+    })
 }

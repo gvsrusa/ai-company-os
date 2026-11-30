@@ -1,7 +1,6 @@
 //! Reconcile overdue planning workflows under the tenant service principal.
 use aicos_workflows::connection;
 use anyhow::{Context, Result, ensure};
-use prost::Message;
 use serde::Serialize;
 use serde_json::json;
 use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgPoolOptions};
@@ -9,7 +8,6 @@ use std::{env, time::Duration};
 use temporalio_client::{
     Client, UntypedWorkflow, WorkflowExecutionStatus, errors::WorkflowInteractionError,
 };
-use temporalio_common::protos::google::rpc::Status;
 use uuid::Uuid;
 
 type Tx = Transaction<'static, Postgres>;
@@ -46,14 +44,8 @@ async fn verdict(client: &Client, run: &str) -> Result<Option<Verdict>> {
         },
         Err(WorkflowInteractionError::NotFound(grpc)) => {
             // A missing namespace can also return gRPC NOT_FOUND. It says nothing about a run.
-            if !grpc.details().is_empty() {
-                let details = Status::decode(grpc.details())?;
-                if details.details.iter().any(|d| {
-                    d.type_url.ends_with("NamespaceNotFoundFailure")
-                        || d.type_url.ends_with("MultiOperationExecutionFailure")
-                }) {
-                    return Ok(None);
-                }
+            if !aicos_temporal::workflow_missing(&grpc) {
+                return Ok(None);
             }
             return Ok(Some(Verdict {
                 status: "NOT_FOUND",

@@ -11,7 +11,8 @@ import {
 import type { ChatMessage } from '@aicos/agent-runtime';
 import { tenantSecretPrefix, type RepositoryService } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import {
   call,
@@ -38,6 +39,7 @@ import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let worker: TestWorker;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor (reads, cannot start)
@@ -204,10 +206,22 @@ async function untriggered(table: string, text: string, values: unknown[]) {
 
 const list = async (taskId: string, query = '', c: ApiClient = alice) =>
   FileStartAttempts.parse(
-    (await c.get(`/v1/tasks/${taskId}/file-start-attempts${query}`, h).expect(200)).body,
+    await compareApiRead(
+      client(native.publicUrl, c === alice ? 'alice@alpha.test' : 'carol@alpha.test'),
+      c,
+      `/v1/tasks/${taskId}/file-start-attempts${query}`,
+      h,
+    ),
   );
 const fileStart = async (runId: string) =>
-  RunFileStart.parse((await alice.get(`/v1/agent-runs/${runId}/file-start`, h).expect(200)).body);
+  RunFileStart.parse(
+    await compareApiRead(
+      client(native.publicUrl, 'alice@alpha.test'),
+      alice,
+      `/v1/agent-runs/${runId}/file-start`,
+      h,
+    ),
+  );
 const pinOf = (s: ReturnType<typeof RunFileStart.parse>) => ({
   runId: s.runId,
   terminalSeq: s.source.terminal?.seq ?? -1,
@@ -224,6 +238,7 @@ const finished = (runId: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, modelFor, { repoFor });
   alice = await api.as('alice@alpha.test');
@@ -294,6 +309,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await worker?.stop();
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   for (const s of standIns.values()) s.remove();
@@ -373,9 +389,12 @@ describe('choose an earlier attempt (ADR-0166)', () => {
       corrupt.runId,
       a.runId,
     ]);
+    expect((await list(task, '?cursor=99999999999999999999.' + a.runId)).items).toEqual(all.items);
     // Bounded pages and opaque cursors.
     await alice.get(`/v1/tasks/${task}/file-start-attempts?limit=11`, h).expect(400);
-    const bad = await alice.get(`/v1/tasks/${task}/file-start-attempts?cursor=nope`, h).expect(400);
+    const bad = await client(native.publicUrl, 'alice@alpha.test')
+      .get(`/v1/tasks/${task}/file-start-attempts?cursor=nope`, h)
+      .expect(400);
     expect(bad.body.code).toBe('invalid_cursor');
     // Another tenant and an unknown task find nothing.
     await bob

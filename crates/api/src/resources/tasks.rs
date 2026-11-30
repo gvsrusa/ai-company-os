@@ -1,4 +1,5 @@
 mod detail;
+pub(super) use detail::run_view;
 mod edit;
 mod evidence;
 mod fields;

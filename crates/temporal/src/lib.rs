@@ -1,7 +1,7 @@
 //! Shared Temporal client configuration and spend-ledger worker availability.
 mod ledger;
 use anyhow::{Result, ensure};
-pub use ledger::{LedgerWorkers, WorkerState};
+pub use ledger::{ExecutionService, WorkerState};
 use std::{env, fs};
 use temporalio_client::{
     Client, ClientOptions, ClientTlsOptions, Connection, ConnectionOptions, TlsOptions,
@@ -76,4 +76,17 @@ pub async fn connect() -> Result<Client> {
         connection,
         ClientOptions::new(value("TEMPORAL_NAMESPACE").unwrap_or_else(|| "aicos".into())).build(),
     )?)
+}
+
+/// Temporal uses NOT_FOUND both for a missing workflow and for a missing namespace.
+pub fn workflow_missing(status: &temporalio_client::tonic::Status) -> bool {
+    use prost::Message;
+    use temporalio_common::protos::google::rpc::Status;
+    status.details().is_empty()
+        || Status::decode(status.details()).is_ok_and(|details| {
+            !details.details.iter().any(|v| {
+                v.type_url.ends_with("NamespaceNotFoundFailure")
+                    || v.type_url.ends_with("MultiOperationExecutionFailure")
+            })
+        })
 }
