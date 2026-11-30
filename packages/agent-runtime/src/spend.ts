@@ -1,3 +1,13 @@
+import {
+  MODEL_MAX_OUTPUT,
+  MODEL_FRAMING_BASE,
+  MODEL_FRAMING_PER_MESSAGE,
+  MODEL_FRAMING_PER_TOOL,
+  modelInputCeiling,
+  modelOutputCeiling,
+  modelStepAllowance,
+  reserveModelCost,
+} from '@aicos/backend-native';
 import type { ModelAdapter, ModelPricing, ModelRequest } from './model.js';
 
 /**
@@ -10,8 +20,12 @@ import type { ModelAdapter, ModelPricing, ModelRequest } from './model.js';
  * `maxOutputTokens` the adapter sends and the provider enforces. A call whose reported usage
  * exceeds either bound is recorded in full and disables that tariff for capped work.
  */
-export const MAX_OUTPUT_TOKENS_PER_CALL = 4096;
-export const FRAMING_TOKENS = { base: 256, perMessage: 32, perTool: 32 } as const;
+export const MAX_OUTPUT_TOKENS_PER_CALL = MODEL_MAX_OUTPUT;
+export const FRAMING_TOKENS = {
+  base: MODEL_FRAMING_BASE,
+  perMessage: MODEL_FRAMING_PER_MESSAGE,
+  perTool: MODEL_FRAMING_PER_TOOL,
+} as const;
 
 export interface CallBound {
   promptTokens: number;
@@ -22,30 +36,16 @@ export interface CallBound {
 
 export const isPriced = (p: ModelPricing) => p.promptPer1kMicros > 0 || p.completionPer1kMicros > 0;
 
-const utf8 = new TextEncoder();
-
-export function inputTokenCeiling(body: string, messages: number, tools: number): number {
-  return (
-    utf8.encode(body).length +
-    FRAMING_TOKENS.base +
-    FRAMING_TOKENS.perMessage * messages +
-    FRAMING_TOKENS.perTool * tools
-  );
-}
+export const inputTokenCeiling = modelInputCeiling;
 
 /** Output ceiling for a step: the per-call maximum, never above the run's remaining tokens. */
-export function outputCeiling(maxTotalTokens: number, usedTokens: number): number {
-  return Math.max(1, Math.min(MAX_OUTPUT_TOKENS_PER_CALL, maxTotalTokens - usedTokens));
-}
+export const outputCeiling = modelOutputCeiling;
 
 /** Token usage as recorded (absent counts are zero). */
 export interface TokenUsage {
   promptTokens?: number;
   completionTokens?: number;
 }
-const tokensOf = (u: TokenUsage | null | undefined) =>
-  Math.max(0, Number(u?.promptTokens) || 0) + Math.max(0, Number(u?.completionTokens) || 0);
-
 /**
  * ADR-0119: the output allowance of a run's next model call, from its pinned token limit and its
  * usage. Each usage given (the run's recorded usage, the usage the workflow carries) counts; the
@@ -55,7 +55,13 @@ export function stepOutputAllowance(
   maxTotalTokens: number,
   ...usage: (TokenUsage | null | undefined)[]
 ): number {
-  return outputCeiling(maxTotalTokens, Math.max(0, ...usage.map(tokensOf)));
+  return modelStepAllowance(
+    maxTotalTokens,
+    usage.map((u) => ({
+      prompt: Number(u?.promptTokens),
+      completion: Number(u?.completionTokens),
+    })),
+  );
 }
 
 /**
@@ -78,8 +84,10 @@ export function reservationMicros(
   bound: { promptTokens: number; outputTokens: number },
   pricing: ModelPricing,
 ): bigint {
-  const n =
-    BigInt(bound.promptTokens) * BigInt(pricing.promptPer1kMicros) +
-    BigInt(bound.outputTokens) * BigInt(pricing.completionPer1kMicros);
-  return (n + 999n) / 1000n;
+  return reserveModelCost(
+    BigInt(bound.promptTokens),
+    BigInt(bound.outputTokens),
+    BigInt(pricing.promptPer1kMicros),
+    BigInt(pricing.completionPer1kMicros),
+  );
 }

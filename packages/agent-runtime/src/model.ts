@@ -1,3 +1,5 @@
+import { modelCallCost } from '@aicos/backend-native';
+
 /** Provider-neutral model contract (SAD §10.3 ModelAdapter). */
 export interface ToolSpec {
   name: string;
@@ -94,10 +96,11 @@ export function callCostMicros(
   usage: { promptTokens: number; completionTokens: number },
   pricing: ModelPricing,
 ): number {
-  return Math.ceil(
-    (usage.promptTokens * pricing.promptPer1kMicros +
-      usage.completionTokens * pricing.completionPer1kMicros) /
-      1000,
+  return modelCallCost(
+    usage.promptTokens,
+    usage.completionTokens,
+    pricing.promptPer1kMicros,
+    pricing.completionPer1kMicros,
   );
 }
 

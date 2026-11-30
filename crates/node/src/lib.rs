@@ -8,6 +8,7 @@ pub mod readonly;
 pub mod receipt;
 pub mod routing;
 pub mod runner;
+pub mod spend;
 pub mod stop_reports;
 pub mod workspace;
 

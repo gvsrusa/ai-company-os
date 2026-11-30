@@ -132,6 +132,28 @@ export function workspaceLineDiff(
   context: number,
 ): string;
 
+export const MODEL_MAX_OUTPUT: 4096;
+export const MODEL_FRAMING_BASE: 256;
+export const MODEL_FRAMING_PER_MESSAGE: 32;
+export const MODEL_FRAMING_PER_TOOL: 32;
+export function modelInputCeiling(body: string, messages: number, tools: number): number;
+export function modelOutputCeiling(total: number, used: number): number;
+export function modelStepAllowance(
+  total: number,
+  usage: readonly { prompt: number; completion: number }[],
+): number;
+export function modelCallCost(
+  prompt: number,
+  completion: number,
+  promptRate: number,
+  completionRate: number,
+): number;
+export function reserveModelCost(
+  prompt: bigint,
+  output: bigint,
+  promptRate: bigint,
+  outputRate: bigint,
+): bigint;
 export const ROUTE_MIN_SAMPLES: 5;
 export const ROUTE_NEUTRAL_REVIEW_RATE: 0.5;
 export interface ObservedRouteStats {

@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+num-bigint = "0.4"
 aicos-js-json = { path = "../js-json" }
 aicos-outbound = { path = "../outbound" }
 serde = { version = "1", features = ["derive"] }
