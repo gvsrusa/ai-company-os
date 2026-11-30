@@ -1,3 +1,14 @@
+export function decodeScreenshot(data: Buffer): { width: number; height: number; rgba: Buffer };
+export function compareScreenshots(
+  left: Buffer,
+  right: Buffer,
+  tolerance: number,
+): {
+  differingPixels: number;
+  totalPixels: number;
+  deviation: number;
+};
+
 export function can(role: string, action: string): boolean;
 
 interface SecretBinding {

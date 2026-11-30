@@ -72,6 +72,8 @@ Hosted and private workers serialize Ollama and OpenAI-compatible model requests
 
 The project timeline combines six kinds of events in Rust and accepts cursors issued by either server. Reviewer lookup reports eligible members and whether the caller may reassign a task after a membership change.
 
+Design implementation reviews decode and compare the approved and submitted Chromium screenshots in Rust. The decoder validates chunk checksums, dimensions and decompression limits; the review retains its existing channel tolerance and viewport scoring.
+
 The Rust API reads and changes task coordinators. Each handoff checks the coordination revision, locks the open task and records its history, audit and outbox event together. Both servers return the same history, candidate list and revision ETag.
 
 The Rust API creates, updates, replaces and drops project requirements, maintains their links, and lists their status and acceptance citations. Link search covers tasks, design briefs, pull requests, interface versions and evidence, with project and company scoping and cross-server pagination. A successor, the change to its predecessor, the decision record and both audit events commit together. A client can retry a replacement on the other server with the same idempotency key.

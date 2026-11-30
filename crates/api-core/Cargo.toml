@@ -9,3 +9,5 @@ publish.workspace = true
 base64 = "0.22"
 serde_json = "1"
 ring = "0.17"
+flate2 = "1"
+crc32fast = "1"

@@ -3,6 +3,7 @@ pub mod mcp;
 pub mod metrics;
 pub mod model_http;
 pub mod outbound;
+pub mod png;
 pub mod push;
 pub mod readonly;
 pub mod receipt;
