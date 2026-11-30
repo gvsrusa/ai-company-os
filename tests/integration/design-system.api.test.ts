@@ -329,7 +329,7 @@ describe('design systems (DES-005)', () => {
 
 describe('design approval with roles, tokens in renders (DES-002, DES-005)', () => {
   it('needs a designer to submit, and a creative director or owner/admin who is not an author to approve', async () => {
-    const brief = await alice
+    const brief = await systems
       .post(
         `/v1/projects/${p.analyticsProject}/design-briefs`,
         {
@@ -345,7 +345,7 @@ describe('design approval with roles, tokens in renders (DES-002, DES-005)', () 
       .expect(201);
     expect(brief.body).toMatchObject({ designSystemVersionId: ids.v1, deviationThreshold: 0.15 });
     ids.brief = brief.body.id;
-    await alice
+    await systems
       .post(
         `/v1/projects/${p.analyticsProject}/design-briefs`,
         {
@@ -520,6 +520,7 @@ describe('implemented-UI review (DES-006, DES-008)', () => {
       concept.renders[0]!.screenshotArtifactId,
     );
     expect(d.implReviews.map((x) => x.id)).toEqual([r.id]);
+    expect((await systems.get(`/v1/design-briefs/${ids.brief}`, h).expect(200)).body).toEqual(d);
     // Stored screenshot and HTML are real artifacts.
     await carol.get(`/v1/artifacts/${r.renders[0]!.screenshotArtifactId}`, h).expect(200);
     await carol.get(`/v1/artifacts/${r.htmlArtifactId}`, h).expect(200);

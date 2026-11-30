@@ -435,6 +435,7 @@ export class DesignService {
         .selectFrom('design_briefs')
         .selectAll()
         .where('id', '=', briefId)
+        .forUpdate()
         .executeTakeFirst();
       if (!b) throw notFound();
       if (b.version !== expectedVersion)

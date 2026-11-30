@@ -291,3 +291,19 @@ async fn project_system(
     ctx.tx.commit().await?;
     Ok(write::versioned(result))
 }
+
+pub(super) async fn require_approver(
+    ctx: &mut super::TenantScope,
+    message: &'static str,
+) -> Result<(), Problem> {
+    if matches!(ctx.role.as_str(), "owner" | "admin") {
+        return Ok(());
+    }
+    let director:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM member_roles WHERE user_id=$1::text::uuid AND role='creative_director')")
+        .bind(&ctx.user).fetch_one(&mut *ctx.tx).await?;
+    if director {
+        Ok(())
+    } else {
+        Err(Problem::ForbiddenDetail(message))
+    }
+}

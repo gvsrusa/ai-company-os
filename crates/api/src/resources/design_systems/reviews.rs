@@ -91,15 +91,7 @@ async fn decision(app: &App, id: &RequestId, key: &str, req: Request) -> Result<
             "You requested this implementation review; another person must decide it.",
         ));
     }
-    if !matches!(ctx.role.as_str(), "owner" | "admin") {
-        let director:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM member_roles WHERE user_id=$1::text::uuid AND role='creative_director')")
-            .bind(&ctx.user).fetch_one(&mut *ctx.tx).await?;
-        if !director {
-            return Err(Problem::ForbiddenDetail(
-                "Deciding a design re-review needs the creative director role, or an owner or admin (DES-002).",
-            ));
-        }
-    }
+    super::require_approver(&mut ctx,"Deciding a design re-review needs the creative director role, or an owner or admin (DES-002).").await?;
     let result=sqlx::query("UPDATE design_impl_reviews SET status=$1,decided_by=$2::text::uuid,decision_notes=$3,decided_at=clock_timestamp()
         WHERE id=$4::text::uuid AND version=$5").bind(status).bind(&ctx.user).bind(notes).bind(&key).bind(version).execute(&mut *ctx.tx).await?;
     if result.rows_affected() == 0 {

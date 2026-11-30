@@ -4,12 +4,16 @@ import request from 'supertest';
 import { Connection, DesignBriefDetail, DesignConcept } from '@aicos/contracts';
 import { signGitHubPayload, tenantSecretPrefix } from '@aicos/integrations';
 import { closeRenderer } from '../../apps/api/src/design/renderer.js';
+import { startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let rustAlice: ApiClient;
+let rustCarol: ApiClient;
 let alice: ApiClient;
 let carol: ApiClient;
 let p: Portfolio;
@@ -23,6 +27,9 @@ const page = (title: string, extra = '') =>
 beforeAll(async () => {
   db = await createTestDatabase();
   api = await startApi(db);
+  native = await startNative(db.runtimeUrl);
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
+  rustCarol = client(native.publicUrl, 'carol@alpha.test');
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   // Multi-tenant install: no operator-shared secret references (ADR-0028).
@@ -47,6 +54,7 @@ beforeAll(async () => {
   }
 }, 120_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await closeRenderer();
   await api.close();
   await db.drop();
@@ -58,7 +66,7 @@ describe('design workflow (DES-001..004, DES-007)', () => {
   let conceptB: string;
 
   it('creates a brief with journeys and acceptance criteria', async () => {
-    const r = await alice
+    const r = await rustAlice
       .post(
         `/v1/projects/${p.analyticsProject}/design-briefs`,
         {
@@ -105,7 +113,7 @@ describe('design workflow (DES-001..004, DES-007)', () => {
   });
 
   it('refuses approval with only one concept (DES-007)', async () => {
-    const r = await carol
+    const r = await rustCarol
       .post(
         `/v1/design-briefs/${briefId}/reviews`,
         { conceptId: conceptA, decision: 'approved', notes: 'ok' },
@@ -131,7 +139,7 @@ describe('design workflow (DES-001..004, DES-007)', () => {
       )
       .expect(201);
     expect(bad.body.renders[0].a11yCritical + bad.body.renders[0].a11ySerious).toBeGreaterThan(0);
-    const r = await alice
+    const r = await rustAlice
       .post(
         `/v1/design-briefs/${briefId}/reviews`,
         { conceptId: bad.body.id, decision: 'approved', notes: 'nice' },
@@ -150,7 +158,7 @@ describe('design workflow (DES-001..004, DES-007)', () => {
       )
       .expect(201);
     conceptB = r.body.id;
-    await alice
+    await rustAlice
       .post(
         `/v1/design-briefs/${briefId}/reviews`,
         { conceptId: conceptB, decision: 'approved', notes: 'mine' },
@@ -160,23 +168,36 @@ describe('design workflow (DES-001..004, DES-007)', () => {
   });
 
   it('another reviewer approves; the brief records the approved concept', async () => {
-    await carol
+    await rustCarol
       .post(
         `/v1/design-briefs/${briefId}/reviews`,
         { conceptId: conceptA, decision: 'changes_requested', notes: 'Too dense on mobile' },
         { ...h, 'If-Match': '"1"' },
       )
       .expect(201);
-    await carol
-      .post(
-        `/v1/design-briefs/${briefId}/reviews`,
-        { conceptId: conceptB, decision: 'approved', notes: 'Clear hierarchy, passes checks' },
-        { ...h, 'If-Match': '"1"' },
-      )
-      .expect(201);
+    const approvals = await Promise.all(
+      [rustCarol, carol].map((c) =>
+        c.post(
+          `/v1/design-briefs/${briefId}/reviews`,
+          { conceptId: conceptB, decision: 'approved', notes: 'Clear hierarchy, passes checks' },
+          { ...h, 'If-Match': '"1"' },
+        ),
+      ),
+    );
+    expect(approvals.map((r) => r.status).sort()).toEqual([201, 412]);
     const d = DesignBriefDetail.parse(
       (await alice.get(`/v1/design-briefs/${briefId}`, h).expect(200)).body,
     );
+    const nativeDetail = await rustAlice.get(`/v1/design-briefs/${briefId}`, h).expect(200);
+    expect(nativeDetail.body).toEqual(d);
+    expect(nativeDetail.headers.etag).toBe('"2"');
+    const url = `/v1/projects/${p.analyticsProject}/design-briefs`;
+    const [old, current] = await Promise.all([
+      alice.get(url, h).expect(200),
+      rustAlice.get(url, h).expect(200),
+    ]);
+    expect(current.text).toBe(old.text);
+    expect(current.headers.etag).toBe(old.headers.etag);
     expect(d.brief).toMatchObject({ status: 'approved', approvedConceptId: conceptB, version: 2 });
     expect(d.reviews.map((r) => r.decision)).toEqual(['changes_requested', 'approved']);
     await carol
