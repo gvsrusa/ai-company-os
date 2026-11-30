@@ -83,7 +83,8 @@ beforeAll(async () => {
     ),
   );
 }, 180_000);
-afterAll(() => rm(root, { recursive: true, force: true }));
+// Removing the 50,001-file fixture on a Docker Desktop bind mount can take as long as creating it.
+afterAll(() => rm(root, { recursive: true, force: true }), 180_000);
 
 describe('workspace_children (ADR-0156)', () => {
   it('finds a subtree of a repository above the recursive ceiling, then searches it', async () => {
