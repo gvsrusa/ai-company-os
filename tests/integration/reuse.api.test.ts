@@ -12,11 +12,15 @@ import {
   TaskTransitionResult,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let nativeAlice: ApiClient;
+let nativeDave: ApiClient;
 let alice: ApiClient; // owner (provider decider)
 let carol: ApiClient; // admin
 let dave: ApiClient; // member (consumer team)
@@ -43,6 +47,9 @@ beforeAll(async () => {
     .export({ type: 'pkcs8', format: 'pem' })
     .toString();
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
+  nativeAlice = client(native.publicUrl, 'alice@alpha.test');
+  nativeDave = client(native.publicUrl, 'dave@alpha.test');
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -69,6 +76,7 @@ beforeAll(async () => {
     .expect(201);
 });
 afterAll(async () => {
+  await stopNative(native?.child);
   await api.close();
   await db.drop();
 });
@@ -357,12 +365,12 @@ describe('access grants and service tokens (LIF-007, INT-010, SEC-010)', () => {
   });
 
   it('a deployed app exchanges its own credential for a short-lived token scoped to the grant', async () => {
-    await dave
+    await nativeDave
       .post(`/v1/applications/${p.analyticsApp}/service-credentials`, { environment: 'staging' }, h)
       .expect(403);
     cred = ServiceCredentialIssued.parse(
       (
-        await alice
+        await nativeAlice
           .post(
             `/v1/applications/${p.analyticsApp}/service-credentials`,
             { environment: 'staging' },
@@ -410,7 +418,7 @@ describe('access grants and service tokens (LIF-007, INT-010, SEC-010)', () => {
     // A second credential, revoked, stops minting at once; the list never shows secrets.
     const spare = ServiceCredentialIssued.parse(
       (
-        await alice
+        await nativeAlice
           .post(
             `/v1/applications/${p.analyticsApp}/service-credentials`,
             { environment: 'staging' },
@@ -419,9 +427,9 @@ describe('access grants and service tokens (LIF-007, INT-010, SEC-010)', () => {
           .expect(201)
       ).body,
     );
-    await dave.post(`/v1/service-credentials/${spare.id}/revoke`, {}, h).expect(403);
-    await alice.post(`/v1/service-credentials/${spare.id}/revoke`, {}, h).expect(200);
-    await alice.post(`/v1/service-credentials/${spare.id}/revoke`, {}, h).expect(409);
+    await nativeDave.post(`/v1/service-credentials/${spare.id}/revoke`, {}, h).expect(403);
+    await nativeAlice.post(`/v1/service-credentials/${spare.id}/revoke`, {}, h).expect(200);
+    await nativeAlice.post(`/v1/service-credentials/${spare.id}/revoke`, {}, h).expect(409);
     await api.anon
       .post('/v1/service-tokens', {
         grant_type: 'client_credentials',
@@ -430,9 +438,12 @@ describe('access grants and service tokens (LIF-007, INT-010, SEC-010)', () => {
         audience: `interface:${p.ordersInterface}`,
       })
       .expect(401);
-    const list = (
-      await dave.get(`/v1/applications/${p.analyticsApp}/service-credentials`, h).expect(200)
-    ).body as { items: { id: string; revokedAt: string | null }[] };
+    const list = (await compareApiRead(
+      nativeDave,
+      dave,
+      `/v1/applications/${p.analyticsApp}/service-credentials`,
+      h,
+    )) as { items: { id: string; revokedAt: string | null }[] };
     expect(list.items.find((c) => c.id === spare.id)?.revokedAt).toBeTruthy();
     expect(JSON.stringify(list)).not.toContain(spare.clientSecret);
     await req().expect(200);

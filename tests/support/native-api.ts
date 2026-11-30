@@ -1,5 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
+import { expect } from 'vitest';
+import type { ApiClient } from './api.js';
 import { OIDC } from './env.js';
 
 export async function startNative(databaseUrl: string, env: Record<string, string> = {}) {
@@ -46,4 +48,18 @@ export async function stopNative(child?: ChildProcess) {
     child.kill('SIGTERM');
     await closed;
   }
+}
+
+export async function compareApiRead(
+  native: ApiClient,
+  original: ApiClient,
+  path: string,
+  headers: Record<string, string>,
+) {
+  const [actual, expected] = await Promise.all(
+    [native, original].map((c) => c.get(path, headers).expect(200)),
+  );
+  expect(actual.body).toEqual(expected.body);
+  expect(actual.headers.etag).toBe(expected.headers.etag);
+  return actual.body;
 }

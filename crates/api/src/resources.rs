@@ -25,6 +25,7 @@ pub mod project_insights;
 mod query;
 pub mod reconciliation;
 pub mod release_policy;
+pub mod releases;
 pub mod required_checks;
 pub mod requirements;
 pub mod review_questions;
@@ -32,6 +33,7 @@ pub mod runs;
 pub mod runtime_config;
 pub mod search;
 pub mod secrets;
+pub mod service_credentials;
 pub mod subscriptions;
 pub mod task_coordinator;
 pub mod task_dependencies;
@@ -87,47 +89,11 @@ fn valid_dto_uuid(s: &str) -> bool {
 }
 
 fn uuid_param(name: &'static str, value: &str) -> Result<String, Problem> {
-    let detail = match name {
-        "agentId" => "agentId must be a UUID",
-        "endpointId" => "endpointId must be a UUID",
-        "changeRecordId" => "changeRecordId must be a UUID",
-        "signalId" => "signalId must be a UUID",
-        "sourceId" => "sourceId must be a UUID",
-        "conceptId" => "conceptId must be a UUID",
-        "connectionId" => "connectionId must be a UUID",
-        "checkId" => "checkId must be a UUID",
-        "designSystemId" => "designSystemId must be a UUID",
-        "blueprintId" => "blueprintId must be a UUID",
-        "findingId" => "findingId must be a UUID",
-        "briefId" => "briefId must be a UUID",
-        "companyId" => "companyId must be a UUID",
-        "departmentId" => "departmentId must be a UUID",
-        "productId" => "productId must be a UUID",
-        "artifactId" => "artifactId must be a UUID",
-        "applicationId" => "applicationId must be a UUID",
-        "interfaceId" => "interfaceId must be a UUID",
-        "linkId" => "linkId must be a UUID",
-        "versionId" => "versionId must be a UUID",
-        "runId" => "runId must be a UUID",
-        "poolId" => "poolId must be a UUID",
-        "jobId" => "jobId must be a UUID",
-        "objectiveId" => "objectiveId must be a UUID",
-        "reviewId" => "reviewId must be a UUID",
-        "questionId" => "questionId must be a UUID",
-        "pullRequestId" => "pullRequestId must be a UUID",
-        "requestId" => "requestId must be a UUID",
-        "requirementId" => "requirementId must be a UUID",
-        "repositoryId" => "repositoryId must be a UUID",
-        "projectId" => "projectId must be a UUID",
-        "subscriptionId" => "subscriptionId must be a UUID",
-        "taskId" => "taskId must be a UUID",
-        "tenantId" => "tenantId must be a UUID",
-        "invitationId" => "invitationId must be a UUID",
-        "userId" => "userId must be a UUID",
-        _ => "X-Tenant-Id must be a UUID",
-    };
     parsed_uuid(value).map(|u| u.to_string()).ok_or_else(|| {
-        Problem::InvalidInput(detail, json!([{"path":name,"message":"must be a UUID"}]))
+        Problem::ValidationDetail(
+            format!("{name} must be a UUID"),
+            json!([{"path":name,"message":"must be a UUID"}]),
+        )
     })
 }
 
@@ -573,4 +539,11 @@ pub async fn projects(
     )
     .await
     .unwrap_or_else(|e| e.response(&id))
+}
+
+fn sha256(code: &str) -> String {
+    format!(
+        "sha256:{}",
+        hex::encode(ring::digest::digest(&ring::digest::SHA256, code.as_bytes()).as_ref())
+    )
 }

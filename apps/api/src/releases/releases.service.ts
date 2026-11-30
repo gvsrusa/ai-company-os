@@ -363,6 +363,7 @@ export class ReleasesService {
         .selectAll()
         .where('application_id', '=', applicationId)
         .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
         .limit(100)
         .execute();
       const artifacts = await this.artifactsOf(
@@ -1208,7 +1209,11 @@ export class ReleasesService {
         .selectAll()
         .where('application_id', '=', applicationId);
       if (q.environment) query = query.where('environment', '=', q.environment);
-      const rows = await query.orderBy('created_at', 'desc').limit(q.limit).execute();
+      const rows = await query
+        .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
+        .limit(q.limit)
+        .execute();
       const gated = await gatedEnvironments(trx, app.company_id);
       return { items: rows.map((r) => toDeployment(r, gated)) };
     });

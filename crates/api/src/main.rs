@@ -345,6 +345,16 @@ async fn main() -> Result<()> {
         .merge(resources::runtime_config::router())
         .merge(resources::task_dependencies::router())
         .merge(resources::tasks::router())
+        .route(
+            "/v1/applications/{application_id}/service-credentials",
+            get(resources::service_credentials::list)
+                .post(resources::service_credentials::issue_credential),
+        )
+        .route(
+            "/v1/service-credentials/{credential_id}/revoke",
+            axum::routing::post(resources::service_credentials::revoke),
+        )
+        .merge(resources::releases::router())
         .merge(resources::search::router())
         .merge(resources::review_questions::router())
         .merge(resources::task_coordinator::router())

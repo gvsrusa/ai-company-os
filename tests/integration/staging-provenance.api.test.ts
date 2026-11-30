@@ -16,7 +16,7 @@ import {
 } from '@aicos/contracts';
 import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
@@ -68,7 +68,7 @@ const deploymentCalls = () => github.calls.length;
 
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const getDeployment = async (id: string) =>
-  Deployment.parse((await alice.get(`/v1/deployments/${id}`, h).expect(200)).body);
+  Deployment.parse(await compareApiRead(migrated.get(alice)!, alice, `/v1/deployments/${id}`, h));
 const trace = async (id: string) =>
   DeploymentTrace.parse((await alice.get(`/v1/deployments/${id}/trace`, h).expect(200)).body);
 const recordBuild = async (revision: string, digest: string) =>
@@ -359,11 +359,22 @@ describe('promote the exact artifact verified in staging (ADR-0085)', () => {
   it('builds A and B at one revision; only A is verified in staging', async () => {
     ids.artifactA = (await recordBuild(R1, dg('a'))).artifacts[0]!.id;
     ids.artifactB = (await recordBuild(R1, dg('b'))).artifacts[0]!.id;
-    await recordBuild(R0, dg('0'));
+    const build = await recordBuild(R0, dg('0'));
+    expect(await compareApiRead(migrated.get(alice)!, alice, `/v1/builds/${build.id}`, h)).toEqual(
+      build,
+    );
     // An earlier production release, made before the policy is turned on (rollback target).
     ids.prod0 = await deploy('production', R0, dg('0'));
     ids.stagingA = await deploy('staging', R1, dg('a'));
     ids.stagingB = await deploy('staging', R1, dg('b'));
+    const list = await compareApiRead(
+      migrated.get(alice)!,
+      alice,
+      `/v1/applications/${p.commerceApp}/deployments?environment=staging&limit=1`,
+      h,
+    );
+    expect(list.items).toHaveLength(1);
+    expect(list.items[0].environment).toBe('staging');
     const first = await verifiedCheckWithEvidence();
     ids.checkA1 = first.checkId;
     const ta = await trace(ids.stagingA);

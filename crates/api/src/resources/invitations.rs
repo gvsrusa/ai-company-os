@@ -33,12 +33,6 @@ fn item(r: &PgRow) -> Result<Value, Problem> {
     "expiresAt":r.try_get::<String,_>("expires")?,"createdAt":r.try_get::<String,_>("created")?,"status":r.try_get::<String,_>("status")?}),
     )
 }
-fn digest(code: &str) -> String {
-    format!(
-        "sha256:{}",
-        hex::encode(ring::digest::digest(&ring::digest::SHA256, code.as_bytes()).as_ref())
-    )
-}
 
 async fn insert(
     app: &App,
@@ -78,7 +72,7 @@ async fn insert(
     let code = URL_SAFE_NO_PAD.encode(random);
     let row=sqlx::query(concat!("INSERT INTO invitations(tenant_id,role,code_sha256,note,expires_at,created_by)
             VALUES ($1::text::uuid,$2,$3,$4,date_trunc('milliseconds',clock_timestamp())+$5 * interval '1 hour',$6::text::uuid) RETURNING ",projection!()))
-        .bind(&tenant).bind(role).bind(digest(&code)).bind(note).bind(f64::from(hours)).bind(&user).fetch_one(&mut *tx).await?;
+        .bind(&tenant).bind(role).bind(super::sha256(&code)).bind(note).bind(f64::from(hours)).bind(&user).fetch_one(&mut *tx).await?;
     let mut invitation = item(&row)?;
     let key = row.try_get::<String, _>("id")?;
     Change {
@@ -234,7 +228,7 @@ async fn use_code(app: &App, req: Request, id: &RequestId) -> Result<Entity, Pro
     if !errors.is_empty() {
         return Err(invalid(errors));
     }
-    let digest = digest(code.expect("validated code"));
+    let digest = super::sha256(code.expect("validated code"));
     let mut tx: Tx = user_tx(app, &user).await?;
     let tenant: Option<String> = sqlx::query_scalar("SELECT auth.redeem_invitation($1)::text")
         .bind(&digest)

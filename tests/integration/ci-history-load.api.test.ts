@@ -5,7 +5,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { BuildList, CiHistoryLoadList, CiHistoryLoadResult, Deployment } from '@aicos/contracts';
 import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -17,6 +18,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let nativeAlice: ApiClient;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member (no integration.manage)
 let bob: ApiClient; // owner of another tenant
@@ -64,7 +67,7 @@ const loadDeployment = async (deploymentId: string) =>
   CiHistoryLoadResult.parse(await load(`/v1/deployments/${deploymentId}/ci-history`));
 const builds = async () =>
   BuildList.parse(
-    (await alice.get(`/v1/applications/${p.commerceApp}/builds`, h).expect(200)).body,
+    await compareApiRead(nativeAlice, alice, `/v1/applications/${p.commerceApp}/builds`, h),
   );
 const ofRun = async (runId: string) =>
   (await builds()).items
@@ -164,6 +167,8 @@ beforeAll(async () => {
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
+  nativeAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
@@ -232,6 +237,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   github.server?.close();
@@ -303,7 +309,7 @@ describe('Load CI history (ADR-0091)', () => {
     expect(lookups().length).toBe(before);
     // The latest load of each revision is listed for the Releases page.
     const list = CiHistoryLoadList.parse(
-      (await alice.get(`/v1/applications/${p.commerceApp}/ci-history`, h).expect(200)).body,
+      await compareApiRead(nativeAlice, alice, `/v1/applications/${p.commerceApp}/ci-history`, h),
     );
     expect(list.items.find((x) => x.revision === TRACKED)!.id).toBe(again.id);
   });
