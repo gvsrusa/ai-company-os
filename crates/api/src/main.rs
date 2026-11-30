@@ -291,6 +291,7 @@ async fn main() -> Result<()> {
             get(resources::merge_policy::read).put(resources::merge_policy::update),
         )
         .merge(resources::required_checks::router())
+        .merge(resources::objectives::router())
         .merge(resources::merge_mode::router())
         .merge(resources::pool::router())
         .merge(resources::notifications::router())

@@ -183,16 +183,7 @@ fn input(req: &Request, kind: Kind, creating: bool) -> Result<Value, Problem> {
 
 async fn manager(tx: &mut Tx, data: &Value) -> Result<(), Problem> {
     if let Some(id) = data["managerUserId"].as_str() {
-        let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memberships WHERE user_id=$1::text::uuid AND state='active' AND role<>'service')").bind(id).fetch_one(&mut **tx).await?;
-        if !active {
-            return Err(Problem::InvalidInput(
-                "managerUserId must be an active member of this tenant.",
-                json!([issue(
-                    "managerUserId",
-                    "not an active member of this tenant"
-                )]),
-            ));
-        }
+        crate::resources::active_member(tx, id, "managerUserId").await?;
     }
     Ok(())
 }

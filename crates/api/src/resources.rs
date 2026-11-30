@@ -9,6 +9,7 @@ pub mod membership;
 pub mod merge_mode;
 pub mod merge_policy;
 pub mod notifications;
+pub mod objectives;
 pub mod people;
 pub mod pool;
 pub mod profiles;
@@ -44,6 +45,22 @@ async fn ensure_company(tx: &mut Tx, key: &str) -> Result<(), Problem> {
     Ok(())
 }
 
+async fn active_member(tx: &mut Tx, key: &str, field: &str) -> Result<(), Problem> {
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM memberships WHERE user_id=$1::text::uuid AND state='active' AND role<>'service')",
+    ).bind(key).fetch_one(&mut **tx).await?;
+    if !active {
+        return Err(Problem::ValidationDetail(
+            format!("{field} must be an active member of this tenant."),
+            json!([crate::tenants::issue(
+                field,
+                "not an active member of this tenant"
+            )]),
+        ));
+    }
+    Ok(())
+}
+
 fn valid_dto_uuid(s: &str) -> bool {
     parsed_uuid(s).is_some()
         || s == "00000000-0000-0000-0000-000000000000"
@@ -63,6 +80,7 @@ fn uuid_param(name: &'static str, value: &str) -> Result<String, Problem> {
         "runId" => "runId must be a UUID",
         "poolId" => "poolId must be a UUID",
         "jobId" => "jobId must be a UUID",
+        "objectiveId" => "objectiveId must be a UUID",
         "requestId" => "requestId must be a UUID",
         "repositoryId" => "repositoryId must be a UUID",
         "projectId" => "projectId must be a UUID",

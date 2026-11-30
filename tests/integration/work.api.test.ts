@@ -13,7 +13,8 @@ import {
   TaskTransitionResult,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -22,6 +23,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let nativeDave: ApiClient;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
 let dave: ApiClient; // member
@@ -50,6 +53,8 @@ const toReview = async (id: string) => {
 beforeAll(async () => {
   db = await createTestDatabase();
   api = await startApi(db);
+  native = await startNative(db.runtimeUrl);
+  nativeDave = client(native.publicUrl, 'dave@alpha.test');
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -109,6 +114,7 @@ beforeAll(async () => {
   for (const [k, v] of Object.entries(ids)) if (!v) throw new Error(`setup failed for ${k}`);
 });
 afterAll(async () => {
+  await stopNative(native?.child);
   await api.close();
   await db.drop();
 });
@@ -314,7 +320,7 @@ describe('objectives (ORG-003)', () => {
   it('a member creates an objective; the auditor reads but cannot write', async () => {
     o = Objective.parse(
       (
-        await dave
+        await nativeDave
           .post(
             `/v1/companies/${p.company}/objectives`,
             { title: 'Launch analytics', description: 'Ship v1', targetDate: '2027-03-31' },
@@ -330,22 +336,47 @@ describe('objectives (ORG-003)', () => {
       targetDate: '2027-03-31',
       version: 1,
     });
+    const replay = await dave
+      .post(
+        `/v1/companies/${p.company}/objectives`,
+        { title: 'Launch analytics', description: 'Ship v1', targetDate: '2027-03-31' },
+        { ...h, 'Idempotency-Key': 'objective-create-1' },
+      )
+      .expect(201);
+    expect(replay.body).toEqual(o);
     await carol.post(`/v1/companies/${p.company}/objectives`, { title: 'No' }, h).expect(403);
     const list = (await carol.get(`/v1/companies/${p.company}/objectives`, h).expect(200)).body;
+    const nativeList = await nativeDave.get(`/v1/companies/${p.company}/objectives`, h).expect(200);
+    expect(nativeList.body).toEqual(list);
+    await nativeDave.get(`/v1/objectives/${ids.bobObjective}`, h).expect(404);
     expect(list.items.map((x: { id: string }) => x.id)).toEqual([o.id]);
   });
 
   it('updates with If-Match and enforces status transitions and owner membership', async () => {
-    await dave.patch(`/v1/objectives/${o.id}`, { status: 'active' }, h).expect(428);
+    const route = `/v1/objectives/${o.id}`;
+    for (const invalid of [
+      {},
+      { unexpected: 1 },
+      { targetDate: '2027-02-29' },
+      { title: ' ', ownerUserId: 'bad' },
+    ]) {
+      const [a, b] = await Promise.all([
+        dave.patch(route, invalid, ifm(o.version)),
+        nativeDave.patch(route, invalid, ifm(o.version)),
+      ]);
+      expect(b.status).toBe(a.status);
+      expect(b.body.errors).toEqual(a.body.errors);
+    }
+    await nativeDave.patch(route, { status: 'active' }, h).expect(428);
     await dave.patch(`/v1/objectives/${o.id}`, { status: 'active' }, ifm(9)).expect(412);
     await carol.patch(`/v1/objectives/${o.id}`, { status: 'active' }, ifm(o.version)).expect(403);
-    const bad = await dave
+    const bad = await nativeDave
       .patch(`/v1/objectives/${o.id}`, { ownerUserId: ids.bob }, ifm(o.version))
       .expect(400);
     expect(bad.body.errors[0].path).toBe('ownerUserId');
     o = Objective.parse(
       (
-        await dave
+        await nativeDave
           .patch(
             `/v1/objectives/${o.id}`,
             { status: 'active', ownerUserId: ids.alice },
@@ -410,9 +441,14 @@ describe('objectives (ORG-003)', () => {
       .expect(404);
     await task('Analytics task 1', dave, p.analyticsProject);
     await task('Analytics task 2', dave, p.analyticsProject);
-    const d = ObjectiveDetail.parse(
-      (await carol.get(`/v1/objectives/${o.id}`, h).expect(200)).body,
-    );
+    const rust = await nativeDave.get(`/v1/objectives/${o.id}`, h).expect(200);
+    const original = await carol.get(`/v1/objectives/${o.id}`, h).expect(200);
+    expect(rust.text).toBe(original.text);
+    expect(rust.headers.etag).toBe(original.headers.etag);
+    await nativeDave
+      .get(`/v1/objectives/${o.id}`, { ...h, 'If-None-Match': original.headers.etag })
+      .expect(304);
+    const d = ObjectiveDetail.parse(rust.body);
     expect(d.objective.id).toBe(o.id);
     const byId = Object.fromEntries(d.projects.map((x) => [x.id, x]));
     expect(byId[created.id]?.taskCounts).toEqual({});
