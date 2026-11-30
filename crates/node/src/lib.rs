@@ -1,4 +1,5 @@
 pub mod integrations;
+pub mod mcp;
 pub mod metrics;
 pub mod model_http;
 pub mod outbound;

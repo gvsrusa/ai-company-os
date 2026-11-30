@@ -2,6 +2,7 @@
 mod credentials;
 pub mod data;
 pub mod events;
+pub mod mcp;
 pub mod rest;
 use aicos_outbound::{
     Failure as NetworkFailure,

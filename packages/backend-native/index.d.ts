@@ -285,3 +285,22 @@ export function probeRestConnection(
   allowPrivate: boolean,
   token: string | null,
 ): Promise<NativeRestReply>;
+
+interface NativeMcpReply {
+  json?: string;
+  failure?: 'protocol' | 'transient' | 'network' | 'type';
+  message?: string;
+}
+export function parseMcpResponse(type: string, body: string, id: number): NativeMcpReply;
+export class NativeMcpClient {
+  constructor(
+    endpoint: string,
+    token: string | null,
+    allowLoopback: boolean,
+    allowPrivate: boolean,
+    timeoutMs?: number,
+  );
+  connect(transport: NativeOutboundTransport): Promise<NativeMcpReply>;
+  list(transport: NativeOutboundTransport): Promise<NativeMcpReply>;
+  call(transport: NativeOutboundTransport, name: string, args: string): Promise<NativeMcpReply>;
+}

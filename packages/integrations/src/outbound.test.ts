@@ -331,6 +331,19 @@ describe('MCP client', () => {
     await expect(new McpClient(mcp.url, 'mcp-secret-1', CLOSED).connect()).rejects.toThrow();
   });
 
+  it('preserves arbitrary result JSON and UTF-16 error text from the server', () => {
+    const wire = '{"\\ud800":null,"jsonrpc":"2.0","id":1,"result":{"s":"\\udc00","n":1e999}}';
+    expect(parseRpcResponse('application/json', wire, 1)).toEqual({ s: '\udc00', n: Infinity });
+    const message = 'x' + '💐'.repeat(150);
+    const error = JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: 7, message } });
+    expect(() => parseRpcResponse('application/json', error, 1)).toThrow(
+      new McpError('MCP error 7: ' + message.slice(0, 300)),
+    );
+    expect(() => parseRpcResponse('text/event-stream', 'data: ' + wire + '\n\ndata: {', 1)).toThrow(
+      'malformed event',
+    );
+  });
+
   it('parses JSON-RPC errors and ignores unrelated messages', () => {
     expect(() =>
       parseRpcResponse(

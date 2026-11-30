@@ -75,6 +75,8 @@ dependencies = [
  "postgres-native-tls",
  "ring",
  "ryu-js",
+ "serde",
+ "serde_json",
  "subtle",
  "tokio",
  "tokio-postgres",

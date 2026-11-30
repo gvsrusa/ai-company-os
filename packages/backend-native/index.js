@@ -6,6 +6,8 @@ export const {
   NativeOutboundTransport,
   NativeReadonlyPostgres,
   NativeScopedCall,
+  NativeMcpClient,
+  parseMcpResponse,
   probeRestConnection,
   signIntegrationEvent,
   verifyIntegrationEvent,
