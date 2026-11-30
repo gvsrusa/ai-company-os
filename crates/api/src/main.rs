@@ -88,7 +88,7 @@ async fn main() -> Result<()> {
             env::var("OIDC_JWKS_URL")?,
         )?),
     };
-    use resources::catalog::{self, View};
+    use resources::catalog::{self, View, write::Kind};
     use resources::membership::{self, Transition};
     let router = Router::new()
         .route(
@@ -148,15 +148,30 @@ async fn main() -> Result<()> {
         )
         .route(
             "/v1/companies/{company_id}/departments",
-            get(catalog::read).layer(axum::Extension(View::Departments)),
+            get(catalog::read)
+                .layer(axum::Extension(View::Departments))
+                .merge(
+                    axum::routing::post(catalog::write::create)
+                        .layer(axum::Extension(Kind::Department)),
+                ),
         )
         .route(
             "/v1/companies/{company_id}/products",
-            get(catalog::read).layer(axum::Extension(View::Products)),
+            get(catalog::read)
+                .layer(axum::Extension(View::Products))
+                .merge(
+                    axum::routing::post(catalog::write::create)
+                        .layer(axum::Extension(Kind::Product)),
+                ),
         )
         .route(
             "/v1/companies/{company_id}/applications",
-            get(catalog::read).layer(axum::Extension(View::Applications)),
+            get(catalog::read)
+                .layer(axum::Extension(View::Applications))
+                .merge(
+                    axum::routing::post(catalog::write::create)
+                        .layer(axum::Extension(Kind::Application)),
+                ),
         )
         .route(
             "/v1/products/{product_id}",
@@ -164,7 +179,12 @@ async fn main() -> Result<()> {
         )
         .route(
             "/v1/applications/{application_id}",
-            get(catalog::read).layer(axum::Extension(View::Application)),
+            get(catalog::read)
+                .layer(axum::Extension(View::Application))
+                .merge(
+                    axum::routing::patch(catalog::write::patch)
+                        .layer(axum::Extension(Kind::Application)),
+                ),
         )
         .route(
             "/v1/interfaces/{interface_id}",
@@ -173,6 +193,10 @@ async fn main() -> Result<()> {
         .route(
             "/v1/interface-versions/{version_id}",
             get(catalog::read).layer(axum::Extension(View::Version)),
+        )
+        .route(
+            "/v1/departments/{department_id}",
+            axum::routing::patch(catalog::write::patch).layer(axum::Extension(Kind::Department)),
         )
         .fallback(http::missing)
         .method_not_allowed_fallback(http::missing)

@@ -166,3 +166,37 @@ macro_rules! edges {
 }
 pub(super) const CONSUMES: &str = edges!("e.consumer_application_id");
 pub(super) const CONSUMED_BY: &str = edges!("e.provider_application_id");
+pub(super) const CREATE_DEPARTMENT: &str=concat!("WITH d AS (
+  INSERT INTO departments(tenant_id,company_id,slug,name,parent_department_id,manager_user_id)
+  SELECT $1::text::uuid,$2::text::uuid,b->>'slug',b->>'name',(b->>'parentDepartmentId')::uuid,(b->>'managerUserId')::uuid
+  FROM (SELECT $3::text::jsonb AS b) input RETURNING *)
+  SELECT ", doc!(department),"::text FROM d");
+pub(super) const CREATE_PRODUCT: &str=concat!("WITH p AS (
+  INSERT INTO products(tenant_id,company_id,slug,name,description,owner_department_id,lifecycle)
+  SELECT $1::text::uuid,$2::text::uuid,b->>'slug',b->>'name',b->>'description',(b->>'ownerDepartmentId')::uuid,b->>'lifecycle'
+  FROM (SELECT $3::text::jsonb AS b) input RETURNING *)
+  SELECT ", doc!(product),"::text FROM p");
+pub(super) const CREATE_APPLICATION: &str=concat!("WITH a AS (
+  INSERT INTO applications(tenant_id,company_id,slug,name,description,product_id,owning_project_id,owning_department_id,lifecycle_state)
+  SELECT $1::text::uuid,$2::text::uuid,b->>'slug',b->>'name',b->>'description',(b->>'productId')::uuid,(b->>'owningProjectId')::uuid,(b->>'owningDepartmentId')::uuid,b->>'lifecycleState'
+  FROM (SELECT $3::text::jsonb AS b) input RETURNING *)
+  SELECT ", doc!(application),"::text FROM a");
+pub(super) const DEPARTMENT: &str = concat!(
+    "SELECT ",
+    doc!(department),
+    "::text FROM departments d WHERE d.id=$1::text::uuid"
+);
+pub(super) const APP_ROW: &str = concat!(
+    "SELECT ",
+    doc!(application),
+    "::text FROM applications a WHERE a.id=$1::text::uuid"
+);
+pub(super) const UPDATE_DEPARTMENT: &str=concat!("WITH d AS (
+  UPDATE departments d SET name=COALESCE(b->>'name',d.name),
+    parent_department_id=CASE WHEN b ? 'parentDepartmentId' THEN (b->>'parentDepartmentId')::uuid ELSE d.parent_department_id END,
+    manager_user_id=CASE WHEN b ? 'managerUserId' THEN (b->>'managerUserId')::uuid ELSE d.manager_user_id END
+  FROM (SELECT $3::text::jsonb AS b) input WHERE d.id=$1::text::uuid AND d.version=$2::bigint RETURNING d.*)
+  SELECT ",doc!(department),"::text FROM d");
+pub(super) const UPDATE_APPLICATION: &str=concat!("WITH a AS (
+  UPDATE applications SET lifecycle_state=$3::text::jsonb->>'lifecycleState' WHERE id=$1::text::uuid AND version=$2::bigint RETURNING *)
+  SELECT ",doc!(application),"::text FROM a");

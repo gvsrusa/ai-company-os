@@ -125,6 +125,8 @@ pub enum Problem {
     LargeBody,
     Conflict,
     ResourceConflict(&'static str),
+    LifecycleConflict(String),
+    SlugTaken(&'static str),
     FirstProjectExists,
     KeyReuse,
     Throttled,
@@ -171,7 +173,10 @@ impl Problem {
                 "payload_too_large",
                 "The request body is too large.",
             ),
-            Self::ResourceConflict(detail) => (StatusCode::CONFLICT, "conflict", *detail),
+            Self::LifecycleConflict(detail) => (StatusCode::CONFLICT, "conflict", detail.as_str()),
+            Self::ResourceConflict(detail) | Self::SlugTaken(detail) => {
+                (StatusCode::CONFLICT, "conflict", *detail)
+            }
             Self::FirstProjectExists => (
                 StatusCode::CONFLICT,
                 "first_project_exists",
@@ -239,6 +244,9 @@ impl Problem {
         }
         if let Self::InvalidInput(_, errors) = &self {
             body["errors"] = errors.clone();
+        }
+        if matches!(self, Self::SlugTaken(_)) {
+            body["errors"] = json!([{"path":"slug","message":"This URL name is already taken. Choose another."}]);
         }
         let mut res = (status, Entity(body)).into_response();
         res.headers_mut().insert(

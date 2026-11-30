@@ -1021,3 +1021,117 @@ it('matches catalog browsing, signed page cursors and conditional detail respons
     await compare(path, 404, bob);
   }
 });
+
+it('preserves catalog write retries, lifecycle preconditions, graph links and audit events', async () => {
+  const owner = await legacy.as('alice@alpha.test');
+  const company = (
+    await owner
+      .post('/v1/tenants/' + tenant + '/companies', {
+        slug: 'catalog-writes',
+        name: 'Catalog writes',
+      })
+      .expect(201)
+  ).body.id;
+  const path = '/v1/companies/' + company;
+  const headers = { authorization: 'Bearer ' + alice, 'x-tenant-id': tenant };
+  const project = (
+    await owner.post(path + '/projects', { slug: 'core', name: 'Core' }, headers).expect(201)
+  ).body;
+  const mutate = (
+    native: boolean,
+    method: 'post' | 'patch',
+    path: string,
+    data: object,
+    extra: Record<string, string> = {},
+  ) =>
+    request(native ? base : legacy.server)
+      [method](path)
+      .set({ ...headers, ...extra })
+      .send(data);
+  const create = async (route: string, data: object, native: boolean) => {
+    const h = { 'idempotency-key': crypto.randomUUID() };
+    const first = await mutate(native, 'post', route, data, h).expect(201);
+    const replay = await mutate(!native, 'post', route, data, h).expect(201);
+    expect(replay.body).toEqual(first.body);
+    expect(replay.get('etag')).toBe(first.get('etag'));
+    return first.body;
+  };
+  const department = await create(
+    path + '/departments',
+    { slug: 'ops', name: '  Operations  ' },
+    true,
+  );
+  const product = await create(
+    path + '/products',
+    { slug: 'commerce', name: 'Commerce', ownerDepartmentId: department.id },
+    false,
+  );
+  const input = {
+    slug: 'catalog-api',
+    name: 'Catalog',
+    owningDepartmentId: department.id,
+    productId: product.id,
+    owningProjectId: project.id,
+  };
+  const app = await create(path + '/applications', input, true);
+  const fail = async (
+    method: 'post' | 'patch',
+    url: string,
+    body: object,
+    status: number,
+    tag?: string,
+  ) => {
+    const h = { 'x-request-id': crypto.randomUUID(), ...(tag ? { 'if-match': tag } : {}) };
+    const a = await mutate(false, method, url, body, h).expect(status);
+    const b = await mutate(true, method, url, body, h).expect(status);
+    expect(b.body).toEqual(a.body);
+    expect(b.get('etag')).toBe(a.get('etag'));
+  };
+  await fail('post', path + '/applications', input, 409);
+  await fail(
+    'post',
+    path + '/applications',
+    { ...input, slug: 'missing-target', owningProjectId: crypto.randomUUID() },
+    404,
+  );
+  await fail(
+    'post',
+    path + '/departments',
+    { slug: 'badmanager', name: 'Ops', managerUserId: crypto.randomUUID() },
+    400,
+  );
+  await fail(
+    'post',
+    path + '/products',
+    { slug: '?', name: ' ', ownerDepartmentId: 3, extra: 1 },
+    400,
+  );
+  const d = '/v1/departments/' + department.id;
+  await fail('patch', d, { parentDepartmentId: department.id }, 409, '"1"');
+  const changed = await mutate(
+    true,
+    'patch',
+    d,
+    { managerUserId: null, name: 'Renamed' },
+    { 'if-match': '"1"' },
+  ).expect(200);
+  expect(changed.body).toMatchObject({ name: 'Renamed', version: 2 });
+  await fail('patch', d, { name: 'Old' }, 412, '"1"');
+  const a = '/v1/applications/' + app.id;
+  const tag = { 'if-match': '"1"' };
+  const race = await Promise.all([
+    mutate(true, 'patch', a, { lifecycleState: 'live' }, tag),
+    mutate(false, 'patch', a, { lifecycleState: 'live' }, tag),
+  ]);
+  expect(race.map((r) => r.status).sort()).toEqual([200, 412]);
+  await fail('patch', a, { lifecycleState: 'planned' }, 409, '"2"');
+  await mutate(true, 'patch', a, { lifecycleState: 'retired' }, { 'if-match': '"2"' }).expect(200);
+  const { rows } = await db.su.query(
+    `SELECT
+    (SELECT count(*)::int FROM asset_relations WHERE from_id=$1 AND to_id=$2 AND relation='contains' AND origin='catalog') AS links,
+    (SELECT count(*)::int FROM audit_events WHERE resource_id=$2 AND action='application.created') AS created,
+    (SELECT count(*)::int FROM outbox_events WHERE aggregate_id=$2 AND event_type='ApplicationUpdated') AS updates`,
+    [product.id, app.id],
+  );
+  expect(rows).toEqual([{ links: 1, created: 1, updates: 2 }]);
+});

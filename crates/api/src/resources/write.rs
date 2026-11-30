@@ -169,7 +169,7 @@ pub async fn project(
         .unwrap_or_else(|e| e.response(&id))
 }
 
-fn response(status: axum::http::StatusCode, body: Value) -> Result<Response, Problem> {
+pub(super) fn response(status: axum::http::StatusCode, body: Value) -> Result<Response, Problem> {
     let version = body["version"].as_i64().ok_or(Problem::Internal)?;
     Ok((
         status,

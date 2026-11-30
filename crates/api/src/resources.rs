@@ -32,6 +32,7 @@ fn valid_dto_uuid(s: &str) -> bool {
 fn uuid_param(name: &'static str, value: &str) -> Result<String, Problem> {
     let detail = match name {
         "companyId" => "companyId must be a UUID",
+        "departmentId" => "departmentId must be a UUID",
         "productId" => "productId must be a UUID",
         "applicationId" => "applicationId must be a UUID",
         "interfaceId" => "interfaceId must be a UUID",
