@@ -12,7 +12,12 @@ async fn usable_pool(
 ) -> Result<(), Problem> {
     let Some(pool) = pool else { return Ok(()) };
     let error = |missing, detail, message| {
-        Problem::PoolSelection(missing, detail, json!([issue("workerPoolId", message)]))
+        let errors = json!([issue("workerPoolId", message)]);
+        if missing {
+            Problem::MissingFields(detail, errors)
+        } else {
+            Problem::ConflictFields(detail.into(), errors)
+        }
     };
     if !app.pools.enabled {
         return Err(error(

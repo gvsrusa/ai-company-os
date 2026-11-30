@@ -36,13 +36,12 @@ const taskQueue = `test-readiness-${randomUUID()}`;
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 
 async function task(project: string, title = 'Attach context'): Promise<Task> {
-  return Task.parse(
-    (
-      await alice
-        .post(`/v1/projects/${project}/tasks`, { title, acceptanceCriteria: ['Done'] }, h)
-        .expect(201)
-    ).body,
-  );
+  const path = `/v1/projects/${project}/tasks`;
+  const body = { title, acceptanceCriteria: ['Done'] };
+  const headers = { ...h, 'Idempotency-Key': randomUUID() };
+  const created = await rustAlice.post(path, body, headers).expect(201);
+  expect((await alice.post(path, body, headers).expect(201)).body).toEqual(created.body);
+  return Task.parse(created.body);
 }
 async function readyTask(project = p.analyticsProject): Promise<Task> {
   const t = await task(project, 'Ready work');
@@ -157,11 +156,14 @@ describe('attach a repository or design brief to a task (WORK-002)', () => {
     });
     // Detach again; an unchanged value is no change and makes no new version.
     const cleared = Task.parse(
-      (await alice.patch(`/v1/tasks/${t.id}`, { repositoryId: null }, ifm(r.version)).expect(200))
-        .body,
+      (
+        await rustAlice
+          .patch(`/v1/tasks/${t.id}`, { repositoryId: null }, ifm(r.version))
+          .expect(200)
+      ).body,
     );
     expect(cleared).toMatchObject({ repositoryId: null, designBriefId: ids.commerceBrief });
-    const same = await alice
+    const same = await rustAlice
       .patch(`/v1/tasks/${t.id}`, { designBriefId: ids.commerceBrief }, ifm(cleared.version))
       .expect(200);
     expect(same.body.version).toBe(cleared.version);
@@ -173,17 +175,17 @@ describe('attach a repository or design brief to a task (WORK-002)', () => {
       { repositoryId: ids.analyticsRepo },
       { designBriefId: ids.analyticsBrief },
     ]) {
-      const r = await alice.patch(`/v1/tasks/${t.id}`, body, ifm(t.version)).expect(404);
+      const r = await rustAlice.patch(`/v1/tasks/${t.id}`, body, ifm(t.version)).expect(404);
       expect(r.body.code).toBe('not_found');
       expect(r.body.errors[0].path).toBe(Object.keys(body)[0]);
     }
-    await alice
+    await rustAlice
       .patch(`/v1/tasks/${t.id}`, { repositoryId: randomUUID() }, ifm(t.version))
       .expect(404);
-    await alice
+    await rustAlice
       .patch(`/v1/tasks/${t.id}`, { repositoryId: ids.commerceRepo }, ifm(t.version + 5))
       .expect(412);
-    await alice.patch(`/v1/tasks/${t.id}`, { repositoryId: ids.commerceRepo }, h).expect(428);
+    await rustAlice.patch(`/v1/tasks/${t.id}`, { repositoryId: ids.commerceRepo }, h).expect(428);
     await carol
       .patch(`/v1/tasks/${t.id}`, { repositoryId: ids.commerceRepo }, ifm(t.version))
       .expect(403);

@@ -9,7 +9,8 @@ import {
   TaskDetail,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -20,6 +21,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let nativeAlice: ApiClient;
 let alice: ApiClient; // owner, creates the work
 let dave: ApiClient; // member, reviews it
 let carol: ApiClient; // auditor
@@ -47,8 +50,15 @@ async function task(title: string): Promise<Task> {
     ).body,
   );
 }
-const detail = async (id: string, who = alice) =>
-  TaskDetail.parse((await who.get(`/v1/tasks/${id}`, h).expect(200)).body);
+const detail = async (id: string) => {
+  const path = `/v1/tasks/${id}`;
+  const [migrated, original] = await Promise.all(
+    [nativeAlice, alice].map((api) => api.get(path, h).expect(200)),
+  );
+  expect(migrated.headers.etag).toBe(original.headers.etag);
+  expect(migrated.body).toEqual(original.body);
+  return TaskDetail.parse(migrated.body);
+};
 async function reviewed(title: string) {
   const t = await task(title);
   await alice
@@ -122,6 +132,8 @@ const receipts = async (taskId: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
+  nativeAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db, { taskQueue: `test-receipts-${randomUUID()}` });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -172,6 +184,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });

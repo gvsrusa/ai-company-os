@@ -9,7 +9,8 @@ import {
   TaskDetail,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -20,6 +21,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let nativeAlice: ApiClient;
 let alice: ApiClient; // owner, creates the work
 let dave: ApiClient; // member, reviews it
 let carol: ApiClient; // auditor
@@ -35,8 +38,15 @@ const sha = (c: string) => c.repeat(40);
 const digest = (c: string) => `sha256:${c.repeat(64)}`;
 const CRITERIA = ['Totals match', 'Totals match', 'Export is documented'];
 
-const detail = async (id: string) =>
-  TaskDetail.parse((await alice.get(`/v1/tasks/${id}`, h).expect(200)).body);
+const detail = async (id: string) => {
+  const path = `/v1/tasks/${id}`;
+  const [migrated, original] = await Promise.all(
+    [nativeAlice, alice].map((api) => api.get(path, h).expect(200)),
+  );
+  expect(migrated.headers.etag).toBe(original.headers.etag);
+  expect(migrated.body).toEqual(original.body);
+  return TaskDetail.parse(migrated.body);
+};
 
 /** A task with three criteria (two worded identically) in review after one succeeded run. */
 async function reviewed(title: string) {
@@ -161,6 +171,8 @@ const untouched = (taskId: string, runId: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
+  nativeAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db, { taskQueue: `test-criteria-${randomUUID()}` });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -227,6 +239,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });

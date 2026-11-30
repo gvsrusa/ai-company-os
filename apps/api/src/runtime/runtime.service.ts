@@ -195,7 +195,12 @@ export { NON_BLOCKING_STATES };
  * reviewer alone accepts it. Owners and admins may, as they hold that authority anyway.
  */
 function assertNotSelfReviewer(ctx: Ctx, role: Role, reviewer: string | null | undefined) {
-  if (reviewer && reviewer === ctx.scope.userId && role !== 'owner' && role !== 'admin')
+  if (
+    reviewer &&
+    reviewer.toLowerCase() === ctx.scope.userId.toLowerCase() &&
+    role !== 'owner' &&
+    role !== 'admin'
+  )
     throw new DomainError(
       'forbidden',
       'You cannot name yourself reviewer; ask another member or an owner/admin to review.',

@@ -21,7 +21,7 @@ pub fn router() -> Router<App> {
     Router::new().route("/v1/tasks/{task_id}/coordinator", get(handle).put(handle))
 }
 
-struct Member {
+pub(super) struct Member {
     id: String,
     name: String,
     role: String,
@@ -48,7 +48,7 @@ fn recipient(req: &Request) -> Result<&str, Problem> {
     value.ok_or(Problem::Internal)
 }
 
-async fn members(tx: &mut Tx) -> Result<Vec<Member>, Problem> {
+pub(super) async fn members(tx: &mut Tx) -> Result<Vec<Member>, Problem> {
     let rows =
         sqlx::query("SELECT user_id::text, display_name, role, state FROM auth.tenant_members()")
             .fetch_all(&mut **tx)
@@ -65,24 +65,26 @@ async fn members(tx: &mut Tx) -> Result<Vec<Member>, Problem> {
         .collect()
 }
 
+pub(super) fn person(members: &[Member], reader: &str, id: &str) -> Value {
+    let member = members.iter().find(|m| m.id == id);
+    let name = member
+        .map(|m| m.name.clone())
+        .unwrap_or_else(|| format!("a former member ({})", &id[..8]));
+    let state = if member.is_some_and(|m| m.state == "active") {
+        "active"
+    } else {
+        "suspended"
+    };
+    json!({"id":id,"name":name,"you":id==reader,"state":state})
+}
+
 async fn history(
     tx: &mut Tx,
     task: &str,
     members: &[Member],
     reader: &str,
 ) -> Result<Vec<Value>, Problem> {
-    let person = |id: &str| {
-        let member = members.iter().find(|m| m.id == id);
-        let name = member
-            .map(|m| m.name.clone())
-            .unwrap_or_else(|| format!("a former member ({})", &id[..8]));
-        let state = if member.is_some_and(|m| m.state == "active") {
-            "active"
-        } else {
-            "suspended"
-        };
-        json!({"id":id,"name":name,"you":id==reader,"state":state})
-    };
+    let person = |id: &str| person(members, reader, id);
     let rows = sqlx::query(r#"SELECT revision, coordinator_id::text, previous_coordinator_id::text, assigned_by::text,
         to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS assigned_at
         FROM task_coordinator_assignments WHERE task_id=$1::text::uuid ORDER BY revision DESC LIMIT 20"#)

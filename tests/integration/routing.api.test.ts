@@ -127,14 +127,18 @@ async function run(agentId: string, repositoryId: string | null = null) {
   return AgentRun.parse(r.body);
 }
 
-const finished = (id: string, timeoutMs = 60_000) =>
-  waitForRun(
-    alice,
+const finished = async (id: string, timeoutMs = 60_000) => {
+  const migrated = await waitForRun(
+    rustAlice,
     h['X-Tenant-Id']!,
     id,
     (r) => r.state !== 'queued' && r.state !== 'running',
     timeoutMs,
-  ).then((r) => AgentRun.parse(r));
+  );
+  const original = await alice.get(`/v1/agent-runs/${id}`, h).expect(200);
+  expect(migrated).toEqual(original.body);
+  return AgentRun.parse(migrated);
+};
 
 async function putPolicy(over: Record<string, unknown>) {
   const cur = ExecutionPolicy.parse(

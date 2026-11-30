@@ -48,8 +48,12 @@ const read = async (taskId: string, who = alice) => {
 };
 const assign = (taskId: string, coordinatorId: string, v: number, who = alice) =>
   rust(who).put(`/v1/tasks/${taskId}/coordinator`, { coordinatorId }, ifm(v));
-const page = async (q: string, who = alice) =>
-  TaskPage.parse((await who.get(`/v1/projects/${ids.project}/tasks?${q}`, h).expect(200)).body);
+const page = async (q: string, who = alice) => {
+  const path = `/v1/projects/${ids.project}/tasks?${q}`;
+  const [nest, native] = await Promise.all([who, rust(who)].map((s) => s.get(path, h).expect(200)));
+  expect(native.body).toEqual(nest.body);
+  return TaskPage.parse(native.body);
+};
 async function all(q: string, who = alice) {
   const out: string[] = [];
   let cursor: string | null = null;

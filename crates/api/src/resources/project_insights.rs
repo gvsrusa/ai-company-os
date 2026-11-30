@@ -57,7 +57,10 @@ async fn read_candidates(app: &App, headers: &HeaderMap, tenant: &str) -> Result
     Ok(Entity(json!({"roles":roles,"items":items})))
 }
 
-fn ineligibility(role: Option<&str>, state: Option<&str>) -> Option<(&'static str, String)> {
+pub(super) fn ineligibility(
+    role: Option<&str>,
+    state: Option<&str>,
+) -> Option<(&'static str, String)> {
     let (reason, text) = match (role, state) {
         (None, _) => ("not_a_member", "is not a member of this organization"),
         (Some("service"), _) => (

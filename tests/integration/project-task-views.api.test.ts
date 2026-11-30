@@ -9,7 +9,8 @@ import {
   TaskTransitionResult,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 
 /**
  * ADR-0144: the project's Active and Finished task views. Project, view and state are applied
@@ -19,6 +20,8 @@ import { createTenant, startApi, type ApiClient, type TestApi } from '../support
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let rustAlice: ApiClient;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor: reads
 let bob: ApiClient; // owner of another tenant
@@ -29,10 +32,18 @@ let shop: string;
 let kiosk: string;
 let blocked: { id: string; version: number };
 
-const page = async (project: string, query: string, who = alice, headers = h) =>
-  TaskPage.parse(
-    (await who.get(`/v1/projects/${project}/tasks?${query}`, headers).expect(200)).body,
+const page = async (project: string, query: string, who = alice, headers = h) => {
+  const path = `/v1/projects/${project}/tasks?${query}`;
+  const migrated =
+    who === alice
+      ? rustAlice
+      : client(native.publicUrl, who === bob ? 'bob@beta.test' : 'carol@alpha.test');
+  const [original, rust] = await Promise.all(
+    [who, migrated].map((server) => server.get(path, headers).expect(200)),
   );
+  expect(rust.body).toEqual(original.body);
+  return TaskPage.parse(rust.body);
+};
 const counts = async (project: string) =>
   ProjectDashboard.parse((await alice.get(`/v1/projects/${project}/dashboard`, h).expect(200)).body)
     .counts.tasksByState;
@@ -67,6 +78,8 @@ async function all(project: string, query: string) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -143,6 +156,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -215,7 +229,7 @@ describe('Project task views (ADR-0144)', () => {
       [shop, 'view=finished&state=accepted'],
       [shop, 'view=created'],
     ] as const) {
-      const r = await alice.get(`/v1/projects/${project}/tasks?${filters}&${q}`, h).expect(400);
+      const r = await rustAlice.get(`/v1/projects/${project}/tasks?${filters}&${q}`, h).expect(400);
       expect(r.body.code).toBe('invalid_cursor');
     }
     // A creation-order cursor is not an Active cursor either.
@@ -251,7 +265,7 @@ describe('Project task views (ADR-0144)', () => {
       'view=active&state=nope',
       'view=active&other=1',
     ]) {
-      const r = await alice.get(`/v1/projects/${shop}/tasks?${bad}`, h).expect(400);
+      const r = await rustAlice.get(`/v1/projects/${shop}/tasks?${bad}`, h).expect(400);
       expect(r.body.code).toBe('validation_failed');
     }
     // Another tenant cannot see the project; nor read this tenant without a membership.

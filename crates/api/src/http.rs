@@ -141,7 +141,7 @@ pub enum Problem {
     ObjectiveMissing,
     InvitationNotOpen(&'static str),
     MissingDetail(&'static str),
-    PoolSelection(bool, &'static str, serde_json::Value),
+    MissingFields(&'static str, serde_json::Value),
     InvalidDetail(&'static str),
     InvalidInput(&'static str, serde_json::Value),
     ValidationDetail(String, serde_json::Value),
@@ -155,7 +155,7 @@ pub enum Problem {
     FirstProjectExists,
     BlueprintPlanChanged,
     LimitBelowObligations(String),
-    BlueprintConflicts(String, serde_json::Value),
+    ConflictFields(String, serde_json::Value),
     KeyReuse,
     Throttled,
 }
@@ -250,9 +250,7 @@ impl Problem {
                 "blueprint_plan_changed",
                 "The plan for this company changed since it was previewed, or the confirmation is for another company, version or policy choice. Nothing was changed; preview the plan again and confirm that version.",
             ),
-            Self::BlueprintConflicts(detail, _) => {
-                (StatusCode::CONFLICT, "conflict", detail.as_str())
-            }
+            Self::ConflictFields(detail, _) => (StatusCode::CONFLICT, "conflict", detail.as_str()),
             Self::FirstProjectExists => (
                 StatusCode::CONFLICT,
                 "first_project_exists",
@@ -317,8 +315,7 @@ impl Problem {
             Self::InvitationNotOpen(detail) => {
                 (StatusCode::CONFLICT, "invitation_not_open", *detail)
             }
-            Self::PoolSelection(true, detail, _) => (StatusCode::NOT_FOUND, "not_found", *detail),
-            Self::PoolSelection(false, detail, _) => (StatusCode::CONFLICT, "conflict", *detail),
+            Self::MissingFields(detail, _) => (StatusCode::NOT_FOUND, "not_found", *detail),
             Self::MissingDetail(detail) => (StatusCode::NOT_FOUND, "not_found", *detail),
             Self::ObjectiveMissing => (
                 StatusCode::NOT_FOUND,
@@ -342,9 +339,9 @@ impl Problem {
             body["errors"] = json!([{"path":"tenantId","message":"must be a UUID"}]);
         }
         if let Self::InvalidInput(_, errors)
-        | Self::PoolSelection(_, _, errors)
+        | Self::MissingFields(_, errors)
         | Self::ValidationDetail(_, errors)
-        | Self::BlueprintConflicts(_, errors) = &self
+        | Self::ConflictFields(_, errors) = &self
         {
             body["errors"] = errors.clone();
         }

@@ -44,8 +44,15 @@ const ifm = (v: number, base = h) => ({ ...base, 'If-Match': `"${v}"` });
 const me = async (c: ApiClient) => (await c.get('/v1/me').expect(200)).body.id as string;
 const task = async (title: string, by: ApiClient = dave, project = p.commerceProject) =>
   Task.parse((await by.post(`/v1/projects/${project}/tasks`, { title }, h).expect(201)).body);
-const detail = async (id: string) =>
-  TaskDetail.parse((await alice.get(`/v1/tasks/${id}`, h).expect(200)).body);
+const detail = async (id: string) => {
+  const path = `/v1/tasks/${id}`;
+  const [migrated, original] = await Promise.all(
+    [nativeAlice, alice].map((api) => api.get(path, h).expect(200)),
+  );
+  expect(migrated.headers.etag).toBe(original.headers.etag);
+  expect(migrated.body).toEqual(original.body);
+  return TaskDetail.parse(migrated.body);
+};
 /** Arrange: drive a task to in_review the way a finished run would (superuser, legal transitions). */
 const toReview = async (id: string) => {
   for (const s of ['ready', 'running', 'in_review'])
@@ -529,7 +536,7 @@ describe('generic task dependencies (ORG-003)', () => {
       expect(a).toMatchObject({ source: 'human', sourceRef: null, reviewerUserId: null });
       const t = Task.parse(
         (
-          await dave
+          await nativeDave
             .post(
               `/v1/projects/${p.commerceProject}/tasks`,
               { title: 'Reviewed at birth', reviewerUserId: ids.alice },
@@ -540,11 +547,11 @@ describe('generic task dependencies (ORG-003)', () => {
       );
       expect(t.reviewerUserId).toBe(ids.alice);
       // A member cannot swap themselves in for the named reviewer (then accept their own way).
-      const swap = await dave
+      const swap = await nativeDave
         .patch(`/v1/tasks/${t.id}`, { reviewerUserId: ids.dave }, ifm(t.version))
         .expect(403);
       expect(swap.body.detail).toMatch(/reviewer/);
-      const bad = await dave
+      const bad = await nativeDave
         .post(
           `/v1/projects/${p.commerceProject}/tasks`,
           { title: 'Outsider reviewer', reviewerUserId: ids.bob },
@@ -555,7 +562,7 @@ describe('generic task dependencies (ORG-003)', () => {
     });
 
     it('sets a reviewer by PATCH; only that reviewer may accept', async () => {
-      await dave
+      await nativeDave
         .patch(`/v1/tasks/${a.id}`, { reviewerUserId: ids.bob }, ifm(a.version))
         .expect(400);
       await carol
@@ -563,7 +570,7 @@ describe('generic task dependencies (ORG-003)', () => {
         .expect(403);
       const withReviewer = Task.parse(
         (
-          await alice
+          await nativeAlice
             .patch(`/v1/tasks/${a.id}`, { reviewerUserId: ids.dave }, ifm(a.version))
             .expect(200)
         ).body,
@@ -611,7 +618,7 @@ describe('generic task dependencies (ORG-003)', () => {
         .expect(200);
       // Closed work no longer waits on anything, and is no longer editable.
       expect((await dep(a.id, c.id).expect(409)).body.detail).toMatch(/accepted/);
-      await alice
+      await nativeAlice
         .patch(`/v1/tasks/${a.id}`, { title: 'Renamed' }, ifm(done.task.version))
         .expect(409);
     });
@@ -649,7 +656,7 @@ describe('rulings: withdrawn dependencies, reviewer self-assignment, If-Match on
   });
 
   it('only an owner or admin may name themselves reviewer (separation of duties)', async () => {
-    const self = await dave
+    const self = await nativeDave
       .post(
         `/v1/projects/${p.commerceProject}/tasks`,
         { title: 'Review my own work', reviewerUserId: ids.dave },
@@ -658,16 +665,18 @@ describe('rulings: withdrawn dependencies, reviewer self-assignment, If-Match on
       .expect(403);
     expect(self.body.detail).toMatch(/reviewer/i);
     const t = await task('Needs a reviewer');
-    await dave.patch(`/v1/tasks/${t.id}`, { reviewerUserId: ids.dave }, ifm(t.version)).expect(403);
+    await nativeDave
+      .patch(`/v1/tasks/${t.id}`, { reviewerUserId: ids.dave }, ifm(t.version))
+      .expect(403);
     const own = Task.parse(
       (
-        await alice
+        await nativeAlice
           .patch(`/v1/tasks/${t.id}`, { reviewerUserId: ids.alice }, ifm(t.version))
           .expect(200)
       ).body,
     );
     expect(own.reviewerUserId).toBe(ids.alice);
-    await alice
+    await nativeAlice
       .post(
         `/v1/projects/${p.commerceProject}/tasks`,
         { title: 'Owner reviews', reviewerUserId: ids.alice },
@@ -676,18 +685,18 @@ describe('rulings: withdrawn dependencies, reviewer self-assignment, If-Match on
       .expect(201);
     // Naming someone else stays open to members.
     const other = await task('Reviewed by the owner');
-    await dave
+    await nativeDave
       .patch(`/v1/tasks/${other.id}`, { reviewerUserId: ids.alice }, ifm(other.version))
       .expect(200);
   });
 
   it('PATCH /v1/tasks/:id requires a current If-Match (428, 412)', async () => {
     const t = await task('Versioned edit');
-    await dave.patch(`/v1/tasks/${t.id}`, { title: 'x' }, h).expect(428);
-    await dave.patch(`/v1/tasks/${t.id}`, { title: 'x' }, ifm(t.version + 1)).expect(412);
-    await dave.patch(`/v1/tasks/${t.id}`, { title: 'Edited' }, ifm(t.version)).expect(200);
+    await nativeDave.patch(`/v1/tasks/${t.id}`, { title: 'x' }, h).expect(428);
+    await nativeDave.patch(`/v1/tasks/${t.id}`, { title: 'x' }, ifm(t.version + 1)).expect(412);
+    await nativeDave.patch(`/v1/tasks/${t.id}`, { title: 'Edited' }, ifm(t.version)).expect(200);
     // The version the caller loaded is now stale.
-    await dave.patch(`/v1/tasks/${t.id}`, { title: 'Again' }, ifm(t.version)).expect(412);
+    await nativeDave.patch(`/v1/tasks/${t.id}`, { title: 'Again' }, ifm(t.version)).expect(412);
   });
 });
 

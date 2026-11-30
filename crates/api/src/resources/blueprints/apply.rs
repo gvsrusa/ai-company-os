@@ -128,7 +128,7 @@ async fn apply(
             .map(|i| issue(&i.key, i.detail.as_deref().unwrap_or("conflict")))
             .collect();
         if !conflicts.is_empty() {
-            return Err(Problem::BlueprintConflicts(
+            return Err(Problem::ConflictFields(
                 format!(
                     "The blueprint cannot be applied: {} conflict(s). Nothing was changed; see a dry run for the plan.",
                     conflicts.len()
