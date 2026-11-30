@@ -5,9 +5,8 @@ use crate::{
     identity::{actor, tenant_record, user_tx},
 };
 use axum::{
-    body::to_bytes,
     extract::{Extension, Request, State},
-    http::{StatusCode, header},
+    http::StatusCode,
     response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
@@ -98,30 +97,11 @@ impl Input {
 }
 
 async fn persist(app: &App, req: Request, id: &RequestId) -> Result<(StatusCode, Entity), Problem> {
-    let (parts, body) = req.into_parts();
-    let json_type = parts
-        .headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(';').next())
-        .is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json"));
-    let raw = if json_type {
-        let bytes = to_bytes(body, 1 << 20)
-            .await
-            .map_err(|_| Problem::LargeBody)?;
-        if bytes.is_empty() {
-            Some(json!({}))
-        } else {
-            let value: Value =
-                serde_json::from_slice(&bytes).map_err(|_| Problem::MalformedBody)?;
-            if !value.is_object() && !value.is_array() {
-                return Err(Problem::MalformedBody);
-            }
-            Some(value)
-        }
-    } else {
-        None
-    };
+    let (mut parts, _) = req.into_parts();
+    let raw = parts
+        .extensions
+        .remove::<crate::request::JsonBody>()
+        .map(|body| body.0);
     let (user, _) = actor(app, &parts.headers).await?;
     let input = Input::parse(raw)?;
     let key = parts

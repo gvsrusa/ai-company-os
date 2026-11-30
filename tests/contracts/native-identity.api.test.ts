@@ -1,11 +1,13 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
+import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { createTenant, startApi, tokenFor, type TestApi } from '../support/api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { OIDC } from '../support/env.js';
 
+const origins = 'https://frontend.example.test, https://other.example.test';
 let db: TestDatabase;
 let legacy: TestApi;
 let native: ChildProcess;
@@ -16,7 +18,7 @@ let bob: string;
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  legacy = await startApi(db);
+  legacy = await startApi(db, { env: { CORS_ORIGINS: origins } });
   tenant = await createTenant(await legacy.as('alice@alpha.test'), 'rust-migration');
   alice = await tokenFor('alice@alpha.test');
   bob = await tokenFor('bob@beta.test');
@@ -29,6 +31,7 @@ beforeAll(async () => {
       env: {
         ...process.env,
         API_PORT: '0',
+        CORS_ORIGINS: origins,
         DATABASE_URL: db.runtimeUrl,
         CURSOR_HMAC_KEY: 'test-only-cursor-key-0123456789abcdef',
         OIDC_ISSUER: OIDC.issuer,
@@ -248,4 +251,96 @@ it('answers a conditional liveness request with the existing entity tag', async 
   expect(next.status).toBe(old.status);
   expect(await next.text()).toBe('');
   expect(next.headers.get('content-type')).toBeNull();
+});
+
+describe('native browser and JSON middleware', () => {
+  const permitted = 'https://frontend.example.test';
+  it.each([
+    ['get', permitted],
+    ['get', 'https://denied.example.test'],
+    ['get', ''],
+    ['options', permitted],
+    ['options', 'https://denied.example.test'],
+    ['options', ''],
+  ] as const)('%s with origin %s', async (method, origin) => {
+    const headers = {
+      ...(origin ? { origin } : {}),
+      'access-control-request-method': 'POST',
+      'access-control-request-headers': 'authorization,x-tenant-id',
+      'x-request-id': crypto.randomUUID(),
+    };
+    const path = '/v1/me';
+    const [legacyReply, rustReply] = await Promise.all([
+      request(legacy.server)[method](path).set(headers),
+      fetch(base + path, { method, headers }),
+    ]);
+    expect(rustReply.status).toBe(legacyReply.status);
+    expect(await rustReply.text()).toBe(legacyReply.text);
+    for (const k of [
+      'access-control-allow-origin',
+      'access-control-allow-methods',
+      'access-control-allow-headers',
+      'vary',
+      'x-request-id',
+    ]) {
+      expect(rustReply.headers.get(k)).toBe(legacyReply.get(k) ?? null);
+    }
+  });
+
+  it.each([
+    ['gzip', gzipSync],
+    ['deflate', deflateSync],
+    ['br', brotliCompressSync],
+  ] as const)(
+    'accepts %s encoded JSON with a repeatable creation result',
+    async (encoding, compress) => {
+      const slug = 'native-body-' + encoding;
+      const input = { slug, name: 'Unicode café' };
+      const key = crypto.randomUUID();
+      const original = await request(legacy.server)
+        .post('/v1/tenants')
+        .set('authorization', 'Bearer ' + alice)
+        .set('idempotency-key', key)
+        .send(input)
+        .expect(201);
+      const reply = await fetch(base + '/v1/tenants', {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer ' + alice,
+          'content-type': 'application/json',
+          'idempotency-key': key,
+          'content-encoding': encoding,
+        },
+        body: new Uint8Array(compress(JSON.stringify(input))),
+      });
+      expect(reply.status).toBe(201);
+      expect(await reply.json()).toEqual(original.body);
+    },
+  );
+
+  it.each([
+    ['syntax', 'application/json', '{'],
+    ['scalar', 'application/json', 'true'],
+    ['charset', 'application/json; charset=latin1', '{}'],
+    ['over limit', 'application/json', 'x'.repeat(1024 * 1024 + 1)],
+  ])(
+    'preserves the original %s parser response before CORS and guards',
+    async (_label, mediaType, body) => {
+      const headers = {
+        'x-request-id': crypto.randomUUID(),
+        origin: permitted,
+        'content-type': mediaType!,
+      };
+      const [a, b] = await Promise.all([
+        request(legacy.server).post('/unknown').set(headers).send(body),
+        fetch(base + '/unknown', { method: 'POST', headers, body }),
+      ]);
+      expect(a.status).toBeGreaterThanOrEqual(400);
+      expect(b.status).toBe(a.status);
+      expect(await b.json()).toEqual(a.body);
+      expect(b.headers.get('access-control-allow-origin')).toBe(
+        a.get('access-control-allow-origin') ?? null,
+      );
+    },
+  );
 });

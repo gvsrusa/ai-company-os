@@ -14,6 +14,8 @@ AI Company OS is running a mixed backend during the migration. The Next.js front
 | Durable private-worker stop reports | The private worker writes, scans and removes files through the native binding         | Restart, lost acknowledgement, refusal, cross-pool isolation, original Node file compatibility and concurrent capacity checks.                                                                                                              |
 | Standalone HTTP server              | `aicos-api`, on an explicitly selected local port during migration                    | The identity contract suite compares the running Rust and NestJS servers against the same disposable PostgreSQL database and real Keycloak tokens.                                                                                          |
 
+The native HTTP middleware applies the configured browser origin allowlist, handles preflight requests and enforces the JSON size limit after decoding gzip, Brotli or deflate. Contract tests compare parser errors, CORS headers and compressed creates with NestJS.
+
 The standalone server implements eight of the 357 method/path pairs in the current API route registry. It serves liveness, caller identity, tenant lookup and tenant creation. It also serves the company and project detail and list routes. The two lists accept existing scope-bound cursors and return the same next-page tokens. The read routes preserve ETags and conditional responses. Tenant creation writes membership, audit, outbox and replay data in one transaction. The contract tests retry creates across both implementations and race concurrent requests with the same key.
 
 ## Run the native API locally

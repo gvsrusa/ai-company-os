@@ -2,6 +2,7 @@ use crate::http::Entity;
 mod auth;
 mod http;
 mod identity;
+mod request;
 mod resources;
 mod tenants;
 
@@ -98,6 +99,24 @@ async fn main() -> Result<()> {
         )
         .route("/v1/projects/{project_id}", get(resources::project))
         .fallback(http::missing)
+        .method_not_allowed_fallback(http::missing);
+    let origins: Vec<String> = env::var("CORS_ORIGINS")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let router = if origins.is_empty() {
+        router
+    } else {
+        router.layer(middleware::from_fn_with_state(
+            Arc::new(origins),
+            request::cors,
+        ))
+    };
+    let router = router
+        .layer(middleware::from_fn(request::json))
         .layer(middleware::from_fn(http::headers))
         .with_state(state);
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;

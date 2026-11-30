@@ -114,6 +114,7 @@ pub enum Problem {
     Forbidden,
     Cursor,
     InvalidInput(&'static str, serde_json::Value),
+    MediaType,
     MalformedBody,
     LargeBody,
     Conflict,
@@ -146,9 +147,15 @@ impl Problem {
             Self::InvalidInput(detail, _) => {
                 (StatusCode::BAD_REQUEST, "validation_failed", *detail)
             }
+            Self::MediaType => (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "bad_request",
+                "Content-Type must be application/json.",
+            ),
+            // Nest wraps JSON syntax errors as HTTP 400, whose current registry code is tenant_context_required.
             Self::MalformedBody => (
                 StatusCode::BAD_REQUEST,
-                "validation_failed",
+                "tenant_context_required",
                 "The request could not be parsed.",
             ),
             Self::LargeBody => (
