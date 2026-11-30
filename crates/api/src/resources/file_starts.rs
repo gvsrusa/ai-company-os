@@ -179,37 +179,58 @@ async fn facts(tx: &mut Tx, run: &str) -> Result<PgRow, Problem> {
         .ok_or(Problem::Missing)
 }
 
-pub(super) async fn preview_problem(
+pub(super) struct PinnedSource {
+    pub(super) terminal_seq: i32,
+    pub(super) digest: String,
+    pub(super) base_sha: String,
+    pub(super) files: usize,
+}
+
+pub(super) enum Choice {
+    Missing,
+    Refused(String),
+    Eligible(PinnedSource),
+}
+impl Choice {
+    pub(super) fn preview_problem(self) -> Option<String> {
+        match self {
+            Self::Missing => Some("That attempt is not a run of this task.".into()),
+            Self::Refused(reason) => Some(reason),
+            Self::Eligible(_) => None,
+        }
+    }
+}
+pub(super) async fn choice(
     tx: &mut Tx,
     task: &str,
     run: &str,
     coding: bool,
     pool: bool,
-) -> Result<Option<String>, Problem> {
+) -> Result<Choice, Problem> {
     let row = sqlx::query(include_str!("file_starts/facts.sql"))
         .bind(run)
         .fetch_optional(&mut **tx)
         .await?;
     let Some(row) = row else {
-        return Ok(Some("That attempt is not a run of this task.".into()));
+        return Ok(Choice::Missing);
     };
     if row.try_get::<&str, _>("task_id")? != task {
-        return Ok(Some("That attempt is not a run of this task.".into()));
+        return Ok(Choice::Missing);
     }
     let source = resolve(tx, run, row).await?;
     if let Some(refusal) = source.refusal {
-        return Ok(Some(
+        return Ok(Choice::Refused(
             refusal["message"].as_str().ok_or(Problem::Internal)?.into(),
         ));
     }
     if !coding {
-        return Ok(Some("Starting from files needs a task with a repository and an AI employee with workspace tools.".into()));
+        return Ok(Choice::Refused("Starting from files needs a task with a repository and an AI employee with workspace tools.".into()));
     }
     let continuation:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM rework_continuations WHERE transition_id=(
         SELECT id FROM task_transitions WHERE task_id=$1::text::uuid AND from_state='in_review' AND to_state='ready' ORDER BY created_at DESC,id DESC LIMIT 1))")
         .bind(task).fetch_one(&mut **tx).await?;
     if continuation {
-        return Ok(Some("The task was sent back to continue from a reviewed pull request; the next run starts there, not from these files.".into()));
+        return Ok(Choice::Refused("The task was sent back to continue from a reviewed pull request; the next run starts there, not from these files.".into()));
     }
     if pool {
         let (ids, paths): (Vec<_>, Vec<_>) = source.artifacts.into_iter().unzip();
@@ -222,10 +243,19 @@ pub(super) async fn preview_problem(
                     .len() as i64;
         }
         if bytes > 960 * 1024 {
-            return Ok(Some("These files are more than one private worker job can carry (960 KB). Start a clean run, or use an employee on the platform worker.".into()));
+            return Ok(Choice::Refused("These files are more than one private worker job can carry (960 KB). Start a clean run, or use an employee on the platform worker.".into()));
         }
     }
-    Ok(None)
+    Ok(Choice::Eligible(PinnedSource {
+        terminal_seq: source
+            .terminal
+            .and_then(|t| t["seq"].as_i64())
+            .and_then(|n| i32::try_from(n).ok())
+            .ok_or(Problem::Internal)?,
+        digest: source.manifest_digest.ok_or(Problem::Internal)?,
+        base_sha: source.base_sha.ok_or(Problem::Internal)?,
+        files: source.files.len(),
+    }))
 }
 
 async fn describe(

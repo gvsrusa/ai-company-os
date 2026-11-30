@@ -10,7 +10,8 @@ import {
 } from '@aicos/contracts';
 import { tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
 import { fileRevision } from '../../apps/worker/src/workspace-edit.js';
@@ -31,6 +32,8 @@ import { fileRevision } from '../../apps/worker/src/workspace-edit.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let rustDave: ApiClient;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member: authorizes
 let carol: ApiClient; // auditor
@@ -176,7 +179,7 @@ const authorize = (
   taskId: string,
   version: number,
   startFrom?: Awaited<ReturnType<typeof pinOf>>,
-  who: ApiClient = dave,
+  who: ApiClient = rustDave,
 ) =>
   who.put(
     `/v1/tasks/${taskId}/run-intent`,
@@ -224,6 +227,11 @@ async function failsWhenUnblocked(
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl, {
+    TEMPORAL_TASK_QUEUE: taskQueue,
+    WORKER_POOLS_ENABLED: 'true',
+  });
+  rustDave = client(native.publicUrl, 'dave@alpha.test');
   api = await startApi(db, { taskQueue });
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -314,6 +322,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   repo?.s.remove();

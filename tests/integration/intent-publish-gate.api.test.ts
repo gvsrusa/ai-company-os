@@ -21,7 +21,8 @@ import { tenantSecretPrefix, type RepositoryService } from '@aicos/integrations'
 import { PRIVATE_WORKER_VERSION } from '../../apps/worker/src/private-env.js';
 import { fileRevision } from '../../apps/worker/src/workspace-edit.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { git } from '../support/git.js';
 import {
@@ -54,6 +55,8 @@ const dockerUp = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0
 
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let rustDave: ApiClient;
 let idle: TestApi;
 let worker: TestWorker;
 let alice: ApiClient; // owner
@@ -248,6 +251,11 @@ const heartbeat = (name: string, version: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl, {
+    TEMPORAL_TASK_QUEUE: taskQueue,
+    WORKER_POOLS_ENABLED: 'true',
+  });
+  rustDave = client(native.publicUrl, 'dave@alpha.test');
   api = await startApi(db, { taskQueue });
   idle = await startApi(db, { taskQueue: idleQueue });
   worker = await startTestWorker(db, taskQueue, modelFor, { repoFor });
@@ -326,6 +334,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await worker?.stop();
+  await stopNative(native?.child);
   await api?.close();
   await idle?.close();
   await db?.drop();
@@ -351,13 +360,18 @@ describe('publish only if green through authorizations (ADR-0174)', () => {
     await blockOn(noRepo);
     const r2 = await authorize(alice, noRepo, { publishOnlyIfGreen: true }, 409);
     expect(r2.body.code).toBe('publish_gate_unavailable');
-    const r3 = await authorize(alice, w, { agentId: ids.older, publishOnlyIfGreen: true }, 409);
+    const r3 = await authorize(
+      client(native.publicUrl, 'alice@alpha.test'),
+      w,
+      { agentId: ids.older, publishOnlyIfGreen: true },
+      409,
+    );
     expect(r3.body.code).toBe('publish_gate_unavailable');
     expect(r3.body.detail).toContain('aicos-private-worker/1.2.0 or later');
     expect(await intentsOf(w)).toEqual([]);
 
     const intent = RunIntent.parse(
-      (await authorize(dave, w, { publishOnlyIfGreen: true, replacesIntentId: null })).body,
+      (await authorize(rustDave, w, { publishOnlyIfGreen: true, replacesIntentId: null })).body,
     );
     expect(intent.publishOnlyIfGreen).toBe(true);
     expect((await detail(w)).runIntent?.publishOnlyIfGreen).toBe(true);
@@ -413,7 +427,9 @@ describe('publish only if green through authorizations (ADR-0174)', () => {
     const w = await task('Two blockers', ids.repo);
     const b1 = await blockOn(w, 'First prerequisite');
     const b2 = await blockOn(w, 'Second prerequisite');
-    const intent = RunIntent.parse((await authorize(dave, w, { publishOnlyIfGreen: true })).body);
+    const intent = RunIntent.parse(
+      (await authorize(rustDave, w, { publishOnlyIfGreen: true })).body,
+    );
     const [r1, r2] = await Promise.all([removeEdge(idleAlice, w, b1), removeEdge(idleDave, w, b2)]);
     expect([r1.status, r2.status]).toEqual([204, 204]);
     const runs = await runsOf(w);
@@ -657,8 +673,12 @@ describe('expired authorizations in My Work (ADR-0174)', () => {
       const t = await task(`Expiring ${k}`, ids.repo);
       const b = await blockOn(t, `Open prerequisite for ${k}`);
       const i = RunIntent.parse(
-        (await authorize(dave, t, { expiresAt: later(61_500), publishOnlyIfGreen: k === 'shown' }))
-          .body,
+        (
+          await authorize(rustDave, t, {
+            expiresAt: later(61_500),
+            publishOnlyIfGreen: k === 'shown',
+          })
+        ).body,
       );
       e[k] = { task: t, blocker: b, intent: i.id };
     }
@@ -776,12 +796,17 @@ describe('expired authorizations in My Work (ADR-0174)', () => {
     const x = e.replace;
     if (!x) throw new Error('setup');
     // A renewal needs a new expiry and start authority.
-    await authorize(dave, x.task, { replacesIntentId: x.intent, expiresAt: later(-60_000) }, 400);
+    await authorize(
+      rustDave,
+      x.task,
+      { replacesIntentId: x.intent, expiresAt: later(-60_000) },
+      400,
+    );
     await authorize(carol, x.task, { replacesIntentId: x.intent }, 403);
     // Two tabs renew the same expired authorization at once with different terms.
     const v = await version(x.task);
     const [a, b] = await Promise.all([
-      dave.put(
+      rustDave.put(
         `/v1/tasks/${x.task}/run-intent`,
         { agentId: ids.hosted, expiresAt: later(), replacesIntentId: x.intent },
         ifm(v),
@@ -836,7 +861,7 @@ describe('expired authorizations in My Work (ADR-0174)', () => {
     if (!x) throw new Error('setup');
     const v = await version(x.task);
     const [renew, cancel] = await Promise.all([
-      dave.put(
+      rustDave.put(
         `/v1/tasks/${x.task}/run-intent`,
         { agentId: ids.hosted, expiresAt: later(), replacesIntentId: x.intent },
         ifm(v),
@@ -893,12 +918,12 @@ describe('expired authorizations in My Work (ADR-0174)', () => {
     const x = e.shown;
     const y = e.routed;
     if (!x || !y) throw new Error('setup');
-    await authorize(dave, x.task, { replacesIntentId: y.intent }, 412);
-    await authorize(dave, x.task, { replacesIntentId: null }, 412);
+    await authorize(rustDave, x.task, { replacesIntentId: y.intent }, 412);
+    await authorize(rustDave, x.task, { replacesIntentId: null }, 412);
     expect((await intentsOf(x.task)).map((r) => [r.id, r.state])).toEqual([[x.intent, 'active']]);
     // Renewed with the intent shown: the item goes away.
     const renewed = RunIntent.parse(
-      (await authorize(dave, x.task, { replacesIntentId: x.intent, publishOnlyIfGreen: true }))
+      (await authorize(rustDave, x.task, { replacesIntentId: x.intent, publishOnlyIfGreen: true }))
         .body,
     );
     expect(renewed.publishOnlyIfGreen).toBe(true);

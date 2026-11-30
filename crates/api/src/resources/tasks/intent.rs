@@ -1,4 +1,29 @@
 use super::*;
+mod authorize;
+mod fields;
+
+pub(super) async fn put(
+    State(app): State<App>,
+    Extension(id): Extension<RequestId>,
+    Path(task): Path<String>,
+    req: Request,
+) -> Response {
+    authorize::save(&app, &id, &task, req, false)
+        .await
+        .map(|v| Entity(v).into_response())
+        .unwrap_or_else(|e| e.response(&id))
+}
+pub(super) async fn renew(
+    State(app): State<App>,
+    Extension(id): Extension<RequestId>,
+    Path(task): Path<String>,
+    req: Request,
+) -> Response {
+    authorize::save(&app, &id, &task, req, true)
+        .await
+        .map(|v| Entity(v).into_response())
+        .unwrap_or_else(|e| e.response(&id))
+}
 pub(super) async fn cancel(
     State(app): State<App>,
     Extension(id): Extension<RequestId>,

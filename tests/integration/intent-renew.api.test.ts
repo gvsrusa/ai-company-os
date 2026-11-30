@@ -10,7 +10,8 @@ import {
 } from '@aicos/contracts';
 import { tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
 import { fileRevision } from '../../apps/worker/src/workspace-edit.js';
@@ -31,6 +32,8 @@ import { renewIntentRequest } from '../../apps/web/src/app/run-terms.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let rustDave: ApiClient;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member: authorizes
 let carol: ApiClient; // auditor
@@ -186,6 +189,11 @@ async function started(taskId: string, attempts: string[]) {
 }
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl, {
+    TEMPORAL_TASK_QUEUE: taskQueue,
+    WORKER_POOLS_ENABLED: 'true',
+  });
+  rustDave = client(native.publicUrl, 'dave@alpha.test');
   api = await startApi(db, { taskQueue });
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -276,6 +284,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   repo?.s.remove();
@@ -315,13 +324,13 @@ function renewForm(intentId: string, expiresInDays = '7') {
   return fd;
 }
 /** Submits the Renew form as renewRunIntentAction does. */
-const renewVia = (taskId: string, version: number, fd: FormData, who: ApiClient = dave) =>
+const renewVia = (taskId: string, version: number, fd: FormData, who: ApiClient = rustDave) =>
   who.post(
     `/v1/tasks/${taskId}/run-intent/renew`,
     renewIntentRequest(fd, Date.now()),
     ifm(version),
   );
-const renew = (taskId: string, version: number, intentId: string, who: ApiClient = dave) =>
+const renew = (taskId: string, version: number, intentId: string, who: ApiClient = rustDave) =>
   who.post(
     `/v1/tasks/${taskId}/run-intent/renew`,
     { intentId, expiresAt: inDays(2) },
@@ -404,29 +413,29 @@ describe('Renew changes only the expiry (ADR-0190)', () => {
     const first = await authorizeAll(taskId, pin);
     const v = (await detail(taskId)).task.version;
     // Negative paths first: nothing is renewed.
-    await bob
+    await client(native.publicUrl, 'bob@beta.test')
       .post(
         `/v1/tasks/${taskId}/run-intent/renew`,
         { intentId: first.id, expiresAt: inDays(2) },
         { ...bh, 'If-Match': `"${v}"` },
       )
       .expect(404);
-    await renew(taskId, v, first.id, carol).expect(403);
-    await dave
+    await renew(taskId, v, first.id, client(native.publicUrl, 'carol@alpha.test')).expect(403);
+    await rustDave
       .post(
         `/v1/tasks/${taskId}/run-intent/renew`,
         { intentId: first.id, expiresAt: inDays(9) },
         ifm(v),
       )
       .expect(400);
-    await dave
+    await rustDave
       .post(
         `/v1/tasks/${taskId}/run-intent/renew`,
         { intentId: first.id, expiresAt: inDays(2), agentId: hosted },
         ifm(v),
       )
       .expect(400);
-    await dave
+    await rustDave
       .post(`/v1/tasks/${taskId}/run-intent/renew`, { intentId: first.id, expiresAt: inDays(2) }, h)
       .expect(428);
     expect((await renew(taskId, v, randomUUID()).expect(412)).body.code).toBe(

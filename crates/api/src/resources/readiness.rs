@@ -39,7 +39,7 @@ fn parameters(raw: &str) -> Result<(String, Option<String>), Problem> {
     }
     Ok((agent.ok_or(Problem::Internal)?, run))
 }
-fn workspace_tool(name: &str) -> bool {
+pub(super) fn workspace_tool(name: &str) -> bool {
     matches!(
         name,
         "workspace_list" | "workspace_read" | "workspace_write" | "run_tests"
@@ -113,11 +113,86 @@ async fn read(app: &App, headers: &HeaderMap, task: &str, raw: &str) -> Result<R
     let mut ctx = scope(app, headers, None, "run.read").await?;
     let (agent, from) = parameters(raw)?;
     let task = uuid_param("taskId", task)?;
-    let t=sqlx::query("SELECT company_id::text,project_id::text,state,repository_id::text,design_brief_id IS NOT NULL AS brief FROM tasks WHERE id=$1::text::uuid")
-        .bind(&task).fetch_optional(&mut *ctx.tx).await?.ok_or(Problem::Missing)?;
+    let t = task_row(&mut ctx.tx, &task, false).await?;
+    let a = employee(&mut ctx.tx, t.try_get("company_id")?, &agent)
+        .await?
+        .ok_or(Problem::MissingDetail(
+            "The agent was not found in this company.",
+        ))?;
+    let mut dto = assess(&mut ctx, &task, &t, &agent, &a, app.pools.enabled).await?;
+    if let Some(from) = from {
+        let coding = t.try_get::<Option<&str>, _>("repository_id")?.is_some()
+            && dto["effectiveTools"]
+                .as_array()
+                .ok_or(Problem::Internal)?
+                .iter()
+                .any(|t| t == "workspace_write");
+        if let Some(message) = file_starts::choice(
+            &mut ctx.tx,
+            &task,
+            &from,
+            coding,
+            !dto["workerPool"].is_null(),
+        )
+        .await?
+        .preview_problem()
+        {
+            dto["reasons"]
+                .as_array_mut()
+                .ok_or(Problem::Internal)?
+                .push(reason("file_start_refused", true, message));
+            dto["ready"] = json!(false);
+        }
+    }
+    ctx.tx.commit().await?;
+    let workers = app.execution.ledger_worker_state().await;
+    if let Some(message) = workers.message() {
+        dto["reasons"]
+            .as_array_mut()
+            .ok_or(Problem::Internal)?
+            .push(reason(
+                if workers.name() == "offline" {
+                    "ledger_worker_offline"
+                } else {
+                    "ledger_worker_unknown"
+                },
+                false,
+                message.to_owned(),
+            ));
+    }
+    Ok(Entity(dto).into_response())
+}
+
+pub(super) async fn task_row(tx: &mut Tx, task: &str, lock: bool) -> Result<PgRow, Problem> {
+    let sql = if lock {
+        concat!(include_str!("readiness/task.sql"), " FOR UPDATE")
+    } else {
+        include_str!("readiness/task.sql")
+    };
+    sqlx::query(sql)
+        .bind(task)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(Problem::Missing)
+}
+
+pub(super) async fn employee(
+    tx: &mut Tx,
+    company: &str,
+    agent: &str,
+) -> Result<Option<PgRow>, Problem> {
+    Ok(sqlx::query("SELECT id::text,version,name,status,worker_pool_id::text,model_routes,allowed_tools FROM agents WHERE id=$1::text::uuid AND company_id=$2::text::uuid")
+        .bind(agent).bind(company).fetch_optional(&mut **tx).await?)
+}
+pub(super) async fn assess(
+    ctx: &mut TenantScope,
+    task: &str,
+    t: &PgRow,
+    agent: &str,
+    a: &PgRow,
+    pools_enabled: bool,
+) -> Result<Value, Problem> {
     let company: &str = t.try_get("company_id")?;
-    let a=sqlx::query("SELECT version,name,status,worker_pool_id::text,model_routes,allowed_tools FROM agents WHERE id=$1::text::uuid AND company_id=$2::text::uuid")
-        .bind(&agent).bind(company).fetch_optional(&mut *ctx.tx).await?.ok_or(Problem::MissingDetail("The agent was not found in this company."))?;
     let name: &str = a.try_get("name")?;
     let mut reasons = vec![];
     match a.try_get::<&str, _>("status")? {
@@ -144,22 +219,19 @@ async fn read(app: &App, headers: &HeaderMap, task: &str, raw: &str) -> Result<R
             ),
         ));
     }
-    if let Some(dep)=sqlx::query("SELECT t.title,t.state FROM task_dependencies d JOIN tasks t ON t.id=d.depends_on_task_id
-        WHERE d.task_id=$1::text::uuid AND t.state NOT IN ('accepted','cancelled') AND NOT EXISTS(SELECT 1 FROM capability_request_links l
-        JOIN capability_requests c ON c.id=l.request_id WHERE l.blocked_task_id=d.task_id AND c.provider_task_id=t.id AND c.state IN ('published','consumer_integration','verified_closed'))
-        ORDER BY d.created_at,d.depends_on_task_id LIMIT 1").bind(&task).fetch_optional(&mut *ctx.tx).await?{
-        reasons.push(reason("dependency_open",true,format!("It waits for \"{}\", which is {} and not accepted yet.",dep.try_get::<&str,_>("title")?,dep.try_get::<&str,_>("state")?.replacen('_'," ",1))));
+    if let Some(dep) = open_dependency(&mut ctx.tx, task).await? {
+        reasons.push(reason(
+            "dependency_open",
+            true,
+            format!(
+                "It waits for \"{}\", which is {} and not accepted yet.",
+                dep.try_get::<&str, _>("title")?,
+                dep.try_get::<&str, _>("state")?.replacen('_', " ", 1)
+            ),
+        ));
     }
     let pool_id: Option<&str> = a.try_get("worker_pool_id")?;
-    let pool = pool::assess(
-        &mut ctx,
-        company,
-        pool_id,
-        name,
-        app.pools.enabled,
-        &mut reasons,
-    )
-    .await?;
+    let pool = pool::assess(ctx, company, pool_id, name, pools_enabled, &mut reasons).await?;
     let policy = runtime_config::policy(&mut ctx.tx, company).await?;
     let strings = |key: &str| {
         serde_json::from_value::<Vec<String>>(policy[key].clone()).map_err(|_| Problem::Internal)
@@ -206,34 +278,18 @@ async fn read(app: &App, headers: &HeaderMap, task: &str, raw: &str) -> Result<R
         &mut reasons,
     )
     .await?;
-    if let Some(from) = from
-        && let Some(message) = file_starts::preview_problem(
-            &mut ctx.tx,
-            &task,
-            &from,
-            repo.is_some() && tools.iter().any(|t| t == "workspace_write"),
-            pool_id.is_some(),
-        )
-        .await?
-    {
-        reasons.push(reason("file_start_refused", true, message));
-    }
     let ready = !reasons.iter().any(|r| r["blocking"] == true);
-    ctx.tx.commit().await?;
-    let workers = app.execution.ledger_worker_state().await;
-    if let Some(message) = workers.message() {
-        reasons.push(reason(
-            if workers.name() == "offline" {
-                "ledger_worker_offline"
-            } else {
-                "ledger_worker_unknown"
-            },
-            false,
-            message.to_owned(),
-        ));
-    }
-    Ok(Entity(json!({"taskId":task,"agentId":agent,"agentVersion":a.try_get::<i32,_>("version")?,
+    Ok(
+        json!({"taskId":task,"agentId":agent,"agentVersion":a.try_get::<i32,_>("version")?,
         "ready":ready,"routing":routing,"modelRoutes":routes,"effectiveTools":tools,"workerPool":pool,
         "limits":{"maxSteps":policy["maxSteps"],"maxToolCalls":policy["maxToolCalls"],"maxTotalTokens":policy["maxTotalTokens"],
-            "maxDurationSeconds":policy["maxDurationSeconds"],"maxCostMicros":policy["maxCostMicros"]},"policyVersion":policy["version"],"reasons":reasons})).into_response())
+            "maxDurationSeconds":policy["maxDurationSeconds"],"maxCostMicros":policy["maxCostMicros"]},"policyVersion":policy["version"],"reasons":reasons}),
+    )
+}
+
+pub(super) async fn open_dependency(tx: &mut Tx, task: &str) -> Result<Option<PgRow>, Problem> {
+    Ok(sqlx::query("SELECT t.title,t.state FROM task_dependencies d JOIN tasks t ON t.id=d.depends_on_task_id
+        WHERE d.task_id=$1::text::uuid AND t.state NOT IN ('accepted','cancelled') AND NOT EXISTS(SELECT 1 FROM capability_request_links l
+        JOIN capability_requests c ON c.id=l.request_id WHERE l.blocked_task_id=d.task_id AND c.provider_task_id=t.id AND c.state IN ('published','consumer_integration','verified_closed'))
+        ORDER BY d.created_at,d.depends_on_task_id LIMIT 1").bind(task).fetch_optional(&mut **tx).await?)
 }

@@ -19,7 +19,8 @@ import {
 import type { ModelResponse } from '@aicos/agent-runtime';
 import { tenantSecretPrefix, type RepositoryService } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { git } from '../support/git.js';
 import { ScriptedModel, startTestWorker, waitForRun, type TestWorker } from '../support/runtime.js';
@@ -57,6 +58,8 @@ const dockerUp = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0
 
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let rustAlice: ApiClient;
 let idle: TestApi;
 let worker: TestWorker;
 let alice: ApiClient; // owner
@@ -267,6 +270,11 @@ const heartbeat = (name: string, version: string) =>
 beforeAll(async () => {
   db = await createTestDatabase();
   // Both APIs read the provider head through the same GitHub stand-in.
+  native = await startNative(db.runtimeUrl, {
+    TEMPORAL_TASK_QUEUE: taskQueue,
+    WORKER_POOLS_ENABLED: 'true',
+  });
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db, { taskQueue, github: repoFor as never });
   idle = await startApi(db, { taskQueue: idleQueue, github: repoFor as never });
   worker = await startTestWorker(db, taskQueue, modelFor, { repoFor });
@@ -333,6 +341,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await worker?.stop();
+  await stopNative(native?.child);
   await api?.close();
   await idle?.close();
   await db?.drop();
@@ -345,7 +354,7 @@ describe('a run authorized in advance keeps "Repository change required" (ADR-01
     const b = await blockOn(w);
     const created = RunIntent.parse(
       (
-        await alice
+        await rustAlice
           .put(
             `/v1/tasks/${w}/run-intent`,
             {
@@ -374,7 +383,8 @@ describe('a run authorized in advance keeps "Repository change required" (ADR-01
       testRepair: true,
     });
     const renewed = RunIntent.parse(
-      (await alice.put(`/v1/tasks/${w}/run-intent`, form.body, ifm(form.version)).expect(200)).body,
+      (await rustAlice.put(`/v1/tasks/${w}/run-intent`, form.body, ifm(form.version)).expect(200))
+        .body,
     );
     expect(renewed).toMatchObject({
       status: 'active',
@@ -402,7 +412,7 @@ describe('a run authorized in advance keeps "Repository change required" (ADR-01
     const b = await blockOn(w);
     const first = RunIntent.parse(
       (
-        await alice
+        await rustAlice
           .put(
             `/v1/tasks/${w}/run-intent`,
             { agentId: id('hosted'), expiresAt: later(), repositoryChangeRequired: true },
@@ -414,7 +424,7 @@ describe('a run authorized in advance keeps "Repository change required" (ADR-01
     // An API replacement naming the authorization, without the field: kept.
     const kept = RunIntent.parse(
       (
-        await alice
+        await rustAlice
           .put(
             `/v1/tasks/${w}/run-intent`,
             { agentId: id('hosted'), expiresAt: later(), replacesIntentId: first.id },
@@ -437,13 +447,14 @@ describe('a run authorized in advance keeps "Repository change required" (ADR-01
     const form = await renderedIntentForm(w, { untick: ['repositoryChangeRequired'] });
     expect(form.body).toMatchObject({ replacesIntentId: kept.id, repositoryChangeRequired: false });
     const removed = RunIntent.parse(
-      (await alice.put(`/v1/tasks/${w}/run-intent`, form.body, ifm(form.version)).expect(200)).body,
+      (await rustAlice.put(`/v1/tasks/${w}/run-intent`, form.body, ifm(form.version)).expect(200))
+        .body,
     );
     expect(removed.repositoryChangeRequired).toBe(false);
     // An explicit false is kept on the next omission too (the stored value is now off).
     const still = RunIntent.parse(
       (
-        await alice
+        await rustAlice
           .put(
             `/v1/tasks/${w}/run-intent`,
             { agentId: id('hosted'), expiresAt: later(), replacesIntentId: removed.id },
@@ -456,14 +467,14 @@ describe('a run authorized in advance keeps "Repository change required" (ADR-01
     // Re-ticked on the form: required again.
     const again = await renderedIntentForm(w, { tick: ['repositoryChangeRequired'] });
     const back = RunIntent.parse(
-      (await alice.put(`/v1/tasks/${w}/run-intent`, again.body, ifm(again.version)).expect(200))
+      (await rustAlice.put(`/v1/tasks/${w}/run-intent`, again.body, ifm(again.version)).expect(200))
         .body,
     );
     expect(back.repositoryChangeRequired).toBe(true);
     // An older client that names no intent replaces it without keeping its terms (default off).
     const legacy = RunIntent.parse(
       (
-        await alice
+        await rustAlice
           .put(
             `/v1/tasks/${w}/run-intent`,
             { agentId: id('hosted'), expiresAt: later() },
@@ -479,7 +490,7 @@ describe('a run authorized in advance keeps "Repository change required" (ADR-01
     expect(fresh.body).toMatchObject({ replacesIntentId: null });
     expect(fresh.body).not.toHaveProperty('repositoryChangeRequired');
     const created = RunIntent.parse(
-      (await alice.put(`/v1/tasks/${w}/run-intent`, fresh.body, ifm(fresh.version)).expect(200))
+      (await rustAlice.put(`/v1/tasks/${w}/run-intent`, fresh.body, ifm(fresh.version)).expect(200))
         .body,
     );
     expect(created.repositoryChangeRequired).toBe(false);
@@ -496,7 +507,7 @@ describe('a run authorized in advance keeps "Repository change required" (ADR-01
     const v = await version(w);
     const first = RunIntent.parse(
       (
-        await alice
+        await rustAlice
           .put(
             `/v1/tasks/${w}/run-intent`,
             { agentId: id('hosted'), expiresAt: later(), repositoryChangeRequired: true },
@@ -509,7 +520,7 @@ describe('a run authorized in advance keeps "Repository change required" (ADR-01
     const tab = await renderedIntentForm(w, { untick: ['repositoryChangeRequired'] });
     const current = RunIntent.parse(
       (
-        await alice
+        await rustAlice
           .put(
             `/v1/tasks/${w}/run-intent`,
             { agentId: id('hosted'), expiresAt: later(), replacesIntentId: first.id },
@@ -518,11 +529,11 @@ describe('a run authorized in advance keeps "Repository change required" (ADR-01
           .expect(200)
       ).body,
     );
-    const stale = await alice.put(`/v1/tasks/${w}/run-intent`, tab.body, ifm(tab.version));
+    const stale = await rustAlice.put(`/v1/tasks/${w}/run-intent`, tab.body, ifm(tab.version));
     expect(stale.status).toBe(412);
     expect(stale.body.code).toBe('precondition_failed');
     // A stale task version, an auditor and another tenant are refused too.
-    await alice
+    await rustAlice
       .put(`/v1/tasks/${w}/run-intent`, { ...tab.body, replacesIntentId: current.id }, ifm(v + 1))
       .expect(412);
     await carol
@@ -535,7 +546,7 @@ describe('a run authorized in advance keeps "Repository change required" (ADR-01
         { ...bh, 'If-Match': `"${v}"` },
       )
       .expect(404);
-    await alice
+    await rustAlice
       .put(
         `/v1/tasks/${w}/run-intent`,
         { ...tab.body, replacesIntentId: current.id, repositoryChangeRequired: 'no' },
@@ -559,7 +570,7 @@ describe('re-checked when the run actually starts (ADR-0185)', () => {
     const temp = await agent('temporary-writer');
     const w = await task('Lost write grant', id('repo'));
     const b = await blockOn(w);
-    await alice
+    await rustAlice
       .put(
         `/v1/tasks/${w}/run-intent`,
         { agentId: temp.id, expiresAt: later(), repositoryChangeRequired: true },
@@ -585,7 +596,7 @@ describe('re-checked when the run actually starts (ADR-0185)', () => {
     const b = await blockOn(w);
     const intent = RunIntent.parse(
       (
-        await alice
+        await rustAlice
           .put(
             `/v1/tasks/${w}/run-intent`,
             { agentId: id('older'), expiresAt: later(), repositoryChangeRequired: true },

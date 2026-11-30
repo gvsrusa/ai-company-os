@@ -31,8 +31,9 @@ pub fn router() -> Router<App> {
         )
         .route(
             "/v1/tasks/{task_id}/run-intent",
-            axum::routing::delete(intent::cancel),
+            axum::routing::delete(intent::cancel).put(intent::put),
         )
+        .route("/v1/tasks/{task_id}/run-intent/renew", post(intent::renew))
         .route("/v1/agent-runs/{run_id}", axum::routing::get(detail::run))
 }
 async fn view(tx: &mut Tx, key: &str, lock: bool) -> Result<Value, Problem> {

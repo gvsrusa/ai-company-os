@@ -168,6 +168,11 @@ pub enum Problem {
     ReviewTeammate(&'static str),
     QuestionAssignee(&'static str),
     ConflictFields(String, serde_json::Value),
+    RunTerm {
+        code: &'static str,
+        detail: String,
+        renewal_field: Option<&'static str>,
+    },
     SummaryUnavailable(String, serde_json::Value),
     KeyReuse,
     Throttled,
@@ -175,6 +180,15 @@ pub enum Problem {
 impl Problem {
     pub fn response(self, id: &RequestId) -> Response {
         let (status, code, detail) = match &self {
+            Self::RunTerm { code, detail, .. } => (
+                if *code == "precondition_failed" {
+                    StatusCode::PRECONDITION_FAILED
+                } else {
+                    StatusCode::CONFLICT
+                },
+                *code,
+                detail.as_str(),
+            ),
             Self::ReviewChanged(detail) => {
                 (StatusCode::PRECONDITION_FAILED, "review_changed", *detail)
             }
@@ -399,6 +413,14 @@ impl Problem {
         let mut body = json!({"type":format!("urn:aicos:problem:{code}"),"title":match self { Self::KeyReuse | Self::CoordinatorIneligible(_) => Some("Unprocessable Content"), Self::LargeBody => Some("Content Too Large"), _ => status.canonical_reason() },"status":status.as_u16(),"code":code,"detail":detail,"correlationId":id.0});
         if let Self::ArtifactAmbiguous(_, choices) = &self {
             body["choices"] = json!(choices);
+        }
+        if let Self::RunTerm {
+            renewal_field: Some(field),
+            ..
+        } = &self
+        {
+            body["errors"] =
+                json!([{"path":field,"message":"Renewing keeps this; change it instead."}]);
         }
         if let Self::QuestionAssignee(detail) = &self {
             body["errors"] = json!([{"path":"assigneeId","message":detail}]);
