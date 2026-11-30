@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -25,6 +26,7 @@ import { createTenant, startApi, type ApiClient, type TestApi } from '../support
  * authorization, reservation or pool job. Real PostgreSQL with RLS and Keycloak.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
@@ -44,6 +46,7 @@ const next = async (project: string, o: { find?: boolean; cursor?: string } = {}
   ProjectNextTask.parse(
     (
       await who
+        .at(native.publicUrl)
         .get(
           `/v1/projects/${project}/next-task${q({
             find: o.find ? 'employee' : undefined,
@@ -64,8 +67,12 @@ const home = async (project: string) =>
 const choose = async (project: string, taskId: string | null, who = alice) => {
   const cur = await next(project);
   return ProjectNextTask.parse(
-    (await who.put(`/v1/projects/${project}/next-task`, { taskId }, ifm(cur.version)).expect(200))
-      .body,
+    (
+      await who
+        .at(native.publicUrl)
+        .put(`/v1/projects/${project}/next-task`, { taskId }, ifm(cur.version))
+        .expect(200)
+    ).body,
   );
 };
 const ready = (taskId: string) =>
@@ -179,6 +186,7 @@ async function projectWithRepo(company: string, slug: string) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -268,6 +276,7 @@ beforeAll(async () => {
   ).rows[0]!.id;
 }, 240_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -326,8 +335,14 @@ describe('the chosen Next task started without a repository (ADR-0191)', () => {
     expect(pv).toMatchObject({ ready: true, effectiveTools: ['task_details'], workerPool: null });
     expect(found.readiness?.employee?.match?.policyVersion).toBe(pv.policyVersion);
     // `find` is a closed value; other tenants see nothing.
-    await alice.get(`/v1/projects/${ids.studio}/next-task?find=all`, h).expect(400);
-    await bob.get(`/v1/projects/${ids.studio}/next-task?find=employee`, bh).expect(404);
+    await alice
+      .at(native.publicUrl)
+      .get(`/v1/projects/${ids.studio}/next-task?find=all`, h)
+      .expect(400);
+    await bob
+      .at(native.publicUrl)
+      .get(`/v1/projects/${ids.studio}/next-task?find=employee`, bh)
+      .expect(404);
     // Browsing created nothing.
     expect(await sideEffects()).toEqual(before);
   });
@@ -348,6 +363,7 @@ describe('the chosen Next task started without a repository (ADR-0191)', () => {
     expect(r.readiness).toMatchObject({ kind: 'repository_outside_project', judged: 0 });
     expect(r.readiness?.employee ?? null).toBeNull();
     const refused = await alice
+      .at(native.publicUrl)
       .get(`/v1/projects/${ids.studio}/next-task?find=employee`, h)
       .expect(409);
     expect(refused.body.code).toBe('next_task_repository_outside_project');
@@ -393,6 +409,7 @@ describe('the chosen Next task started without a repository (ADR-0191)', () => {
       expect(
         (
           await who
+            .at(native.publicUrl)
             .get(
               `/v1/projects/${p}/next-task?find=employee&cursor=${encodeURIComponent(cursor)}`,
               h,
@@ -401,9 +418,11 @@ describe('the chosen Next task started without a repository (ADR-0191)', () => {
         ).body.code,
       ).toBe('invalid_cursor');
     await bob
+      .at(native.publicUrl)
       .get(`/v1/projects/${ids.deep}/next-task?cursor=${encodeURIComponent(cursor)}`, bh)
       .expect(404);
     await alice
+      .at(native.publicUrl)
       .get(`/v1/projects/${ids.deep}/next-task?cursor=${encodeURIComponent(`${cursor}x`)}`, h)
       .expect(400);
 

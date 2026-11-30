@@ -2,12 +2,26 @@
 mod pool;
 mod repository;
 pub(super) mod routes;
+mod work;
 use super::*;
 use axum::{Router, routing::get};
 use std::collections::BTreeSet;
 
 pub fn router() -> Router<App> {
-    Router::new().route("/v1/tasks/{task_id}/run-preview", get(preview))
+    Router::new()
+        .route(
+            "/v1/projects/{project_id}/runnable-work",
+            get(work::runnable),
+        )
+        .route(
+            "/v1/projects/{project_id}/next-task",
+            get(work::next::get).put(work::next::put),
+        )
+        .route(
+            "/v1/companies/{company_id}/runnable-blockers",
+            get(work::blockers::handle),
+        )
+        .route("/v1/tasks/{task_id}/run-preview", get(preview))
 }
 fn reason(code: &str, blocking: bool, message: String) -> Value {
     json!({"code":code,"blocking":blocking,"message":message})

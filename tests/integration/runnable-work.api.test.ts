@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -21,6 +22,7 @@ import { createTenant, startApi, type ApiClient, type TestApi } from '../support
  * and records nothing. Real PostgreSQL with RLS and Keycloak.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -34,6 +36,7 @@ const find = async (project: string, cursor?: string, who = alice) =>
   RunnableWork.parse(
     (
       await who
+        .at(native.publicUrl)
         .get(
           `/v1/projects/${project}/runnable-work${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`,
           h,
@@ -178,6 +181,7 @@ const sideEffects = async () =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -247,6 +251,7 @@ beforeAll(async () => {
   await ready(ids.pooledTask);
 }, 180_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -266,6 +271,14 @@ describe('find runnable work after the first deliverable (ADR-0152)', () => {
     }
     expect(pages).toHaveLength(2);
     const [one, two] = pages as [Work, Work];
+    const path = `/v1/projects/${ids.project}/runnable-work`;
+    const original = RunnableWork.parse((await alice.get(path, h).expect(200)).body);
+    expect(one).toEqual({ ...original, generatedAt: one.generatedAt });
+    const continued = RunnableWork.parse(
+      (await alice.get(`${path}?cursor=${encodeURIComponent(one.scan.cursor!)}`, h).expect(200))
+        .body,
+    );
+    expect(two).toEqual({ ...continued, generatedAt: two.generatedAt });
     // Eight ready coding tasks; the authorized one is left out (it starts itself).
     expect(one.readyCodingTasks).toBe(8);
     expect(one.authorized).toEqual([{ id: ids.authorized, title: 'Authorized task' }]);
@@ -372,7 +385,8 @@ describe('find runnable work after the first deliverable (ADR-0152)', () => {
   it('a cursor is bound to its tenant, project and scan', async () => {
     const one = await find(ids.project!);
     const cursor = one.scan.cursor!;
-    const get = (path: string, who = alice, hh = h) => who.get(path, hh);
+    const get = (path: string, who = alice, hh = h) =>
+      (path.includes('/runnable-work') ? who.at(native.publicUrl) : who).get(path, hh);
     // The first-run checklist's scan is another scan: neither cursor fits the other.
     expect(
       (
@@ -555,6 +569,7 @@ describe('a continuation revalidates the employees it skipped (ADR-0182)', () =>
     const one = await firstPage();
     // The cursor is this project's: another project of the tenant refuses it.
     const refused = await alice
+      .at(native.publicUrl)
       .get(
         `/v1/projects/${ids.project}/runnable-work?cursor=${encodeURIComponent(one.scan.cursor!)}`,
         h,

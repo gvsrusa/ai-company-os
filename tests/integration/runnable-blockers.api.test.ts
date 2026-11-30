@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -21,6 +22,7 @@ import { createTenant, startApi, type ApiClient, type TestApi } from '../support
  * display is still refused at start. Real PostgreSQL with RLS and Keycloak.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -34,6 +36,7 @@ const find = async (company: string, cursor?: string, who = alice) =>
   RunnableBlockers.parse(
     (
       await who
+        .at(native.publicUrl)
         .get(
           `/v1/companies/${company}/runnable-blockers${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`,
           h,
@@ -155,6 +158,7 @@ const sideEffects = async () =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -231,6 +235,7 @@ beforeAll(async () => {
   }
 }, 180_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -353,6 +358,7 @@ describe('ranked runnable blockers (ADR-0165)', () => {
     expect(two).toMatchObject({ partial: false, scan: { complete: true, continued: true } });
     // The cursor fits only its own scan: not another company's, not the runnable-work finder's.
     await alice
+      .at(native.publicUrl)
       .get(`/v1/companies/${ids.company}/runnable-blockers?cursor=${encodeURIComponent(cursor)}`, h)
       .expect(400);
     const work = RunnableWork.parse(
@@ -360,20 +366,28 @@ describe('ranked runnable blockers (ADR-0165)', () => {
     );
     expect(work.projectId).toBe(ids.shop);
     await alice
+      .at(native.publicUrl)
       .get(
         `/v1/companies/${ids.wide}/runnable-blockers?cursor=${encodeURIComponent(`${cursor}x`)}`,
         h,
       )
       .expect(400);
-    await alice.get(`/v1/companies/${ids.wide}/runnable-blockers?other=1`, h).expect(400);
+    await alice
+      .at(native.publicUrl)
+      .get(`/v1/companies/${ids.wide}/runnable-blockers?other=1`, h)
+      .expect(400);
   });
 
   it('negative: another tenant gets 404; an auditor reads it without a start', async () => {
     const other = await createTenant(bob, 'runnable-blockers-other');
     await bob
+      .at(native.publicUrl)
       .get(`/v1/companies/${ids.company}/runnable-blockers`, { 'X-Tenant-Id': other })
       .expect(404);
-    await alice.get(`/v1/companies/${randomUUID()}/runnable-blockers`, h).expect(404);
+    await alice
+      .at(native.publicUrl)
+      .get(`/v1/companies/${randomUUID()}/runnable-blockers`, h)
+      .expect(404);
     const f = await find(ids.company!, undefined, carol);
     expect(f.items[0]).toMatchObject({
       task: { id: t.A },

@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import pg from 'pg';
@@ -24,6 +25,7 @@ import { createTenant, startApi, type ApiClient, type TestApi } from '../support
  * or continuing creates no run, authorization or hold. Real PostgreSQL with RLS and Keycloak.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
@@ -46,7 +48,12 @@ const setup = async (project: string, o: Record<string, string | undefined> = {}
   );
 const next = async (project: string, cursor?: string, who = alice) =>
   ProjectNextTask.parse(
-    (await who.get(`/v1/projects/${project}/next-task${q({ cursor })}`, h).expect(200)).body,
+    (
+      await who
+        .at(native.publicUrl)
+        .get(`/v1/projects/${project}/next-task${q({ cursor })}`, h)
+        .expect(200)
+    ).body,
   );
 const home = async (project: string) =>
   FirstDeliverableResume.parse(
@@ -56,8 +63,12 @@ const home = async (project: string) =>
 const choose = async (project: string, taskId: string | null, who = alice) => {
   const cur = await next(project);
   return ProjectNextTask.parse(
-    (await who.put(`/v1/projects/${project}/next-task`, { taskId }, ifm(cur.version)).expect(200))
-      .body,
+    (
+      await who
+        .at(native.publicUrl)
+        .put(`/v1/projects/${project}/next-task`, { taskId }, ifm(cur.version))
+        .expect(200)
+    ).body,
   );
 };
 const ready = (taskId: string) =>
@@ -172,6 +183,7 @@ async function projectWithRepo(company: string, slug: string) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -247,6 +259,7 @@ beforeAll(async () => {
   ).rows[0]!.id;
 }, 240_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -374,15 +387,23 @@ describe('the chosen Next task carried through first-deliverable setup (ADR-0187
       expect(
         (
           await who
+            .at(native.publicUrl)
             .get(`/v1/projects/${project}/next-task?cursor=${encodeURIComponent(one!.cursor!)}`, h)
             .expect(400)
         ).body.code,
       ).toBe('invalid_cursor');
     await bob
+      .at(native.publicUrl)
       .get(`/v1/projects/${ids.deep}/next-task?cursor=${encodeURIComponent(one!.cursor!)}`, bh)
       .expect(404);
-    await alice.get(`/v1/projects/${ids.deep}/next-task?cursor=${one!.cursor!}x`, h).expect(400);
-    await alice.get(`/v1/projects/${ids.deep}/next-task?cursor=`, h).expect(400);
+    await alice
+      .at(native.publicUrl)
+      .get(`/v1/projects/${ids.deep}/next-task?cursor=${one!.cursor!}x`, h)
+      .expect(400);
+    await alice
+      .at(native.publicUrl)
+      .get(`/v1/projects/${ids.deep}/next-task?cursor=`, h)
+      .expect(400);
 
     const two = await next(ids.deep!, one!.cursor!);
     expect(two.readiness).toMatchObject({
@@ -475,6 +496,7 @@ describe('the chosen Next task carried through first-deliverable setup (ADR-0187
     expect(two).toMatchObject({ task: null, clearedBy: 'accepted', readiness: null });
     // An altered cursor is still refused, choice or not.
     await alice
+      .at(native.publicUrl)
       .get(`/v1/projects/${ids.deep}/next-task?cursor=${encodeURIComponent(`${one!.cursor!}x`)}`, h)
       .expect(400);
     // The checklist, no longer following, restarts its scan instead of refusing.

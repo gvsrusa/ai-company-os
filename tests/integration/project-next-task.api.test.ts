@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import pg from 'pg';
 import {
@@ -19,6 +20,7 @@ import { createTenant, startApi, type ApiClient, type TestApi } from '../support
  * PostgreSQL with RLS and Keycloak.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
@@ -30,9 +32,11 @@ let bh: Record<string, string>;
 const ids: Record<string, string> = {};
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const read = async (project: string, who = alice) =>
-  ProjectNextTask.parse((await who.get(`/v1/projects/${project}/next-task`, h).expect(200)).body);
+  ProjectNextTask.parse(
+    (await who.at(native.publicUrl).get(`/v1/projects/${project}/next-task`, h).expect(200)).body,
+  );
 const choose = (project: string, taskId: string | null, v: number, who = alice) =>
-  who.put(`/v1/projects/${project}/next-task`, { taskId }, ifm(v));
+  who.at(native.publicUrl).put(`/v1/projects/${project}/next-task`, { taskId }, ifm(v));
 
 async function task(project: string, title: string, repositoryId?: string) {
   return Task.parse(
@@ -71,6 +75,7 @@ async function suTx<T>(fn: (c: pg.Client) => Promise<T>) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -217,6 +222,7 @@ beforeAll(async () => {
   ).id;
 }, 180_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -261,8 +267,12 @@ describe('a project Next task (ADR-0182)', () => {
     const cur = await read(ids.project!);
     await choose(ids.project!, ids.footer!, 0).expect(412);
     await choose(ids.project!, ids.footer!, cur.version + 1).expect(412);
-    await alice.put(`/v1/projects/${ids.project}/next-task`, { taskId: ids.footer }, h).expect(428);
     await alice
+      .at(native.publicUrl)
+      .put(`/v1/projects/${ids.project}/next-task`, { taskId: ids.footer }, h)
+      .expect(428);
+    await alice
+      .at(native.publicUrl)
       .put(`/v1/projects/${ids.project}/next-task`, { taskId: ids.footer, extra: 1 }, ifm(1))
       .expect(400);
     expect((await read(ids.project!)).task?.id).toBe(ids.login);
@@ -339,8 +349,9 @@ describe('a project Next task (ADR-0182)', () => {
     const cur = await read(ids.project!);
     for (const t of [ids.siblingTask!, ids.foreignTask!])
       expect((await choose(ids.project!, t, cur.version).expect(404)).body.code).toBe('not_found');
-    await bob.get(`/v1/projects/${ids.project}/next-task`, bh).expect(404);
+    await bob.at(native.publicUrl).get(`/v1/projects/${ids.project}/next-task`, bh).expect(404);
     await bob
+      .at(native.publicUrl)
       .put(
         `/v1/projects/${ids.project}/next-task`,
         { taskId: ids.foreignTask },
@@ -350,7 +361,7 @@ describe('a project Next task (ADR-0182)', () => {
         },
       )
       .expect(404);
-    const r = await bob.get(`/v1/projects/${ids.project}/next-task`, h);
+    const r = await bob.at(native.publicUrl).get(`/v1/projects/${ids.project}/next-task`, h);
     expect([403, 404]).toContain(r.status);
     // The database refuses a cross-project reference even without the API.
     await expect(
