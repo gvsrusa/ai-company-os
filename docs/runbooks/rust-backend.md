@@ -60,6 +60,12 @@ pnpm --filter './packages/*' build
 pnpm test:unit
 ```
 
+To verify the committed tree on Linux without sharing database fixtures, run the following command. Docker Compose starts a private PostgreSQL, Keycloak and Temporal stack with no published ports. The verification containers use the same captured commit for their native and JavaScript builds. The script removes its containers and volumes when it exits.
+
+```sh
+scripts/verify-linux.sh --platform linux/arm64 --isolated-stack --suites unit,db,e2e
+```
+
 ## Remaining work
 
 | Order | Task                                                                                                                                                                                         | Acceptance                                                                                                                                                                                             |

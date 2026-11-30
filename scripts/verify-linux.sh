@@ -5,8 +5,8 @@
 # `pnpm install --frozen-lockfile` on a container-only copy of the tracked tree (host darwin
 # node_modules are never mounted).
 #
-# Usage: scripts/verify-linux.sh [--platform linux/arm64|linux/amd64] [--suites unit,db,e2e]
-# Requires: Docker, the stack up (`pnpm infra:up`). Host Docker Desktop runs amd64 via emulation.
+# Usage: scripts/verify-linux.sh [--platform linux/arm64|linux/amd64] [--suites unit,db,e2e] [--isolated-stack]
+# Requires: Docker and either --isolated-stack or the stack up (`pnpm infra:up`). Host Docker Desktop runs amd64 via emulation.
 # The container gets the host Docker socket (see SECURITY note below). Copies the committed HEAD (git archive); uncommitted changes are NOT tested (warned about).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -24,8 +24,10 @@ SHARED_TMP="$(mkdir -p "${AICOS_VERIFY_TMP:-/tmp/aicos-linux-verify}" && cd "${A
 NETWORK="${COMPOSE_NETWORK:-aicos_default}"
 PLATFORM=linux/arm64
 SUITES=unit,db,e2e
+ISOLATED=false
 while [ $# -gt 0 ]; do
   case "$1" in
+    --isolated-stack) ISOLATED=true; shift ;;
     --platform) PLATFORM="$2"; shift 2 ;;
     --suites) SUITES="$2"; shift 2 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
@@ -35,11 +37,45 @@ done
 PW_VER=$(node -p "require('./package.json').devDependencies['@playwright/test']")
 case "$PW_IMAGE" in *"v$PW_VER-"*) ;; *) echo "PW_IMAGE does not match @playwright/test $PW_VER" >&2; exit 1 ;; esac
 [ -z "$(git status --porcelain)" ] || echo 'warning: uncommitted changes are not copied (HEAD only)' >&2
-docker network inspect "$NETWORK" >/dev/null 2>&1 || { echo "network $NETWORK missing: run pnpm infra:up" >&2; exit 1; }
-
+REVISION=$(git rev-parse --verify HEAD)
+echo "Verifying commit $REVISION"
 NAME="aicos-linux-verify-$$"
 BUILDER="$NAME-rust"
-trap 'docker rm -f "$NAME" "$BUILDER" >/dev/null 2>&1 || true' EXIT
+STACK_TMP=
+STACK_DIR=
+STACK_PROJECT=
+isolated_compose() {
+  env -u POSTGRES_SUPERUSER_PASSWORD -u AICOS_OWNER_PASSWORD -u AICOS_RUNTIME_PASSWORD -u AICOS_WORKER_PASSWORD -u KEYCLOAK_ADMIN_PASSWORD \
+    docker compose --env-file /dev/null -p "$STACK_PROJECT" -f "$STACK_DIR/dev.yml" -f "$STACK_DIR/private.yml" "$@"
+}
+cleanup() {
+  docker rm -f "$NAME" "$BUILDER" >/dev/null 2>&1 || true
+  if [ -n "$STACK_PROJECT" ]; then
+    isolated_compose down --volumes
+  fi
+  if [ -n "$STACK_TMP" ]; then rm -rf -- "$STACK_TMP"; fi
+}
+trap cleanup EXIT
+if "$ISOLATED"; then
+  # Pin the stack definitions and fixtures to the same revision as both application containers.
+  STACK_TMP=$(mktemp -d "$SHARED_TMP/stack.XXXXXXXX")
+  git archive "$REVISION" infrastructure/compose | tar -x -C "$STACK_TMP"
+  STACK_DIR="$STACK_TMP/infrastructure/compose"
+  # No published ports. Each run gets its own databases, realm, queues, volumes and network.
+  cat > "$STACK_DIR/private.yml" <<'YAML'
+services:
+  postgres:
+    ports: !reset []
+  keycloak:
+    ports: !reset []
+  temporal:
+    ports: !reset []
+YAML
+  STACK_PROJECT="aicos-verify-$(basename "$STACK_TMP" | tr '[:upper:].' '[:lower:]-')"
+  NETWORK="${STACK_PROJECT}_default"
+else
+  docker network inspect "$NETWORK" >/dev/null 2>&1 || { echo "network $NETWORK missing: run pnpm infra:up or use --isolated-stack" >&2; exit 1; }
+fi
 step() { printf '\n\033[1m==> [%s] %s\033[0m\n' "$PLATFORM" "$*"; }
 has() { case ",$SUITES," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
 
@@ -61,7 +97,7 @@ start() { # $1 = image
   docker cp "$cli:/usr/local/bin/docker" - | docker cp - "$NAME:/usr/local/bin/"
   docker rm "$cli" >/dev/null
   docker exec "$NAME" docker version --format '{{.Client.Version}} / server {{.Server.Version}}'
-  git archive HEAD | docker exec -i "$NAME" sh -c 'mkdir -p /work && tar -x -C /work'
+  git archive "$REVISION" | docker exec -i "$NAME" sh -c 'mkdir -p /work && tar -x -C /work'
   docker cp "$BUILDER:/work/target/release/aicos-migrate" - | docker cp - "$NAME:/usr/local/bin/"
   docker cp "$BUILDER:/work/target/release/aicos-workflow-worker" - | docker cp - "$NAME:/usr/local/bin/"
   docker cp "$BUILDER:/work/target/release/aicos-workflow-replay" - | docker cp - "$NAME:/usr/local/bin/"
@@ -88,9 +124,11 @@ skipcheck() {
 
 step 'Build and test the Rust backend for the target platform'
 docker run -d --name "$BUILDER" --platform "$PLATFORM" "$RUST_IMAGE" sleep infinity >/dev/null
-git archive HEAD | docker exec -i "$BUILDER" sh -c 'mkdir -p /work && tar -x -C /work'
+git archive "$REVISION" | docker exec -i "$BUILDER" sh -c 'mkdir -p /work && tar -x -C /work'
 docker exec -w /work "$BUILDER" cargo test --locked --workspace
 docker exec -w /work "$BUILDER" cargo build --release --locked --workspace
+
+if "$ISOLATED"; then isolated_compose up -d --wait postgres keycloak temporal; fi
 
 if has unit || has db; then
   step "Container node: $NODE_IMAGE"
