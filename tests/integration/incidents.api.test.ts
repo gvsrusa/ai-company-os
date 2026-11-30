@@ -38,6 +38,7 @@ let db: TestDatabase;
 let api: TestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let rustDave: ApiClient;
+let rustCarol: ApiClient;
 let rustAlice: ApiClient;
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin
@@ -95,23 +96,21 @@ const step = async (
   const cur = await change(id);
   return as.post(`/v1/change-records/${id}/${action}`, body, ifm(cur.version)).expect(status);
 };
-const newChange = async (taskId: string, risk: string, as: ApiClient = dave) =>
-  ChangeRecord.parse(
-    (
-      await as
-        .post(
-          `/v1/tasks/${taskId}/change-records`,
-          {
-            summary: 'Raise the checkout connection pool to 50',
-            rollbackPlan: 'Revert the pool size to 20 and redeploy',
-            risk,
-            verificationPlan: 'Checkout 5xx rate below 0.1% for 30 minutes',
-          },
-          h,
-        )
-        .expect(201)
-    ).body,
-  );
+const newChange = async (taskId: string, risk: string) => {
+  const body = {
+    summary: 'Raise the checkout connection pool to 50',
+    rollbackPlan: 'Revert the pool size to 20 and redeploy',
+    risk,
+    verificationPlan: 'Checkout 5xx rate below 0.1% for 30 minutes',
+  };
+  const path = `/v1/tasks/${taskId}/change-records`;
+  const headers = { ...h, 'Idempotency-Key': randomUUID() };
+  const created = await rustDave.post(path, body, headers).expect(201);
+  const replay = await dave.post(path, body, headers).expect(201);
+  expect(replay.body).toEqual(created.body);
+  expect(replay.headers.etag).toBe(created.headers.etag);
+  return ChangeRecord.parse(created.body);
+};
 
 beforeAll(async () => {
   github.server = createServer((req, res) => {
@@ -141,6 +140,7 @@ beforeAll(async () => {
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
+  rustCarol = client(native.publicUrl, 'carol@alpha.test');
   rustDave = client(native.publicUrl, 'dave@alpha.test');
   rustAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db, {
@@ -381,7 +381,7 @@ describe('member intake, threshold and triage (OPS-004)', () => {
       )
       .expect(400);
     // An untriaged signal (no remediation task) cannot be linked to a change record.
-    const unlinked = await dave
+    const unlinked = await rustDave
       .post(
         `/v1/tasks/${ids.incidentTask}/change-records`,
         {
@@ -484,14 +484,20 @@ describe('remediation change records (OPS-005)', () => {
   it('a low-risk change is approved by someone other than its author', async () => {
     const c = await newChange(ids.incidentTask!, 'low');
     expect(c.signalId).toBe(ids.incident);
-    await step(c.id, 'implement', dave, {}, 409); // not approved yet
-    await step(c.id, 'approve', dave, {}, 403); // the author
-    await step(c.id, 'approve', carol);
-    await step(c.id, 'implement', dave);
+    await step(c.id, 'implement', rustDave, {}, 409); // not approved yet
+    await step(c.id, 'approve', rustDave, {}, 403); // the author
+    await step(c.id, 'approve', rustCarol);
+    const approved = await change(c.id);
+    const results = await Promise.all(
+      [dave, rustDave].map((who) =>
+        who.post(`/v1/change-records/${c.id}/implement`, {}, ifm(approved.version)),
+      ),
+    );
+    expect(results.map((r) => r.status).sort()).toEqual([200, 412]);
     await step(
       c.id,
       'rollback',
-      dave,
+      rustDave,
       {
         reason: 'Pool exhaustion moved downstream',
         deploymentId: '00000000-0000-4000-8000-000000000000',
@@ -499,7 +505,7 @@ describe('remediation change records (OPS-005)', () => {
       400,
     );
     const rb = ChangeRecord.parse(
-      (await step(c.id, 'rollback', dave, { reason: 'Pool exhaustion moved downstream' })).body,
+      (await step(c.id, 'rollback', rustDave, { reason: 'Pool exhaustion moved downstream' })).body,
     );
     expect(rb).toMatchObject({ status: 'rolled_back', rollbackDeploymentId: null });
     ids.rolledBack = c.id;
@@ -507,7 +513,7 @@ describe('remediation change records (OPS-005)', () => {
 
   it('a high-risk change needs an approved change.implement request; the requester never approves', async () => {
     const c = await newChange(ids.incidentTask!, 'high');
-    const direct = await step(c.id, 'approve', carol, {}, 409);
+    const direct = await step(c.id, 'approve', rustCarol, {}, 409);
     expect(direct.body.detail).toContain('change.implement');
     const req = ApprovalRequest.parse(
       (
@@ -578,11 +584,11 @@ describe('remediation change records (OPS-005)', () => {
         ifm(d.signal.version),
       )
       .expect(409);
-    await step(ids.highChange!, 'verify', dave, { summary: 'x' }, 409); // not implemented yet
-    await step(ids.highChange!, 'implement', dave);
+    await step(ids.highChange!, 'verify', rustDave, { summary: 'x' }, 409); // not implemented yet
+    await step(ids.highChange!, 'implement', rustDave);
     const v = ChangeRecord.parse(
       (
-        await step(ids.highChange!, 'verify', dave, {
+        await step(ids.highChange!, 'verify', rustDave, {
           summary: '5xx at 0.02% for 30 minutes',
           artifactUri: 'https://grafana.example/d/checkout',
         })
@@ -840,7 +846,9 @@ describe('tenant isolation (cross-tenant ids are 404)', () => {
     const b = body ? body() : {};
     const uri = path();
     const migrated =
-      method === 'get' || method === 'put' || /signal-sources|policy-attestations/.test(uri);
+      method === 'get' ||
+      method === 'put' ||
+      /signal-sources|policy-attestations|change-records/.test(uri);
     for (const who of migrated ? [bob, client(native.publicUrl, 'bob@beta.test')] : [bob]) {
       const r = method === 'get' ? await who.get(uri, bh) : await who[method](uri, b, hdr);
       expect(r.status).toBe(404);
@@ -973,11 +981,11 @@ describe('rollback linked to a real rollback deployment (fix round 1)', () => {
     const back = await deployment(sha('a'), dg('a'), { rollsBackDeploymentId: forward });
 
     const c = await newChange(ids.triagedTask!, 'low');
-    await step(c.id, 'approve', carol);
-    await step(c.id, 'implement', dave);
-    await step(c.id, 'rollback', dave, { reason: 'Regression', deploymentId: forward }, 409);
+    await step(c.id, 'approve', rustCarol);
+    await step(c.id, 'implement', rustDave);
+    await step(c.id, 'rollback', rustDave, { reason: 'Regression', deploymentId: forward }, 409);
     const rb = ChangeRecord.parse(
-      (await step(c.id, 'rollback', dave, { reason: 'Regression in 2.1', deploymentId: back }))
+      (await step(c.id, 'rollback', rustDave, { reason: 'Regression in 2.1', deploymentId: back }))
         .body,
     );
     expect(rb).toMatchObject({ status: 'rolled_back', rollbackDeploymentId: back });

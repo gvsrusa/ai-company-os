@@ -21,6 +21,10 @@ async fn rows(tx: &mut Tx, key: &str, sql: &'static str) -> Result<Vec<Value>, P
     rows.iter().map(|s| parse(s)).collect()
 }
 
+pub(super) async fn change_dto(tx: &mut Tx, key: &str) -> Result<Value, Problem> {
+    rows(tx, key, CHANGE).await?.pop().ok_or(Problem::Missing)
+}
+
 pub(super) async fn change(
     State(app): State<App>,
     Extension(id): Extension<RequestId>,
@@ -30,10 +34,7 @@ pub(super) async fn change(
     let result = async {
         let mut ctx = scope(&app, &headers, None, "project.read").await?;
         let key = uuid_param("changeRecordId", &key)?;
-        let dto = rows(&mut ctx.tx, &key, CHANGE)
-            .await?
-            .pop()
-            .ok_or(Problem::Missing)?;
+        let dto = change_dto(&mut ctx.tx, &key).await?;
         ctx.tx.commit().await?;
         Ok::<_, Problem>(write::versioned(dto))
     }
