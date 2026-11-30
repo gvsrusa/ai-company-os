@@ -55,7 +55,7 @@ pub(super) fn http_url<'a>(
     }
     Some(url)
 }
-fn hex(s: &str, length: usize) -> bool {
+pub(super) fn hex(s: &str, length: usize) -> bool {
     s.len() == length
         && s.bytes()
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))

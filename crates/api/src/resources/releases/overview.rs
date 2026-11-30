@@ -1,24 +1,4 @@
 use super::*;
-pub(super) async fn live(
-    State(app): State<App>,
-    Extension(id): Extension<RequestId>,
-    Path(key): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    let result = async {
-        let mut ctx = scope(&app, &headers, None, "catalog.read").await?;
-        let key = uuid_param("deploymentId", &key)?;
-        let doc: String = sqlx::query_scalar(include_str!("live.sql"))
-            .bind(key)
-            .fetch_optional(&mut *ctx.tx)
-            .await?
-            .ok_or(Problem::Missing)?;
-        ctx.tx.commit().await?;
-        Ok(Entity(serde_json::from_str(&doc).map_err(|_| Problem::Internal)?).into_response())
-    }
-    .await;
-    result.unwrap_or_else(|p: Problem| p.response(&id))
-}
 pub(super) async fn overview(
     State(app): State<App>,
     Extension(id): Extension<RequestId>,

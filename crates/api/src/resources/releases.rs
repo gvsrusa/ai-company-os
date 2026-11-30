@@ -1,8 +1,11 @@
 //! Tenant-scoped build, CI history and deployment inspection.
 mod build_input;
+mod deploy;
 mod outcome;
 mod overview;
+mod pick;
 mod record;
+mod staging;
 use super::*;
 use super::{change::Change, service_tokens::caller::Caller};
 use crate::tenants::issue;
@@ -17,12 +20,22 @@ enum View {
     Deployment,
     Deployments,
     History,
+    Live,
+    RestoreCandidates,
 }
 pub fn router() -> Router<App> {
     Router::new()
         .route(
+            "/v1/deployments/{deployment_id}/promote-verified-staging",
+            axum::routing::post(staging::promote),
+        )
+        .route(
+            "/v1/deployments/{deployment_id}/restore-candidates",
+            read(View::RestoreCandidates),
+        )
+        .route(
             "/v1/deployments/{deployment_id}/live-release",
-            axum::routing::get(overview::live),
+            read(View::Live),
         )
         .route(
             "/v1/companies/{company_id}/release-overview",
@@ -37,7 +50,10 @@ pub fn router() -> Router<App> {
             "/v1/applications/{application_id}/ci-history",
             read(View::History),
         )
-        .route("/v1/deployments/{deployment_id}", read(View::Deployment))
+        .route(
+            "/v1/deployments/{deployment_id}",
+            read(View::Deployment).patch(deploy::patch),
+        )
         .route(
             "/v1/deployments/{deployment_id}/report",
             axum::routing::post(outcome::report),
@@ -48,7 +64,7 @@ pub fn router() -> Router<App> {
         )
         .route(
             "/v1/applications/{application_id}/deployments",
-            read(View::Deployments),
+            read(View::Deployments).post(deploy::request),
         )
 }
 fn read(view: View) -> MethodRouter<App> {
@@ -106,7 +122,7 @@ async fn fetch(
     let key = uuid_param(
         match view {
             View::Build => "buildId",
-            View::Deployment => "deploymentId",
+            View::Deployment | View::Live | View::RestoreCandidates => "deploymentId",
             _ => "applicationId",
         },
         key,
@@ -116,7 +132,10 @@ async fn fetch(
     } else {
         (None, 1)
     };
-    if !matches!(view, View::Build | View::Deployment) {
+    if !matches!(
+        view,
+        View::Build | View::Deployment | View::Live | View::RestoreCandidates
+    ) {
         sqlx::query("SELECT 1 FROM applications WHERE id=$1::text::uuid")
             .bind(&key)
             .fetch_optional(&mut *ctx.tx)
@@ -130,6 +149,16 @@ async fn fetch(
                 .bind(view == View::Build)
                 .fetch_all(&mut *ctx.tx)
                 .await?
+        }
+        View::Live | View::RestoreCandidates => {
+            sqlx::query_scalar(if view == View::Live {
+                include_str!("releases/live.sql")
+            } else {
+                include_str!("releases/restore_candidates.sql")
+            })
+            .bind(&key)
+            .fetch_all(&mut *ctx.tx)
+            .await?
         }
         View::History => {
             sqlx::query_scalar(include_str!("releases/history.sql"))
@@ -149,7 +178,9 @@ async fn fetch(
     };
     let mut items = docs(rows)?;
     let body = match view {
-        View::Build | View::Deployment => items.pop().ok_or(Problem::Missing)?,
+        View::Build | View::Deployment | View::Live | View::RestoreCandidates => {
+            items.pop().ok_or(Problem::Missing)?
+        }
         View::History | View::Deployments => json!({"items":items}),
         View::Builds => {
             let syncs = docs(

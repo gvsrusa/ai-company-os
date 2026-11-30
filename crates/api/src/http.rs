@@ -151,6 +151,9 @@ pub enum Problem {
     MalformedBody,
     LargeBody,
     Conflict,
+    StagingRequired,
+    StagingStale(String),
+    ArtifactAmbiguous(String, Vec<serde_json::Value>),
     ResourceConflict(&'static str),
     LifecycleConflict(String),
     SlugTaken(&'static str),
@@ -251,6 +254,19 @@ impl Problem {
                 "payload_too_large",
                 "The request body is too large.",
             ),
+            Self::StagingStale(detail) => (
+                StatusCode::CONFLICT,
+                "staging_evidence_stale",
+                detail.as_str(),
+            ),
+            Self::StagingRequired => (
+                StatusCode::CONFLICT,
+                "staging_evidence_required",
+                "This application promotes to production only an artifact verified in staging. Open the verified staging deployment’s trace and use “Promote this verified staging deployment” (POST /v1/deployments/{stagingDeploymentId}/promote-verified-staging).",
+            ),
+            Self::ArtifactAmbiguous(detail, _) => {
+                (StatusCode::CONFLICT, "artifact_ambiguous", detail.as_str())
+            }
             Self::LifecycleConflict(detail) => (StatusCode::CONFLICT, "conflict", detail.as_str()),
             Self::ResourceConflict(detail) | Self::SlugTaken(detail) => {
                 (StatusCode::CONFLICT, "conflict", *detail)
@@ -351,6 +367,9 @@ impl Problem {
             ),
         };
         let mut body = json!({"type":format!("urn:aicos:problem:{code}"),"title":match self { Self::KeyReuse | Self::CoordinatorIneligible(_) => Some("Unprocessable Content"), Self::LargeBody => Some("Content Too Large"), _ => status.canonical_reason() },"status":status.as_u16(),"code":code,"detail":detail,"correlationId":id.0});
+        if let Self::ArtifactAmbiguous(_, choices) = &self {
+            body["choices"] = json!(choices);
+        }
         if let Self::ReviewTeammate(detail) = &self {
             body["errors"] = json!([{"path":"assigneeUserId","message":detail}]);
         }

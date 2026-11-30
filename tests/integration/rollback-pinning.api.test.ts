@@ -12,7 +12,8 @@ import {
 } from '@aicos/contracts';
 import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -25,6 +26,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+const migrated = new Map<ApiClient, ApiClient>();
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin
 let bob: ApiClient; // owner of another tenant
@@ -93,7 +96,7 @@ const recordBuild = async (revision: string, digest: string, as = alice, hh = h,
     ).body,
   );
 const request = (body: Record<string, unknown>, as = alice, hh = h, app = p.commerceApp) =>
-  as.post(`/v1/applications/${app}/deployments`, body, hh);
+  migrated.get(as)!.post(`/v1/applications/${app}/deployments`, body, hh);
 const askApproval = async (deploymentId: string) => {
   const r = await carol.post(
     `/v1/companies/${p.company}/approval-requests`,
@@ -212,12 +215,16 @@ beforeAll(async () => {
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
   alice = await api.as('alice@alpha.test');
+  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   carol = await api.as('carol@alpha.test');
+  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
   bob = await api.as('bob@beta.test');
+  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   const tenant = await createTenant(alice, 'rollback-pinning');
   const inv = InvitationCreated.parse(
     (await alice.post(`/v1/tenants/${tenant}/invitations`, { role: 'admin' }).expect(201)).body,
@@ -292,6 +299,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   github.server?.close();
@@ -397,7 +405,12 @@ describe('a rollback restores exactly the earlier deployment that ran (ADR-0078)
     ids.rollbackById = byId.id;
     ids.rollbackLegacy = legacy.id;
     const c = DeploymentRestoreCandidates.parse(
-      (await alice.get(`/v1/deployments/${byId.id}/restore-candidates`, h).expect(200)).body,
+      await compareApiRead(
+        migrated.get(alice)!,
+        alice,
+        `/v1/deployments/${byId.id}/restore-candidates`,
+        h,
+      ),
     );
     expect(c).toEqual({
       items: [expect.objectContaining({ deploymentId: ids.prodA, artifactDigest: dg('a') })],
@@ -405,22 +418,26 @@ describe('a rollback restores exactly the earlier deployment that ran (ADR-0078)
       replaces: expect.objectContaining({ deploymentId: ids.prodC, artifactDigest: dg('c') }),
       unavailable: null,
     });
-    await bob.get(`/v1/deployments/${byId.id}/restore-candidates`, bh).expect(404);
+    await migrated.get(bob)!.get(`/v1/deployments/${byId.id}/restore-candidates`, bh).expect(404);
   });
 
   it('refuses to re-point a rollback at B, or at a stale version, and lets nobody else edit it', async () => {
     const d = await getDeployment(ids.rollbackById!);
-    const toB = await alice
+    const toB = await migrated
+      .get(alice)!
       .patch(`/v1/deployments/${d.id}`, { revision: R1, artifactDigest: dg('b') }, ifm(d.version))
       .expect(409);
     expect(toB.body.detail).toMatch(/No earlier deployment of this application in production ran/);
-    await alice
+    await migrated
+      .get(alice)!
       .patch(`/v1/deployments/${d.id}`, { restoresDeploymentId: ids.stagingB }, ifm(d.version))
       .expect(409);
-    await alice
+    await migrated
+      .get(alice)!
       .patch(`/v1/deployments/${d.id}`, { restoresDeploymentId: ids.prodA }, ifm(d.version + 1))
       .expect(412);
-    await bob
+    await migrated
+      .get(bob)!
       .patch(
         `/v1/deployments/${d.id}`,
         { restoresDeploymentId: ids.prodA },
@@ -432,7 +449,8 @@ describe('a rollback restores exactly the earlier deployment that ran (ADR-0078)
       (await request({ environment: 'staging', revision: R2, artifactDigest: dg('c') }).expect(201))
         .body,
     );
-    await alice
+    await migrated
+      .get(alice)!
       .patch(`/v1/deployments/${plain.id}`, { restoresDeploymentId: ids.prodA }, ifm(plain.version))
       .expect(400);
     expect(await getDeployment(d.id)).toMatchObject({
@@ -492,8 +510,12 @@ describe('a rollback restores exactly the earlier deployment that ran (ADR-0078)
     });
     expect(await approvalStatus(approval)).toBe('failed');
     const c = DeploymentRestoreCandidates.parse(
-      (await alice.get(`/v1/deployments/${ids.rollbackById}/restore-candidates`, h).expect(200))
-        .body,
+      await compareApiRead(
+        migrated.get(alice)!,
+        alice,
+        `/v1/deployments/${ids.rollbackById}/restore-candidates`,
+        h,
+      ),
     );
     expect(c.items).toEqual([]);
     expect(c.unavailable).toMatch(/newer release .* went live/);
@@ -544,7 +566,8 @@ describe('a rollback restores exactly the earlier deployment that ran (ADR-0078)
       artifactId: ids.buildA,
     });
     // Editing the recovery rollback to B is refused like the generic request.
-    await alice
+    await migrated
+      .get(alice)!
       .patch(
         `/v1/deployments/${rollbackId}`,
         { revision: R1, artifactDigest: dg('b') },
@@ -609,14 +632,20 @@ describe('a rollback restores exactly the earlier deployment that ran (ADR-0078)
     ).rejects.toThrow(/choose the earlier deployment this rollback restores/);
     // The candidates offer exactly what ran; reselection binds it and promotion proceeds.
     const c = DeploymentRestoreCandidates.parse(
-      (await alice.get(`/v1/deployments/${d.id}/restore-candidates`, h).expect(200)).body,
+      await compareApiRead(
+        migrated.get(alice)!,
+        alice,
+        `/v1/deployments/${d.id}/restore-candidates`,
+        h,
+      ),
     );
     expect(c.items.map((t) => t.deploymentId)).toContain(ids.prodC);
     expect(c.items.map((t) => t.deploymentId)).not.toContain(ids.stagingB);
     const cur = await getDeployment(d.id);
     const reselected = Deployment.parse(
       (
-        await alice
+        await migrated
+          .get(alice)!
           .patch(`/v1/deployments/${d.id}`, { restoresDeploymentId: ids.prodC }, ifm(cur.version))
           .expect(200)
       ).body,

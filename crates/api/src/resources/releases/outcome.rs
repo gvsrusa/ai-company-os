@@ -102,8 +102,7 @@ async fn finish(
         ));
     }
     let row=sqlx::query("SELECT application_id::text,environment,status,provider,external_id,revision,version,approval_request_id::text,rolls_back_deployment_id::text
-        FROM deployments WHERE id=$1::text::uuid FOR UPDATE NOWAIT").bind(&key).fetch_optional(&mut *ctx.tx).await.map_err(|e|
-            if e.as_database_error().and_then(|d|d.code()).as_deref()==Some("55P03"){Problem::ResourceConflict("Another change to this deployment is in progress. Try again shortly.")}else{e.into()})?.ok_or(Problem::Missing)?;
+        FROM deployments WHERE id=$1::text::uuid FOR UPDATE NOWAIT").bind(&key).fetch_optional(&mut *ctx.tx).await.map_err(deploy::lock_error)?.ok_or(Problem::Missing)?;
     let application: &str = row.try_get("application_id")?;
     let env: &str = row.try_get("environment")?;
     let status: &str = row.try_get("status")?;
@@ -236,15 +235,7 @@ async fn finish(
         )
         .await?;
     }
-    let doc: String = sqlx::query_scalar(include_str!("deployments.sql"))
-        .bind(&key)
-        .bind(true)
-        .bind(None::<String>)
-        .bind(1_i64)
-        .fetch_one(&mut *ctx.tx)
-        .await?;
+    let dto = deploy::detail(&mut ctx.tx, &key).await?;
     ctx.tx.commit().await?;
-    Ok(write::versioned(
-        serde_json::from_str(&doc).map_err(|_| Problem::Internal)?,
-    ))
+    Ok(write::versioned(dto))
 }

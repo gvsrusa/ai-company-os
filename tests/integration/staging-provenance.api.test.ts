@@ -93,7 +93,7 @@ const recordBuild = async (revision: string, digest: string) =>
     ).body,
   );
 const request = (body: Record<string, unknown>) =>
-  alice.post(`/v1/applications/${p.commerceApp}/deployments`, body, h);
+  migrated.get(alice)!.post(`/v1/applications/${p.commerceApp}/deployments`, body, h);
 const askApproval = async (deploymentId: string) => {
   const r = await carol.post(
     `/v1/companies/${p.company}/approval-requests`,
@@ -135,7 +135,7 @@ const deploy = async (environment: string, revision: string, artifactDigest: str
   return d.id;
 };
 const promoteVerified = (stagingId: string, as: ApiClient = alice, headers = h) =>
-  as.post(`/v1/deployments/${stagingId}/promote-verified-staging`, {}, headers);
+  migrated.get(as)!.post(`/v1/deployments/${stagingId}/promote-verified-staging`, {}, headers);
 const check = (id: string, body: Record<string, unknown>) =>
   dave.post(
     `/v1/deployments/${id}/checks`,
@@ -438,7 +438,8 @@ describe('promote the exact artifact verified in staging (ADR-0085)', () => {
 
   it('the bound artifact cannot change, and the database refuses B or another application', async () => {
     const d = await getDeployment(ids.prodA!);
-    const r = await alice
+    const r = await migrated
+      .get(alice)!
       .patch(
         `/v1/deployments/${ids.prodA}`,
         { revision: R1, artifactDigest: dg('b') },

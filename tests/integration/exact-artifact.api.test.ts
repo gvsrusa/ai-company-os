@@ -15,7 +15,8 @@ import {
 } from '@aicos/contracts';
 import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -37,6 +38,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+const migrated = new Map<ApiClient, ApiClient>();
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin
 let dave: ApiClient; // member
@@ -109,7 +112,7 @@ const recordBuild = async (
   );
 const artifactOf = (b: Build) => b.artifacts[0]!.id;
 const request = (body: Record<string, unknown>, as = alice, headers = h, app = p.commerceApp) =>
-  as.post(`/v1/applications/${app}/deployments`, body, headers);
+  migrated.get(as)!.post(`/v1/applications/${app}/deployments`, body, headers);
 const askApproval = async (deploymentId: string) => {
   const r = await carol.post(
     `/v1/companies/${p.company}/approval-requests`,
@@ -228,13 +231,18 @@ beforeAll(async () => {
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
   alice = await api.as('alice@alpha.test');
+  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   carol = await api.as('carol@alpha.test');
+  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
   dave = await api.as('dave@alpha.test');
+  migrated.set(dave, client(native.publicUrl, 'dave@alpha.test'));
   bob = await api.as('bob@beta.test');
+  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   const tenant = await createTenant(alice, 'exact-artifact');
   for (const [who, role] of [
     [carol, 'admin'],
@@ -317,6 +325,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   github.server?.close();
@@ -465,7 +474,12 @@ describe('restore a known-good artifact built from the same commit (ADR-0087)', 
       restoresDeploymentId: ids.prodA,
     });
     const c = DeploymentRestoreCandidates.parse(
-      (await alice.get(`/v1/deployments/${ids.rb}/restore-candidates`, h).expect(200)).body,
+      await compareApiRead(
+        migrated.get(alice)!,
+        alice,
+        `/v1/deployments/${ids.rb}/restore-candidates`,
+        h,
+      ),
     );
     expect(c.replaces).toMatchObject({
       deploymentId: ids.prodB,
@@ -642,13 +656,15 @@ describe('choose the exact build artifact for a forward deployment (ADR-0087)', 
     expect(d.buildId).toBe(builds.X2.id);
     const toX1 = Deployment.parse(
       (
-        await alice
+        await migrated
+          .get(alice)!
           .patch(`/v1/deployments/${d.id}`, { artifactId: artifactOf(builds.X1) }, ifm(d.version))
           .expect(200)
       ).body,
     );
     expect(toX1).toMatchObject({ buildId: builds.X1.id, artifactId: artifactOf(builds.X1) });
-    const ambiguous = await alice
+    const ambiguous = await migrated
+      .get(alice)!
       .patch(
         `/v1/deployments/${d.id}`,
         { revision: R5, artifactDigest: dg('e') },
@@ -657,14 +673,16 @@ describe('choose the exact build artifact for a forward deployment (ADR-0087)', 
       .expect(409);
     expect(ambiguous.body.code).toBe('artifact_ambiguous');
     expect(ambiguous.body.choices).toHaveLength(3);
-    await alice
+    await migrated
+      .get(alice)!
       .patch(
         `/v1/deployments/${d.id}`,
         { artifactId: artifactOf(builds.X2) },
         ifm(toX1.version + 1),
       )
       .expect(412);
-    await bob
+    await migrated
+      .get(bob)!
       .patch(
         `/v1/deployments/${d.id}`,
         { artifactId: artifactOf(builds.X2) },
@@ -672,7 +690,8 @@ describe('choose the exact build artifact for a forward deployment (ADR-0087)', 
       )
       .expect(404);
     // A rollback is re-pointed only with restoresDeploymentId.
-    await alice
+    await migrated
+      .get(alice)!
       .patch(
         `/v1/deployments/${d.id}`,
         { artifactId: artifactOf(builds.X2), restoresDeploymentId: ids.prodA },
@@ -683,7 +702,8 @@ describe('choose the exact build artifact for a forward deployment (ADR-0087)', 
     // Approved for X1; then re-pointed at X2 (identical revision and digest).
     const req = await askApproval(d.id);
     const cur = await getDeployment(d.id);
-    await alice
+    await migrated
+      .get(alice)!
       .patch(`/v1/deployments/${d.id}`, { artifactId: artifactOf(builds.X2) }, ifm(cur.version))
       .expect(200);
     const before = writes();

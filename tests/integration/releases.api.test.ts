@@ -113,7 +113,7 @@ const requestDeployment = async (
 ) =>
   Deployment.parse(
     (
-      await alice
+      await rustAlice
         .post(
           `/v1/applications/${p.commerceApp}/deployments`,
           { environment, revision, artifactDigest, ...extra },
@@ -584,7 +584,7 @@ describe('production promotion (OPS-003)', () => {
     expect(github.deployments).toEqual([]);
     expect((await getDeployment(d.id)).status).toBe('requested');
     // A deployment must name an artifact a succeeded build of the application produced.
-    await alice
+    await rustAlice
       .post(
         `/v1/applications/${p.commerceApp}/deployments`,
         { environment: 'production', revision: MERGE, artifactDigest: dg('9') },
@@ -673,7 +673,7 @@ describe('production promotion (OPS-003)', () => {
     await approve(req.id);
     const changed = Deployment.parse(
       (
-        await alice
+        await rustAlice
           .patch(
             `/v1/deployments/${d.id}`,
             { revision: MERGE, artifactDigest: dg('b') },
@@ -686,7 +686,7 @@ describe('production promotion (OPS-003)', () => {
       artifactDigest: dg('b'),
       artifactId: rebuilt.artifacts[0]!.id,
     });
-    await alice
+    await rustAlice
       .patch(
         `/v1/deployments/${d.id}`,
         { revision: MERGE, artifactDigest: dg('a') },
@@ -879,7 +879,7 @@ describe('non-production promotion and rollback', () => {
   });
 
   it('rolls back only through a later deployment of an earlier revision', async () => {
-    await alice
+    await rustAlice
       .post(
         `/v1/applications/${p.commerceApp}/deployments`,
         {
@@ -892,7 +892,7 @@ describe('non-production promotion and rollback', () => {
       )
       .expect(409);
     // Only the live deployment can be rolled back, to a revision deployed there before.
-    const notLive = await alice
+    const notLive = await rustAlice
       .post(
         `/v1/applications/${p.commerceApp}/deployments`,
         {
@@ -906,7 +906,7 @@ describe('non-production promotion and rollback', () => {
       .expect(409);
     expect(notLive.body.detail).toMatch(/Only the deployment live in staging/);
     await recordBuild(ids.localRepo!, sha('5'), [{ name: 'orders', digest: dg('5') }]);
-    const never = await alice
+    const never = await rustAlice
       .post(
         `/v1/applications/${p.commerceApp}/deployments`,
         {
