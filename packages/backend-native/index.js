@@ -19,6 +19,8 @@ export const {
   pushDeliveryState,
   encryptPushPayload,
   serializeModelRequest,
+  parseModelReply,
+  stripModelReasoning,
   signWorkEnvelope,
   verifyWorkEnvelope,
   sandboxTestOutcome,

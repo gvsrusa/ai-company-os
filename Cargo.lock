@@ -73,6 +73,7 @@ version = "0.1.0"
 name = "aicos-integrations"
 version = "0.1.0"
 dependencies = [
+ "aicos-js-json",
  "aicos-outbound",
  "hex",
  "indexmap",
@@ -87,6 +88,14 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "url",
+]
+
+[[package]]
+name = "aicos-js-json"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -105,6 +114,7 @@ dependencies = [
 name = "aicos-models"
 version = "0.1.0"
 dependencies = [
+ "aicos-js-json",
  "aicos-outbound",
  "reqwest",
  "serde",
@@ -120,6 +130,7 @@ dependencies = [
  "aicos-api-core",
  "aicos-authz",
  "aicos-integrations",
+ "aicos-js-json",
  "aicos-models",
  "aicos-outbound",
  "aicos-push",

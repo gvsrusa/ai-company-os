@@ -1,4 +1,4 @@
-//! MCP text limits and error messages are defined in UTF-16 code units by the original gateway.
+//! JavaScript string handling for JSON protocols that can carry unpaired UTF-16 surrogates.
 use serde::de::{Deserialize, Deserializer, Visitor};
 use serde_json::value::RawValue;
 use std::fmt;
@@ -6,7 +6,7 @@ use std::fmt;
 // Only ASCII protocol keys are inspected. Unknown keys can contain unmatched UTF-16
 // surrogates; accepting their raw JSON bytes keeps the rest of the envelope readable.
 #[derive(Eq, Hash, PartialEq)]
-pub(super) struct Key(pub String);
+pub struct Key(pub String);
 impl<'de> Deserialize<'de> for Key {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct Bytes;
@@ -28,7 +28,7 @@ impl std::borrow::Borrow<str> for Key {
     }
 }
 
-pub(super) fn units(raw: &str) -> Vec<u16> {
+pub fn units(raw: &str) -> Vec<u16> {
     let mut chars = raw[1..raw.len() - 1].chars();
     let mut output = Vec::new();
     while let Some(c) = chars.next() {
@@ -57,7 +57,7 @@ pub(super) fn units(raw: &str) -> Vec<u16> {
     output
 }
 
-pub(super) fn quote_units(value: &[u16]) -> String {
+pub fn quote_units(value: &[u16]) -> String {
     use std::fmt::Write;
     let mut out = String::from("\"");
     for c in char::decode_utf16(value.iter().copied()) {
@@ -78,7 +78,7 @@ pub(super) fn quote_units(value: &[u16]) -> String {
     out
 }
 
-pub(super) fn short(raw: Option<&&RawValue>, limit: usize, default: &str) -> Vec<u16> {
+pub fn short(raw: Option<&&RawValue>, limit: usize, default: &str) -> Vec<u16> {
     let mut value = raw
         .filter(|v| v.get().starts_with('"'))
         .map(|v| units(v.get()))
@@ -87,7 +87,32 @@ pub(super) fn short(raw: Option<&&RawValue>, limit: usize, default: &str) -> Vec
     value
 }
 
-pub(super) fn is_space(u: u16) -> bool {
+pub fn is_space(u: u16) -> bool {
     char::from_u32(u32::from(u))
         .is_some_and(|c| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
+}
+
+/// Convert a JavaScript string containing a JSON document into input for a UTF-8 parser.
+pub fn json_text(body: &[u16]) -> String {
+    String::from_utf16(body).unwrap_or_else(|_| {
+        // A JavaScript caller may supply literal unpaired surrogates inside a JSON string.
+        // Escape them without turning an existing invalid escape into a valid string.
+        use std::fmt::Write;
+        let mut text = String::new();
+        let mut escaped = false;
+        for unit in char::decode_utf16(body.iter().copied()) {
+            match unit {
+                Ok(c) => {
+                    text.push(c);
+                    escaped = c == '\\' && !escaped;
+                }
+                Err(_) if escaped => {
+                    text.push('\u{fffd}');
+                    escaped = false;
+                }
+                Err(e) => write!(text, "\\u{:04x}", e.unpaired_surrogate()).expect("String write"),
+            }
+        }
+        text
+    })
 }

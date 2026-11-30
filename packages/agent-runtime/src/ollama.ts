@@ -1,34 +1,8 @@
 import { modelHttp } from './model-http.js';
 import { serializeModelRequest } from '@aicos/backend-native';
-import {
-  completionReason,
-  ModelError,
-  type ModelAdapter,
-  type ModelRequest,
-  type ModelResponse,
-  type ToolCall,
-} from './model.js';
-import { assignToolCallIds } from './tool-call-ids.js';
-
-interface OllamaChatResponse {
-  message?: {
-    content?: string;
-    tool_calls?: { id?: string; function?: { name?: string; arguments?: unknown } }[];
-  };
-  prompt_eval_count?: number;
-  eval_count?: number;
-  total_duration?: number;
-  /** `stop`, `length` (num_predict reached) or `load`. */
-  done_reason?: unknown;
-}
-
-/** Removes reasoning blocks some open-weight models emit even when thinking is disabled. */
-export function stripReasoning(text: string): string {
-  return text
-    .replace(/<think>[\s\S]*?<\/think>/g, '')
-    .replace(/^[\s\S]*<\/think>/, '')
-    .trim();
-}
+import { ModelError, type ModelAdapter, type ModelRequest, type ModelResponse } from './model.js';
+import { modelResponse } from './model-response.js';
+export { stripModelReasoning as stripReasoning } from '@aicos/backend-native';
 
 /**
  * Local open-weight inference through Ollama's /api/chat (no data leaves the host).
@@ -81,26 +55,6 @@ export class OllamaAdapter implements ModelAdapter {
       const transient = res.status >= 500 || res.status === 429;
       throw new ModelError(`model endpoint returned ${res.status}`, transient);
     }
-    const body = (await res.json()) as OllamaChatResponse;
-    const raw = body.message?.tool_calls ?? [];
-    // ADR-0184: a generated ID never collides with an explicit one (duplicates stay visible).
-    const ids = assignToolCallIds(raw.map((c) => (typeof c.id === 'string' ? c.id : null)));
-    const calls: ToolCall[] = raw.map((c, i) => ({
-      id: ids[i] ?? `call_${i}`,
-      name: typeof c.function?.name === 'string' ? c.function.name : '',
-      arguments:
-        c.function?.arguments && typeof c.function.arguments === 'object'
-          ? (c.function.arguments as Record<string, unknown>)
-          : {},
-    }));
-    const finish = completionReason(body.done_reason);
-    return {
-      content: stripReasoning(body.message?.content ?? ''),
-      toolCalls: calls,
-      promptTokens: body.prompt_eval_count ?? 0,
-      completionTokens: body.eval_count ?? 0,
-      durationMs: Math.round((body.total_duration ?? 0) / 1e6),
-      ...(finish ? { finishReason: finish } : {}),
-    };
+    return modelResponse(res, this.provider, false, 0);
   }
 }

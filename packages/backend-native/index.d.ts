@@ -132,6 +132,15 @@ export function workspaceLineDiff(
   context: number,
 ): string;
 
+export function parseModelReply(
+  provider: 'ollama' | 'openai-compatible',
+  body: string,
+  priced: boolean,
+):
+  | { json: string }
+  | { failure: 'malformed' | 'model' | 'type'; message: string; responseId?: string };
+export function stripModelReasoning(text: string): string;
+
 export function serializeModelRequest(
   provider: 'ollama' | 'openai-compatible',
   input: string,

@@ -42,27 +42,7 @@ impl From<Result<String, Error>> for McpReply {
 }
 #[napi]
 pub fn parse_mcp_response(content_type: String, body: Utf16String, id: f64) -> McpReply {
-    let body = String::from_utf16(&body).unwrap_or_else(|_| {
-        // A JavaScript caller may supply literal unpaired surrogates inside a JSON string.
-        // Escape them without turning an existing invalid escape into a valid string.
-        use std::fmt::Write;
-        let mut text = String::new();
-        let mut escaped = false;
-        for unit in char::decode_utf16(body.iter().copied()) {
-            match unit {
-                Ok(c) => {
-                    text.push(c);
-                    escaped = c == '\\' && !escaped;
-                }
-                Err(_) if escaped => {
-                    text.push('\u{fffd}');
-                    escaped = false;
-                }
-                Err(e) => write!(text, "\\u{:04x}", e.unpaired_surrogate()).expect("String write"),
-            }
-        }
-        text
-    });
+    let body = aicos_js_json::json_text(&body);
     mcp::parse(&content_type, &body, id).into()
 }
 

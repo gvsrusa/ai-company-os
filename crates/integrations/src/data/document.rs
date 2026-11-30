@@ -1,6 +1,6 @@
 //! Build the HTTP representation directly from PostgreSQL's JSON rows. The wire shape uses
 //! column order for the outer row and JavaScript property order for nested JSON objects.
-use crate::json_string::{quote_units, units};
+use aicos_js_json::{quote_units, units};
 use indexmap::IndexMap;
 use serde_json::value::RawValue;
 use std::collections::HashMap;

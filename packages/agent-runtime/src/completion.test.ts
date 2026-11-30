@@ -32,6 +32,42 @@ describe('completionReason', () => {
 });
 
 describe('adapters keep the completion reason', () => {
+  it('retains UTF-16 content, call IDs and embedded JSON arguments across the native boundary', async () => {
+    const value = '\ud800';
+    const message = {
+      content: `<think>discard me</think> \uFEFF${value}`,
+      tool_calls: [{ id: value, function: { name: 'inspect', arguments: `{"value":"${value}"}` } }],
+    };
+    const adapter = new OpenAICompatibleAdapter(
+      'm',
+      'http://localhost',
+      free,
+      undefined,
+      reply({ choices: [{ message }] }),
+    );
+    const result = await adapter.chat(req);
+    expect(result.content).toBe(value);
+    expect(result.toolCalls).toEqual([{ id: value, name: 'inspect', arguments: { value } }]);
+  });
+
+  it('decodes nested tool arguments without a recursive Rust object conversion', async () => {
+    const levels = 800;
+    const args = '{"nested":' + '['.repeat(levels) + '7' + ']'.repeat(levels) + '}';
+    const adapter = new OpenAICompatibleAdapter(
+      'm',
+      'http://localhost',
+      free,
+      undefined,
+      reply({
+        choices: [
+          { message: { tool_calls: [{ function: { name: 'inspect', arguments: args } }] } },
+        ],
+      }),
+    );
+    let leaf = (await adapter.chat(req)).toolCalls[0]?.arguments.nested;
+    for (let i = 0; i < levels; i++) leaf = (leaf as unknown[])[0];
+    expect(leaf).toBe(7);
+  });
   it('OpenAI-compatible: choices[0].finish_reason', async () => {
     const a = new OpenAICompatibleAdapter(
       'm',

@@ -2,7 +2,7 @@
 mod credentials;
 pub mod data;
 pub mod events;
-mod json_string;
+
 pub mod mcp;
 pub mod rest;
 use aicos_outbound::{

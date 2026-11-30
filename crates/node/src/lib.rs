@@ -147,11 +147,59 @@ pub fn serialize_model_request(
     input: String,
     store: bool,
 ) -> napi::Result<String> {
-    let provider = match provider.as_str() {
-        "ollama" => aicos_models::Provider::Ollama,
-        "openai-compatible" => aicos_models::Provider::Compatible,
-        _ => return Err(napi::Error::from_reason("unknown model protocol")),
-    };
+    let provider = model_provider(&provider)?;
     aicos_models::serialize_request(provider, &input, store)
         .map_err(|_| napi::Error::from_reason("invalid model request"))
+}
+
+fn model_provider(s: &str) -> Result<aicos_models::Provider> {
+    match s {
+        "ollama" => Ok(aicos_models::Provider::Ollama),
+        "openai-compatible" => Ok(aicos_models::Provider::Compatible),
+        _ => Err(Error::from_reason("unknown model protocol")),
+    }
+}
+
+#[napi(object)]
+pub struct ModelReply {
+    pub json: Option<String>,
+    pub failure: Option<String>,
+    pub message: Option<String>,
+    pub response_id: Option<String>,
+}
+
+#[napi]
+pub fn parse_model_reply(provider: String, body: String, priced: bool) -> Result<ModelReply> {
+    use aicos_models::response::{Failure, decode};
+    let mut reply = ModelReply {
+        json: None,
+        failure: None,
+        message: None,
+        response_id: None,
+    };
+    match decode(model_provider(&provider)?, &body, priced) {
+        Ok(json) => reply.json = Some(json),
+        Err(error) => {
+            let (kind, message, id) = match error {
+                Failure::Malformed => (
+                    "malformed",
+                    "model endpoint returned a malformed response",
+                    None,
+                ),
+                Failure::Type(m) => ("type", m, None),
+                Failure::Model(m, id) => ("model", m, id),
+            };
+            reply.failure = Some(kind.into());
+            reply.message = Some(message.into());
+            reply.response_id = id;
+        }
+    }
+    Ok(reply)
+}
+
+#[napi]
+pub fn strip_model_reasoning(
+    text: napi::bindgen_prelude::Utf16String,
+) -> napi::bindgen_prelude::Utf16String {
+    aicos_models::response::strip_reasoning(&text).into()
 }

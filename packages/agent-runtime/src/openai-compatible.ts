@@ -1,47 +1,13 @@
 import { modelHttp } from './model-http.js';
 import { serializeModelRequest } from '@aicos/backend-native';
 import {
-  completionReason,
   ModelError,
   type ModelAdapter,
   type ModelPricing,
   type ModelRequest,
   type ModelResponse,
-  type ToolCall,
 } from './model.js';
-import { stripReasoning } from './ollama.js';
-import { assignToolCallIds } from './tool-call-ids.js';
-
-interface ChatCompletionResponse {
-  id?: unknown;
-  choices?: {
-    finish_reason?: unknown;
-    message?: {
-      content?: string | null;
-      tool_calls?: { id?: string; function?: { name?: string; arguments?: unknown } }[];
-    };
-  }[];
-  usage?: { prompt_tokens?: number; completion_tokens?: number };
-}
-
-/**
- * Function arguments arrive as a JSON string. Anything that is not a JSON object is reported, not
- * coerced: the gateway refuses the call with the reason so it never runs on made-up arguments.
- */
-function parseArguments(raw: unknown): { args: Record<string, unknown>; invalid?: string } {
-  let v = raw;
-  if (raw === undefined || raw === null || raw === '') return { args: {} };
-  if (typeof raw === 'string') {
-    try {
-      v = JSON.parse(raw);
-    } catch {
-      return { args: {}, invalid: 'the tool-call arguments are not valid JSON' };
-    }
-  }
-  return v && typeof v === 'object' && !Array.isArray(v)
-    ? { args: v as Record<string, unknown> }
-    : { args: {}, invalid: 'the tool-call arguments are not a JSON object' };
-}
+import { modelResponse } from './model-response.js';
 
 /**
  * The request provably never left this host: the connection was never established (refused,
@@ -60,8 +26,6 @@ function notSent(e: unknown): boolean {
   const cause = (e as { cause?: { code?: unknown } } | null)?.cause;
   return typeof cause?.code === 'string' && NOT_SENT.has(cause.code);
 }
-
-const isCount = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0;
 
 /** A provider response id the ledger can record (ADR-0083); anything else is not captured. */
 export const PROVIDER_RESPONSE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
@@ -157,51 +121,7 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
         res.status < 500 ? 'refused' : 'unknown',
       );
     }
-    let body: ChatCompletionResponse;
-    try {
-      body = (await res.json()) as ChatCompletionResponse;
-    } catch {
-      throw new ModelError('model endpoint returned a malformed response', false);
-    }
-    const responseId = providerResponseId(body?.id);
-    const choice = body?.choices?.[0];
-    const message = choice?.message;
-    const finishReason = completionReason(choice?.finish_reason);
-    if (!message)
-      throw new ModelError('model endpoint returned no choice', false, 'unknown', responseId);
-    const raw = message.tool_calls ?? [];
-    // ADR-0184: a generated ID never collides with an explicit one (duplicates stay visible).
-    const ids = assignToolCallIds(raw.map((c) => (typeof c.id === 'string' ? c.id : null)));
-    const calls: ToolCall[] = raw.map((c, i) => {
-      const parsed = parseArguments(c.function?.arguments);
-      return {
-        id: ids[i] ?? `call_${i}`,
-        name: typeof c.function?.name === 'string' ? c.function.name : '',
-        arguments: parsed.args,
-        ...(parsed.invalid ? { invalid: parsed.invalid } : {}),
-      };
-    });
-    const prompt = body.usage?.prompt_tokens;
-    const completion = body.usage?.completion_tokens;
-    const reported = isCount(prompt) && isCount(completion);
     const priced = this.pricing.promptPer1kMicros > 0 || this.pricing.completionPer1kMicros > 0;
-    // A priced route that does not report usage cannot be metered: refuse rather than charge 0.
-    if (!reported && priced)
-      throw new ModelError(
-        'model endpoint reported no token usage, so a priced route cannot be metered',
-        false,
-        'unknown',
-        responseId,
-      );
-    return {
-      content: stripReasoning(message.content ?? ''),
-      toolCalls: calls,
-      promptTokens: reported ? prompt : 0,
-      completionTokens: reported ? completion : 0,
-      durationMs: Date.now() - started,
-      usageReported: reported,
-      ...(responseId ? { providerResponseId: responseId } : {}),
-      ...(finishReason ? { finishReason } : {}),
-    };
+    return modelResponse(res, this.provider, priced, started);
   }
 }
