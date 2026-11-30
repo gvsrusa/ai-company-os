@@ -1,0 +1,175 @@
+use super::Resource;
+use crate::{
+    http::{Problem, parsed_uuid},
+    tenants::{issue, type_name},
+};
+use serde_json::{Map, Value, json};
+
+pub(super) fn fields(
+    resource: Resource,
+    input: Option<&Value>,
+    creating: bool,
+) -> Result<Map<String, Value>, Problem> {
+    let invalid = |errors| Problem::InvalidInput("Request validation failed", Value::Array(errors));
+    let obj = input.and_then(Value::as_object).ok_or_else(|| {
+        invalid(vec![issue(
+            "(body)",
+            &format!(
+                "Invalid input: expected object, received {}",
+                type_name(input)
+            ),
+        )])
+    })?;
+    let fields: &[&str] = match (resource, creating) {
+        (Resource::Company, true) => &["slug", "name", "status"],
+        (Resource::Company, false) => &["name", "status"],
+        (Resource::Project, true) => &[
+            "slug",
+            "name",
+            "description",
+            "status",
+            "objectiveId",
+            "onlyIfFirst",
+        ],
+        (Resource::Project, false) => &["name", "description", "status", "objectiveId"],
+    };
+    let statuses = match resource {
+        Resource::Company => ["draft", "active", "paused", "archived"],
+        Resource::Project => ["planned", "active", "paused", "archived"],
+    };
+    let mut errors = Vec::new();
+    let mut out = Map::new();
+    for &field in fields {
+        let Some(value) = obj.get(field) else {
+            if creating {
+                let default = match field {
+                    "slug" | "name" => {
+                        errors.push(issue(
+                            field,
+                            "Invalid input: expected string, received undefined",
+                        ));
+                        None
+                    }
+                    "description" => Some(json!("")),
+                    "status" => Some(json!("active")),
+                    "objectiveId" => Some(Value::Null),
+                    _ => None,
+                };
+                if let Some(v) = default {
+                    out.insert(field.to_owned(), v);
+                }
+            }
+            continue;
+        };
+        if field == "onlyIfFirst" {
+            if !value.is_boolean() {
+                errors.push(issue(
+                    field,
+                    &format!(
+                        "Invalid input: expected boolean, received {}",
+                        type_name(Some(value))
+                    ),
+                ));
+            } else {
+                out.insert(field.into(), value.clone());
+            }
+            continue;
+        }
+        if field == "objectiveId" && value.is_null() {
+            out.insert(field.into(), Value::Null);
+            continue;
+        }
+        if field == "status" && !value.as_str().is_some_and(|v| statuses.contains(&v)) {
+            errors.push(issue(
+                field,
+                &format!(
+                    "Invalid option: expected one of {}",
+                    statuses
+                        .iter()
+                        .map(|s| json!(s).to_string())
+                        .collect::<Vec<_>>()
+                        .join("|")
+                ),
+            ));
+            continue;
+        }
+        let Some(s) = value.as_str() else {
+            errors.push(issue(
+                field,
+                &format!(
+                    "Invalid input: expected string, received {}",
+                    type_name(Some(value))
+                ),
+            ));
+            continue;
+        };
+        let text = match field {
+            "slug" => {
+                if !(3..=63).contains(&s.len())
+                    || s.starts_with('-')
+                    || !s
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                {
+                    errors.push(issue("slug","must be 3-63 chars: lowercase letters, digits, hyphen; not starting with hyphen"));
+                }
+                s
+            }
+            "name" | "description" => {
+                let text = s.trim_matches(|c: char| {
+                    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
+                });
+                let limit = if field == "name" { 200 } else { 2000 };
+                if field == "name" && text.is_empty() {
+                    errors.push(issue(
+                        field,
+                        "Too small: expected string to have >=1 characters",
+                    ));
+                }
+                if text.encode_utf16().count() > limit {
+                    errors.push(issue(
+                        field,
+                        &format!("Too big: expected string to have <={limit} characters"),
+                    ));
+                }
+                text
+            }
+            "objectiveId"
+                if parsed_uuid(s).is_none()
+                    && !matches!(
+                        s,
+                        "00000000-0000-0000-0000-000000000000"
+                            | "ffffffff-ffff-ffff-ffff-ffffffffffff"
+                    ) =>
+            {
+                errors.push(issue(field, "Invalid UUID"));
+                s
+            }
+            _ => s,
+        };
+        out.insert(field.to_owned(), Value::String(text.to_owned()));
+    }
+    let extras: Vec<_> = obj
+        .keys()
+        .filter(|k| !fields.contains(&k.as_str()))
+        .map(|k| json!(k).to_string())
+        .collect();
+    if !extras.is_empty() {
+        let label = if extras.len() == 1 { "key" } else { "keys" };
+        errors.push(issue(
+            "(body)",
+            &format!("Unrecognized {label}: {}", extras.join(", ")),
+        ));
+    }
+    if !creating && !fields.iter().any(|field| obj.contains_key(*field)) {
+        errors.push(issue(
+            "(body)",
+            &format!("at least one of {} is required", fields.join(", ")),
+        ));
+    }
+    if errors.is_empty() {
+        Ok(out)
+    } else {
+        Err(invalid(errors))
+    }
+}

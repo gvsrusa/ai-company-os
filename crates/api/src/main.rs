@@ -1,6 +1,7 @@
 use crate::http::Entity;
 mod auth;
 mod http;
+mod idempotency;
 mod identity;
 mod request;
 mod resources;
@@ -90,7 +91,7 @@ async fn main() -> Result<()> {
         .route("/v1/tenants/{tenant_id}", get(identity::tenant))
         .route(
             "/v1/tenants/{tenant_id}/companies",
-            get(resources::companies),
+            get(resources::companies).post(resources::write::new_company),
         )
         .route(
             "/v1/companies/{company_id}",
@@ -98,7 +99,7 @@ async fn main() -> Result<()> {
         )
         .route(
             "/v1/companies/{company_id}/projects",
-            get(resources::projects),
+            get(resources::projects).post(resources::write::new_project),
         )
         .route(
             "/v1/projects/{project_id}",

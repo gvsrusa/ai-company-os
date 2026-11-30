@@ -329,6 +329,110 @@ describe('company and project operations across runtimes', () => {
   );
 });
 
+describe('company and project creates across runtimes', () => {
+  const post = (path: string, body: Record<string, unknown>, key: string, rust: boolean) => {
+    const headers = {
+      'x-request-id': crypto.randomUUID(),
+      authorization: 'Bearer ' + alice,
+      'x-tenant-id': tenant,
+      'idempotency-key': key,
+      'content-type': 'application/json',
+    };
+    if (rust)
+      return fetch(base + path, { method: 'POST', headers, body: JSON.stringify(body) }).then(
+        async (r) => ({ status: r.status, body: await r.json(), etag: r.headers.get('etag') }),
+      );
+    return request(legacy.server)
+      .post(path)
+      .set(headers)
+      .send(body)
+      .then((r) => ({ status: r.status, body: r.body, etag: r.get('etag') }));
+  };
+  it('replays writes in both directions and serializes the first-project race across servers', async () => {
+    const companies = '/v1/tenants/' + tenant + '/companies';
+    for (const rust of [true, false]) {
+      const key = crypto.randomUUID();
+      const slug = 'native-create-' + (rust ? 'before' : 'after');
+      const first = await post(companies, { slug, name: '   Création   ' }, key, rust);
+      expect(first.status).toBe(201);
+      expect(first.body).toMatchObject({ name: 'Création', status: 'active' });
+      expect(
+        await post(companies, { slug, name: 'Création', status: 'active' }, key, !rust),
+      ).toEqual(first);
+      expect((await post(companies, { slug, name: 'Other' }, key, !rust)).status).toBe(422);
+      expect(
+        (await post(companies, { slug, name: 'Création' }, crypto.randomUUID(), !rust)).status,
+      ).toBe(409);
+      const projects = '/v1/companies/' + first.body.id + '/projects';
+      const attempts = await Promise.all(
+        [true, false].map((native) =>
+          post(
+            projects,
+            { slug: 'first-' + String(native), name: 'First', onlyIfFirst: true },
+            crypto.randomUUID(),
+            native,
+          ),
+        ),
+      );
+      expect(attempts.map((v) => v.status).sort()).toEqual([201, 409]);
+      expect(attempts.find((v) => v.status === 409)!.body.code).toBe('first_project_exists');
+      const projectKey = crypto.randomUUID();
+      const created = await post(
+        projects,
+        { slug: 'next-project', name: 'Project', description: ' description ' },
+        projectKey,
+        rust,
+      );
+      expect(created.status).toBe(201);
+      expect(
+        await post(
+          projects,
+          {
+            slug: 'next-project',
+            name: 'Project',
+            description: 'description',
+            objectiveId: null,
+            status: 'active',
+          },
+          projectKey,
+          !rust,
+        ),
+      ).toEqual(created);
+      for (const [record, event, kind] of [
+        [first, 'CompanyCreated', 'company'],
+        [created, 'ProjectCreated', 'project'],
+      ] as const) {
+        const audit = await db.su.query(
+          'SELECT event_metadata FROM audit_events WHERE resource_id=$1 AND action=$2',
+          [record.body.id, kind + '.created'],
+        );
+        expect(audit.rows).toHaveLength(1);
+        expect(audit.rows[0].event_metadata).toMatchObject({
+          slug: record.body.slug,
+          name: record.body.name,
+          status: 'active',
+        });
+        const events = await db.su.query(
+          'SELECT payload FROM outbox_events WHERE aggregate_id=$1 AND event_type=$2',
+          [record.body.id, event],
+        );
+        expect(events.rows).toHaveLength(1);
+        expect(events.rows[0].payload).toMatchObject({
+          [kind + 'Id']: record.body.id,
+          slug: record.body.slug,
+        });
+      }
+      const invalid = await post(
+        projects,
+        { slug: 'bad-objective', name: 'oops', objectiveId: crypto.randomUUID() },
+        crypto.randomUUID(),
+        true,
+      );
+      expect(invalid.body.detail).toBe('The objective was not found in this company.');
+    }
+  });
+});
+
 it('answers a conditional liveness request with the existing entity tag', async () => {
   const live = await request(legacy.server).get('/health/live');
   const headers = { 'if-none-match': live.headers.etag as string, 'cache-control': 'max-age=0' };

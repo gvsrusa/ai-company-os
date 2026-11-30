@@ -121,6 +121,8 @@ pub enum Problem {
     MalformedBody,
     LargeBody,
     Conflict,
+    ResourceConflict(&'static str),
+    FirstProjectExists,
     KeyReuse,
     Throttled,
 }
@@ -165,6 +167,12 @@ impl Problem {
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "payload_too_large",
                 "The request body is too large.",
+            ),
+            Self::ResourceConflict(detail) => (StatusCode::CONFLICT, "conflict", *detail),
+            Self::FirstProjectExists => (
+                StatusCode::CONFLICT,
+                "first_project_exists",
+                "This company already has a project, perhaps created by a teammate while this form was open. Nothing was created.",
             ),
             Self::Conflict => (
                 StatusCode::CONFLICT,

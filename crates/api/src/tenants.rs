@@ -1,4 +1,5 @@
 use crate::http::Entity;
+use crate::idempotency::PostKey;
 use crate::{
     App,
     http::{Problem, RequestId},
@@ -10,7 +11,6 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
-use sqlx::Row;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(super) fn type_name(v: Option<&Value>) -> &'static str {
@@ -104,42 +104,12 @@ async fn persist(app: &App, req: Request, id: &RequestId) -> Result<(StatusCode,
         .map(|body| body.0);
     let (user, _) = actor(app, &parts.headers).await?;
     let input = Input::parse(raw)?;
-    let key = parts
-        .headers
-        .get("idempotency-key")
-        .map(|h| h.to_str().unwrap_or(""));
+    let body = json!({"name":input.name,"slug":input.slug});
+    let key = PostKey::new(&parts.headers, &user, None, parts.uri.path(), &body)?;
     let mut tx = user_tx(app, &user).await?;
-    // Names are serialized in canonical key order to replay existing Node requests.
-    let canonical = json!({"name":input.name,"slug":input.slug}).to_string();
-    let path = parts.uri.path();
-    let digest = ring::digest::digest(
-        &ring::digest::SHA256,
-        format!("POST -:{}\n{canonical}", path.to_ascii_lowercase()).as_bytes(),
-    );
-    let hash: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
-    if let Some(key) = key {
-        if !(8..=128).contains(&key.len())
-            || !key
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
-        {
-            return Err(Problem::InvalidInput(
-                "Idempotency-Key must be 8-128 characters of [A-Za-z0-9._:-].",
-                json!([issue("Idempotency-Key", "invalid format")]),
-            ));
-        }
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-            .bind(format!("idem:{user}:{key}"))
-            .execute(&mut *tx)
-            .await?;
-        if let Some(row)=sqlx::query("SELECT request_hash,status_code,response_body::text FROM idempotency_keys WHERE user_id=$1::text::uuid AND key=$2")
-            .bind(&user).bind(key).fetch_optional(&mut *tx).await? {
-            if row.try_get::<String,_>("request_hash")? != hash { return Err(Problem::KeyReuse); }
-            let status = StatusCode::from_u16(row.try_get::<i32,_>("status_code")?.try_into().map_err(|_|Problem::Internal)?).map_err(|_|Problem::Internal)?;
-            let body=serde_json::from_str(&row.try_get::<String,_>("response_body")?).map_err(|_|Problem::Internal)?;
-            tx.commit().await?;
-            return Ok((status,Entity(body)));
-        }
+    if let Some((status, item)) = key.replay(&mut tx).await? {
+        tx.commit().await?;
+        return Ok((status, Entity(item)));
     }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -170,16 +140,12 @@ async fn persist(app: &App, req: Request, id: &RequestId) -> Result<(StatusCode,
     let result = tenant_record(&mut tx, &tenant, "owner").await?;
     sqlx::query("INSERT INTO audit_events (tenant_id,actor_type,actor_id,action,resource_type,resource_id,correlation_id,event_metadata)
                  VALUES ($1::text::uuid,'human',$2::text::uuid,'tenant.created','tenant',$1::text::uuid,$3::text::uuid,$4::text::jsonb)")
-        .bind(&tenant).bind(&user).bind(&id.0).bind(&canonical).execute(&mut *tx).await?;
+        .bind(&tenant).bind(&user).bind(&id.0).bind(body.to_string()).execute(&mut *tx).await?;
     let payload = json!({"tenantId":tenant,"slug":input.slug,"correlationId":id.0,"actorId":user});
     sqlx::query("INSERT INTO outbox_events (tenant_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload)
                  VALUES ($1::text::uuid,'TenantCreated','tenant',$1::text::uuid,1,$2::text::jsonb)")
         .bind(&tenant).bind(payload.to_string()).execute(&mut *tx).await?;
-    if let Some(key) = key {
-        sqlx::query("INSERT INTO idempotency_keys (user_id,key,method,path,request_hash,status_code,response_body)
-                    VALUES ($1::text::uuid,$2,'POST',$3,$4,201,$5::text::jsonb)")
-            .bind(&user).bind(key).bind(path).bind(hash).bind(result.to_string()).execute(&mut *tx).await?;
-    }
+    key.store(&mut tx, &result).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Entity(result)))
 }
