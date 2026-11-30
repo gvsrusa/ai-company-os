@@ -14,7 +14,8 @@ import {
   TimelinePage,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import {
   call,
@@ -31,6 +32,7 @@ import {
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let worker: TestWorker;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -76,6 +78,7 @@ beforeAll(async () => {
   db = await createTestDatabase();
   api = await startApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, () => model);
+  native = await startNative(db.runtimeUrl);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -222,6 +225,7 @@ beforeAll(async () => {
   for (const [k, v] of Object.entries(ids)) if (!v) throw new Error(`setup failed for ${k}`);
 }, 120_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await worker.stop();
   await api.close();
   await db.drop();
@@ -403,10 +407,17 @@ describe('pending design reviews (WORK-001)', () => {
 });
 
 describe('project timeline (WORK-001)', () => {
-  const page = async (q = '') =>
-    TimelinePage.parse(
-      (await alice.get(`/v1/projects/${p.commerceProject}/timeline${q}`, h).expect(200)).body,
+  const page = async (q = '') => {
+    const path = `/v1/projects/${p.commerceProject}/timeline${q}`;
+    const [nest, rust] = await Promise.all(
+      [alice, client(native.publicUrl, 'alice@alpha.test')].map((who) =>
+        who.get(path, h).expect(200),
+      ),
     );
+    expect(rust.text).toBe(nest.text);
+    expect(rust.headers.etag).toBe(nest.headers.etag);
+    return TimelinePage.parse(rust.body);
+  };
 
   it('merges transitions, run state changes and capability decisions, newest first', async () => {
     const all = await page('?limit=100');
@@ -458,6 +469,17 @@ describe('project timeline (WORK-001)', () => {
         h,
       )
       .expect(400);
+    const rust = client(native.publicUrl, 'alice@alpha.test');
+    await rust
+      .get(
+        `/v1/projects/${p.analyticsProject}/timeline?cursor=${encodeURIComponent(first.nextCursor!)}`,
+        h,
+      )
+      .expect(400);
+    await rust.get(`/v1/projects/${p.commerceProject}/timeline?cursor=abc.def`, h).expect(400);
+    await client(native.publicUrl, 'bob@beta.test')
+      .get(`/v1/projects/${p.commerceProject}/timeline`, bh)
+      .expect(404);
     await alice.get(`/v1/projects/${p.commerceProject}/timeline?cursor=abc.def`, h).expect(400);
   });
 });

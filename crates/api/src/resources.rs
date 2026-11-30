@@ -14,6 +14,7 @@ pub mod objectives;
 pub mod people;
 pub mod pool;
 pub mod profiles;
+pub mod project_insights;
 pub mod required_checks;
 pub mod runs;
 pub mod secrets;

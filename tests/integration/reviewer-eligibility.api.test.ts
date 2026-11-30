@@ -9,7 +9,8 @@ import {
   WorkQueuePage,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -21,6 +22,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
 let dave: ApiClient; // member
@@ -40,10 +42,18 @@ const patch = (id: string, v: number, body: Record<string, unknown>, who = alice
   who.patch(`/v1/tasks/${id}`, body, ifm(v));
 const detail = async (id: string) =>
   TaskDetail.parse((await alice.get(`/v1/tasks/${id}`, h).expect(200)).body);
-const assignment = async (id: string, who = alice) =>
-  ReviewerAssignment.parse(
-    (await who.get(`/v1/tasks/${id}/reviewer-assignment`, h).expect(200)).body,
+const assignment = async (id: string, who = alice) => {
+  const user =
+    who === dave ? 'dave@alpha.test' : who === carol ? 'carol@alpha.test' : 'alice@alpha.test';
+  const path = `/v1/tasks/${id}/reviewer-assignment`;
+  const [nest, rust] = await Promise.all(
+    [who, client(native.publicUrl, user)].map(async (c) =>
+      ReviewerAssignment.parse((await c.get(path, h).expect(200)).body),
+    ),
   );
+  expect({ ...rust, observedAt: nest.observedAt }).toEqual(nest);
+  return rust;
+};
 const queue = async (who: ApiClient) =>
   WorkQueuePage.parse(
     (
@@ -73,6 +83,7 @@ function rejected(
 beforeAll(async () => {
   db = await createTestDatabase();
   api = await startApi(db);
+  native = await startNative(db.runtimeUrl);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -102,6 +113,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -159,6 +171,10 @@ describe('assigning a reviewer (ADR-0094)', () => {
     const c = ReviewerCandidates.parse(
       (await dave.get(`/v1/tenants/${tenant}/reviewer-candidates`).expect(200)).body,
     );
+    const picker = `/v1/tenants/${tenant}/reviewer-candidates`;
+    expect(
+      (await client(native.publicUrl, 'dave@alpha.test').get(picker).expect(200)).body,
+    ).toEqual(c);
     expect(c.roles).toEqual(['owner', 'admin', 'member']);
     const got = c.items.map((x) => x.userId);
     expect(got).toEqual(expect.arrayContaining([ids.alice, ids.dave, ids.bob]));
@@ -168,6 +184,9 @@ describe('assigning a reviewer (ADR-0094)', () => {
     const later = ReviewerCandidates.parse(
       (await alice.get(`/v1/tenants/${tenant}/reviewer-candidates`).expect(200)).body,
     );
+    expect(
+      (await client(native.publicUrl, 'alice@alpha.test').get(picker).expect(200)).body,
+    ).toEqual(later);
     expect(later.items.map((x) => x.userId)).not.toContain(ids.bob);
     await setState(ids.bob, 'active');
     // Another tenant's owner reads their own tenant only.
@@ -280,6 +299,9 @@ describe('a reviewer who loses eligibility (ADR-0094)', () => {
         [tenant, ids.dave],
       );
     }
+    await client(native.publicUrl, 'bob@beta.test')
+      .get(`/v1/tasks/${t.id}/reviewer-assignment`, bh)
+      .expect(404);
     await bob.get(`/v1/tasks/${t.id}/reviewer-assignment`, bh).expect(404);
     await alice.get(`/v1/tasks/${randomUUID()}/reviewer-assignment`, h).expect(404);
     await alice.get(`/v1/tasks/not-a-uuid/reviewer-assignment`, h).expect(400);
