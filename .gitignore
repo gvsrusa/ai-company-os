@@ -16,6 +16,7 @@ next-env.d.ts
 
 # Playwright MCP session output (accessibility snapshots, console logs, downloads)
 .playwright-mcp/
+.playwright-cli/
 
 # Enterprise UI screenshots are regenerated on demand (render.mjs, shoot.mjs, flows.mjs).
 docs/design/enterprise-ui-mockups/**/*.png
@@ -25,18 +26,4 @@ docs/design/enterprise-ui-implemented/*.png
 # Local agent tool state
 .lean-ctx/
 .superpowers/
-test-results-r8/
-test-results-r9/
-test-results-r10/
-test-results-r11/
-test-results-r12/
-test-results-r13/
-test-results-r14/
-test-results-r15/
-test-results-r16/
-test-results-r17/
-test-results-r18/
-test-results-r19/
-test-results-r20/
-test-results-r21/
-test-results-r22/
+/test-results-r[0-9]*/
