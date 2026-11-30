@@ -377,7 +377,11 @@ describe('vault: references', () => {
     ]);
     expect((await httpConnection(alice, 'missing', 'vault:NO_SUCH_SECRET')).status).toBe(400);
     expect((await httpConnection(alice, 'lowercase', 'vault:rest')).status).toBe(400);
-    const c = await httpConnection(alice, 'orders', 'vault:REST_TOKEN');
+    const c = await httpConnection(
+      client(native.publicUrl, 'alice@alpha.test'),
+      'orders',
+      'vault:REST_TOKEN',
+    );
     expect(c.status).toBe(201);
     expect(Connection.parse(c.body).credentialRef).toBe('vault:REST_TOKEN');
     ids.connection = c.body.id;
@@ -608,7 +612,11 @@ describe('integrity', () => {
     const c = await verify(ids.connection!);
     expect(c.status).toBe('failed');
     expect(c.lastError).toMatch(/secret REST_TOKEN was revoked/);
-    const refused = await httpConnection(alice, 'after-revoke', 'vault:REST_TOKEN');
+    const refused = await httpConnection(
+      client(native.publicUrl, 'alice@alpha.test'),
+      'after-revoke',
+      'vault:REST_TOKEN',
+    );
     expect(refused.status).toBe(400);
     expect(refused.body.errors).toEqual([
       { path: 'credentialRef', message: 'secret REST_TOKEN was revoked' },

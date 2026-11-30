@@ -1,4 +1,4 @@
-use super::{TenantScope, change::Change, input, scope, uuid_param, write::expected};
+use super::{TenantScope, Tx, change::Change, input, scope, uuid_param, write::expected};
 use crate::{
     App,
     http::{Entity, Problem, RequestId},
@@ -244,4 +244,58 @@ async fn mutate(
         Entity(body),
     )
         .into_response())
+}
+
+pub(super) async fn assert_references(
+    app: &App,
+    tx: &mut Tx,
+    tenant: &str,
+    company: &str,
+    references: &[(&str, Option<&str>)],
+) -> Result<(), Problem> {
+    let prefix = format!("T_{}_", tenant.replace('-', "").to_ascii_uppercase());
+    let mut errors = Vec::new();
+    for &(field, reference) in references {
+        let Some(reference) = reference else { continue };
+        let error = if let Some(name) = reference.strip_prefix("vault:") {
+            if app.keyring.is_none() {
+                return Err(Problem::StoreDisabled);
+            }
+            let status: Option<String> = sqlx::query_scalar(
+                "SELECT status FROM tenant_secrets WHERE company_id=$1::text::uuid AND name=$2",
+            )
+            .bind(company)
+            .bind(name)
+            .fetch_optional(&mut **tx)
+            .await?;
+            match status.as_deref() {
+                Some("active") => None,
+                Some(_) => Some(format!("secret {name} was revoked")),
+                None => Some(format!("no secret {name} in this company")),
+            }
+        } else if reference
+            .strip_prefix("env:")
+            .is_some_and(|name| name.starts_with(&prefix))
+            || std::env::var("SHARED_SECRET_REFS")
+                .unwrap_or_default()
+                .split(',')
+                .any(|r| r.trim() == reference)
+        {
+            None
+        } else {
+            Some("reference not permitted for this organization".into())
+        };
+        if let Some(msg) = error {
+            errors.push(issue(field, &msg));
+        }
+    }
+    if !errors.is_empty() {
+        return Err(Problem::SecretReferences(
+            format!(
+                "Secret references must be vault: secrets of this company, or env: references in this organization's namespace (env:{prefix}…) or shared by the operator."
+            ),
+            Value::Array(errors),
+        ));
+    }
+    Ok(())
 }

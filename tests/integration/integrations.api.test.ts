@@ -288,6 +288,69 @@ const approveAndExecute = async (id: string, status = 200) => {
 };
 
 describe('connections (INT-001)', () => {
+  it('creates and replays a connection on either server and returns matching validation problems', async () => {
+    const path = `/v1/companies/${p.company}/connections`;
+    const headers = { ...h, 'X-Request-Id': randomUUID() };
+    const credentialRef = secret(p.tenant, 'NATIVE_FIXTURE', 'fixture');
+    for (const input of [
+      {},
+      { displayName: ' ', config: { ghost: 1 } },
+      { displayName: 'x', provider: 'invalid' },
+      { displayName: 'X', provider: 'mcp', config: { other: true } },
+      { displayName: 'X', provider: 'http', config: [] },
+      {
+        displayName: 'X',
+        provider: 'http',
+        config: { baseUrl: 'bad', allowedPaths: ['ok', 5], extra: 1 },
+      },
+      { provider: 'github', displayName: 'Git', allowPrivateNetwork: true, extra: true },
+      { displayName: 'X', credentialRef: 'env:FOREIGN_REF', webhookSecretRef: 'env:UNSHARED_REF' },
+    ]) {
+      const before = await alice.post(path, input, headers).expect(400);
+      expect((await nativeAlice.post(path, input, headers).expect(400)).body).toEqual(before.body);
+    }
+    for (const [first, other] of [
+      [nativeAlice, alice],
+      [alice, nativeAlice],
+    ] as const) {
+      const key = { ...h, 'Idempotency-Key': randomUUID() };
+      const created = await first
+        .post(path, { displayName: '  Portable  ', credentialRef }, key)
+        .expect(201);
+      const replay = await other
+        .post(
+          path,
+          {
+            provider: 'github',
+            displayName: 'Portable',
+            credentialRef,
+            config: {},
+            webhookSecretRef: null,
+            allowPrivateNetwork: false,
+          },
+          key,
+        )
+        .expect(201);
+      expect(replay.body).toEqual(created.body);
+      expect(replay.headers.etag).toBe(created.headers.etag);
+      await other.post(path, { displayName: 'Changed', credentialRef }, key).expect(422);
+    }
+    const registration = {
+      provider: 'mcp',
+      alias: 'raced-registration',
+      displayName: 'Concurrent MCP',
+      config: { endpointUrl: 'https://example.test/mcp' },
+    };
+    const raced = await Promise.all([
+      alice.post(path, registration, h),
+      nativeAlice.post(path, registration, h),
+    ]);
+    expect(raced.map((r) => r.status).sort()).toEqual([201, 409]);
+    expect(raced.find((r) => r.status === 409)?.body.detail).toBe(
+      'This company already has a connection named raced-registration.',
+    );
+  });
+
   it('validates kind-specific config and keeps GitHub as the default kind', async () => {
     const gh = Connection.parse(
       (
@@ -305,7 +368,7 @@ describe('connections (INT-001)', () => {
       config: { baseUrl: `${rest.url}/api` },
     }).expect(400);
     expect(bad.body.errors.map((e: { path: string }) => e.path)).toContain('config.allowedPaths');
-    const noAlias = await create(alice, {
+    const noAlias = await create(nativeAlice, {
       provider: 'mcp',
       displayName: 'Docs',
       config: { endpointUrl: mcp.url },
@@ -334,7 +397,7 @@ describe('connections (INT-001)', () => {
       credentialRef: secret(p.tenant, 'ORDERS_TOKEN', 'orders-token-123'),
       allowPrivateNetwork: true,
     };
-    await create(carol, body).expect(403);
+    await create(nativeCarol, body).expect(403);
     await create(dave, body).expect(403);
     const c = Connection.parse((await create(alice, body).expect(201)).body);
     ids.http = c.id;
@@ -392,7 +455,8 @@ describe('connections (INT-001)', () => {
     await alice.post(`/v1/connections/${c.id}/revoke`, {}, ifm(c.version + 1)).expect(412);
     await dave.post(`/v1/connections/${c.id}/revoke`, {}, ifm(c.version)).expect(403);
     const r = Connection.parse(
-      (await alice.post(`/v1/connections/${c.id}/revoke`, {}, ifm(c.version)).expect(200)).body,
+      (await nativeAlice.post(`/v1/connections/${c.id}/revoke`, {}, ifm(c.version)).expect(200))
+        .body,
     );
     expect(r.status).toBe('revoked');
     expect(r.revokedAt).not.toBeNull();
@@ -430,9 +494,24 @@ describe('MCP tool gateway and scoped REST tool (INT-005)', () => {
     await carol
       .put(`/v1/connections/${ids.http}/tool-policy`, { readOnlyTools: [] }, ifm(2))
       .expect(409);
+    const same = { ...ifm(v.version), 'X-Request-Id': randomUUID() };
+    for (const input of [
+      { readOnlyTools: ['ghost', 'ghost'] },
+      { readOnlyTools: ['?', 1], extra: true },
+    ]) {
+      const original = await carol.put(path, input, same).expect(400);
+      expect((await nativeCarol.put(path, input, same).expect(400)).body).toEqual(original.body);
+    }
     const set = Connection.parse(
-      (await carol.put(path, { readOnlyTools: ['echo'] }, ifm(v.version)).expect(200)).body,
+      (await nativeCarol.put(path, { readOnlyTools: ['echo', 'echo'] }, ifm(v.version)).expect(200))
+        .body,
     );
+    const connections = `/v1/companies/${p.company}/connections`;
+    const list = await alice.get(connections, h).expect(200);
+    const rust = await nativeAlice.get(connections, h).expect(200);
+    expect(rust.body).toEqual(list.body);
+    expect(rust.headers.etag).toBe(list.headers.etag);
+    await nativeAlice.get(connections, { ...h, 'If-None-Match': list.headers.etag }).expect(304);
     expect(set.tools.map((t) => [t.name, t.readOnly])).toEqual([
       ['echo', true],
       ['create_ticket', false],
@@ -1166,11 +1245,18 @@ describe('tenant isolation on every new route', () => {
             ? await bob.put(path, b, ifm(1, bh))
             : await bob.post(path, b, ifm(1, bh));
       expect([path, r.status]).toEqual([path, 404]);
-      if (path.includes('event-subscriptions')) {
+      if (
+        path.includes('event-subscriptions') ||
+        path.endsWith('/connections') ||
+        path.endsWith('/tool-policy') ||
+        path === `/v1/connections/${ids.http}/revoke`
+      ) {
         const res =
           method === 'get'
             ? await nativeBob.get(path, bh)
-            : await nativeBob.post(path, b, ifm(1, bh));
+            : method === 'put'
+              ? await nativeBob.put(path, b, ifm(1, bh))
+              : await nativeBob.post(path, b, ifm(1, bh));
         expect([path, res.status]).toEqual([path, 404]);
       }
     }

@@ -1,27 +1,16 @@
 use crate::{
-    App,
     http::Problem,
-    resources::{Tx, input, valid_dto_uuid},
+    resources::{
+        input,
+        integration_input::{http_url, secret_ref, string},
+        valid_dto_uuid,
+    },
     tenants::{issue, type_name},
 };
 use axum::extract::Request;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use url::Url;
-
-fn string<'a>(field: &str, value: Option<&'a Value>, errors: &mut Vec<Value>) -> Option<&'a str> {
-    if let Some(s) = value.and_then(Value::as_str) {
-        return Some(s);
-    }
-    errors.push(issue(
-        field,
-        &format!(
-            "Invalid input: expected string, received {}",
-            type_name(value)
-        ),
-    ));
-    None
-}
 
 pub(super) fn creation(req: &Request) -> Result<Value, Problem> {
     let obj = input::object(req)?;
@@ -75,42 +64,8 @@ pub(super) fn creation(req: &Request) -> Result<Value, Problem> {
             ),
         ));
     }
-    let target = string("targetUrl", obj.get("targetUrl"), &mut errors);
-    if let Some(s) = target {
-        if s.encode_utf16().count() > 500 {
-            errors.push(issue(
-                "targetUrl",
-                "Too big: expected string to have <=500 characters",
-            ));
-        }
-        if !Url::parse(s).is_ok_and(|u| {
-            matches!(u.scheme(), "https" | "http")
-                && u.username().is_empty()
-                && u.password().is_none_or(str::is_empty)
-                && u.query().is_none_or(str::is_empty)
-                && u.fragment().is_none_or(str::is_empty)
-        }) {
-            errors.push(issue(
-                "targetUrl",
-                "must be an http(s) URL without credentials, query or fragment",
-            ));
-        }
-    }
-    let reference = string("secretRef", obj.get("secretRef"), &mut errors);
-    if let Some(r) = reference
-        && !r.split_once(':').is_some_and(|(scheme, n)| {
-            matches!(scheme, "env" | "vault")
-                && (3..=64).contains(&n.len())
-                && n.as_bytes()[0].is_ascii_uppercase()
-                && n.bytes()
-                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
-        })
-    {
-        errors.push(issue(
-            "secretRef",
-            "must be a secret reference like env:GITHUB_TOKEN or vault:GITHUB_TOKEN",
-        ));
-    }
+    let target = http_url("targetUrl", obj.get("targetUrl"), &mut errors);
+    let reference = secret_ref("secretRef", obj.get("secretRef"), &mut errors);
     input::check_keys(
         obj,
         &["name", "eventTypes", "targetUrl", "secretRef"],
@@ -136,53 +91,6 @@ pub(super) fn redelivery(req: &Request) -> Result<Value, Problem> {
     } else {
         Err(input::invalid(errors))
     }
-}
-
-pub(super) async fn assert_reference(
-    app: &App,
-    tx: &mut Tx,
-    tenant: &str,
-    company: &str,
-    reference: &str,
-) -> Result<(), Problem> {
-    let prefix = format!("T_{}_", tenant.replace('-', "").to_ascii_uppercase());
-    let error = if let Some(name) = reference.strip_prefix("vault:") {
-        if app.keyring.is_none() {
-            return Err(Problem::StoreDisabled);
-        }
-        let status: Option<String> = sqlx::query_scalar(
-            "SELECT status FROM tenant_secrets WHERE company_id=$1::text::uuid AND name=$2",
-        )
-        .bind(company)
-        .bind(name)
-        .fetch_optional(&mut **tx)
-        .await?;
-        match status.as_deref() {
-            Some("active") => None,
-            Some(_) => Some(format!("secret {name} was revoked")),
-            None => Some(format!("no secret {name} in this company")),
-        }
-    } else if reference
-        .strip_prefix("env:")
-        .is_some_and(|name| name.starts_with(&prefix))
-        || std::env::var("SHARED_SECRET_REFS")
-            .unwrap_or_default()
-            .split(',')
-            .any(|r| r.trim() == reference)
-    {
-        None
-    } else {
-        Some("reference not permitted for this organization".into())
-    };
-    if let Some(msg) = error {
-        return Err(Problem::SecretReferences(
-            format!(
-                "Secret references must be vault: secrets of this company, or env: references in this organization's namespace (env:{prefix}…) or shared by the operator."
-            ),
-            json!([issue("secretRef", &msg)]),
-        ));
-    }
-    Ok(())
 }
 
 pub(super) fn target(value: &str, allow_loopback: bool) -> Result<(), Problem> {

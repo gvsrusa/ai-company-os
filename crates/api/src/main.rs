@@ -282,6 +282,7 @@ async fn main() -> Result<()> {
         .merge(resources::pool::router())
         .merge(resources::notifications::router())
         .merge(resources::subscriptions::router())
+        .merge(resources::connections::router())
         .route(
             "/v1/artifacts/{artifact_id}",
             get(resources::artifacts::read),

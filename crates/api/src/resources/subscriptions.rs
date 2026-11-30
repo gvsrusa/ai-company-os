@@ -164,7 +164,14 @@ async fn create_response(
     }
     super::ensure_company(&mut ctx.tx, &key).await?;
     let reference = data["secretRef"].as_str().ok_or(Problem::Internal)?;
-    validation::assert_reference(app, &mut ctx.tx, &ctx.tenant, &key, reference).await?;
+    super::secrets::assert_references(
+        app,
+        &mut ctx.tx,
+        &ctx.tenant,
+        &key,
+        &[("secretRef", Some(reference))],
+    )
+    .await?;
     let target = data["targetUrl"].as_str().ok_or(Problem::Internal)?;
     validation::target(target, app.loopback_integrations)?;
     let types: Vec<String> =
