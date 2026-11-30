@@ -60,7 +60,7 @@ pub(super) async fn locked_invalidation(tx: &mut Tx, d: &Value) -> Result<Option
     Ok(inv["key"].as_str().map(String::from))
 }
 
-pub(super) async fn view(tx: &mut Tx, d: &Value) -> Result<Value, Problem> {
+pub(in crate::resources) async fn view(tx: &mut Tx, d: &Value) -> Result<Value, Problem> {
     if d["environment"] == "staging" {
         let id = d["id"].as_str().ok_or(Problem::Internal)?;
         let now = Decision::read(tx, id, false).await?;

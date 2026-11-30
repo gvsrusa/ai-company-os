@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { createDecipheriv, createECDH, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -35,6 +36,7 @@ import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runt
  * against a local push-service stand-in.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let worker: TestWorker;
 let relayDb: Kysely<DB>;
@@ -145,7 +147,9 @@ const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const getDraft = async (id: string, c: ApiClient = alice) =>
   PlanDraft.parse((await c.get(`/v1/plan-drafts/${id}`, h).expect(200)).body);
 const queue = async (c: ApiClient) => {
-  const r = await c.get(`/v1/tenants/${tenant}/work-queue?kind=plan_ready&limit=100`);
+  const r = await c
+    .at(native.publicUrl)
+    .get(`/v1/tenants/${tenant}/work-queue?kind=plan_ready&limit=100`);
   // A suspended member is refused the tenant entirely: they have no queue.
   if (r.status === 403 || r.status === 404) return [];
   expect(r.status).toBe(200);
@@ -307,6 +311,7 @@ beforeAll(async () => {
   const vapid = createECDH('prime256v1');
   vapid.generateKeys();
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     taskQueue,
     env: {
@@ -407,6 +412,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await worker?.stop();
   await relayDb?.destroy();
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   push.server?.close();

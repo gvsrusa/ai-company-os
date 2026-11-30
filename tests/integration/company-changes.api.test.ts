@@ -252,7 +252,12 @@ afterAll(async () => {
 describe('company changes since (ADR-0110)', () => {
   it('shows a failed run, its recovery and the acceptance in order while My Work is empty', async () => {
     const queue = WorkQueuePage.parse(
-      (await alice.get(`/v1/tenants/${tenant}/work-queue?company=${p.company}`).expect(200)).body,
+      (
+        await alice
+          .at(native.publicUrl)
+          .get(`/v1/tenants/${tenant}/work-queue?company=${p.company}`)
+          .expect(200)
+      ).body,
     );
     expect(
       queue.items.filter(

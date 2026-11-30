@@ -96,6 +96,7 @@ async function queue(who: ApiClient, project?: string, headers = h) {
   const q = new URLSearchParams({ kind: 'knowledge_correction', limit: '100' });
   if (project) q.set('project', project);
   const r = await who
+    .at(native.publicUrl)
     .get(`/v1/tenants/${headers['X-Tenant-Id']}/work-queue?${q.toString()}`, headers)
     .expect(200);
   return WorkQueuePage.parse(r.body).items;

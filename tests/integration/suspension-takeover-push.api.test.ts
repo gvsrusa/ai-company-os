@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { createDecipheriv, createECDH, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -30,6 +31,7 @@ import { createTenant, startApi, type ApiClient, type TestApi } from '../support
  * outbox relay and the push sender.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin
@@ -128,6 +130,7 @@ const queue = async (who: ApiClient, kind?: string, t = tenant) =>
   WorkQueuePage.parse(
     (
       await who
+        .at(native.publicUrl)
         .get(`/v1/tenants/${t}/work-queue?limit=100${kind ? `&kind=${kind}` : ''}`)
         .expect(200)
     ).body,
@@ -255,6 +258,7 @@ beforeAll(async () => {
   const vapid = createECDH('prime256v1');
   vapid.generateKeys();
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     env: {
       VAPID_PUBLIC_KEY: vapid.getPublicKey().toString('base64url'),
@@ -325,6 +329,7 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => {
   await relayDb?.destroy();
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   push.server?.close();

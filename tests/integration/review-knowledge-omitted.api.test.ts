@@ -227,6 +227,7 @@ const queueHas = async (versionId: string) => {
   const queue = WorkQueuePage.parse(
     (
       await alice
+        .at(native.publicUrl)
         .get(`/v1/tenants/${tenant}/work-queue?kind=knowledge_correction&limit=100`, h)
         .expect(200)
     ).body,

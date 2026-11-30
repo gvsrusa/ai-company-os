@@ -234,6 +234,7 @@ describe('accepting rechecks the reviewed run’s corrected knowledge (ADR-0186)
     const queue = WorkQueuePage.parse(
       (
         await alice
+          .at(native.publicUrl)
           .get(`/v1/tenants/${tenant}/work-queue?kind=knowledge_correction&limit=100`, h)
           .expect(200)
       ).body,
@@ -252,6 +253,7 @@ describe('accepting rechecks the reviewed run’s corrected knowledge (ADR-0186)
     const queue = WorkQueuePage.parse(
       (
         await alice
+          .at(native.publicUrl)
           .get(`/v1/tenants/${tenant}/work-queue?kind=knowledge_correction&limit=100`, h)
           .expect(200)
       ).body,

@@ -1,11 +1,9 @@
 import { z } from 'zod';
 import {
-  danglingRefs,
-  externalRefs,
   isObj,
   own,
   resolveLocal,
-  sizeErrors,
+  preflight,
   type Obj,
 } from './json-pointer.js';
 import { contractDigest } from './digest.js';
@@ -510,21 +508,9 @@ export async function validateContract(
       : r;
   }
   if (!isObj(doc)) return { ok: false, errors: ['contract must be a JSON object'] };
-  const size = sizeErrors(doc);
-  if (size.length) return { ok: false, errors: size };
   try {
-    const ext = externalRefs(doc);
-    if (ext.length)
-      return {
-        ok: false,
-        errors: ext.slice(0, 10).map((r) => `external $ref not allowed (${r})`),
-      };
-    const dangling = danglingRefs(doc);
-    if (dangling.length)
-      return {
-        ok: false,
-        errors: dangling.slice(0, 10).map((r) => `$ref does not resolve in the document (${r})`),
-      };
+    const errors = preflight(doc, true);
+    if (errors.length) return { ok: false, errors };
     const r = protocol === 'asyncapi' ? validateAsyncApi(doc) : validateEventSchema(doc);
     if (r.ok && r.operations.length > MAX_OPERATIONS)
       return { ok: false, errors: [`too many operations (max ${MAX_OPERATIONS})`] };

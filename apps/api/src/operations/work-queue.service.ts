@@ -1,3 +1,4 @@
+import { workQueuePage, workQueueSourceKinds } from '@aicos/backend-native';
 import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely, type Transaction } from 'kysely';
 import type { z } from 'zod';
@@ -43,21 +44,8 @@ type Query = z.infer<typeof WorkQueueQuery>;
 type Kind = NonNullable<Query['kind']>;
 const iso = (d: Date) => d.toISOString();
 
-/**
- * ADR-0138: kinds that compete for one slot of the same record, in the order `collect` adds them
- * (the first wins). Reading one kind reads the kinds before it in its slot, so a filtered list and
- * the one-record lookup show the item the unfiltered list shows, never one it replaced. Every
- * other kind has a slot of its own.
- */
-const SLOTS: readonly (readonly Kind[])[] = [
-  ['task_review', 'failed_run', 'blocked_task', 'failed_handoff', 'rework_requested'],
-  ['plan_ready', 'plan_failed'],
-];
-const slotKinds = (kind: Kind | undefined): ReadonlySet<Kind> | null => {
-  if (!kind) return null;
-  const slot = SLOTS.find((s) => s.includes(kind));
-  return new Set(slot ? slot.slice(0, slot.indexOf(kind) + 1) : [kind]);
-};
+const slotKinds = (kind: Kind | undefined): ReadonlySet<string> | null =>
+  kind ? new Set(workQueueSourceKinds(kind)) : null;
 
 /** The queue's total order: oldest waiting first, then record id, then kind (ADR-0138). */
 interface Position {
@@ -65,11 +53,24 @@ interface Position {
   id: string;
   k: string;
 }
-const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-const byQueueOrder = (a: Item, b: Item | Position) =>
-  cmp(a.waitingSince, 'ts' in b ? b.ts : b.waitingSince) ||
-  cmp(a.record.id, 'ts' in b ? b.id : b.record.id) ||
-  cmp(a.kind, 'ts' in b ? b.k : b.kind);
+function selectPage(
+  items: Item[],
+  kind: Kind | undefined,
+  after: Position | undefined,
+  limit: number,
+) {
+  const keys = items.map((i) => ({
+    ts: i.waitingSince,
+    id: i.record.id,
+    k: i.kind,
+    recordType: i.record.type,
+  }));
+  return workQueuePage(keys, kind, after, limit).map((index) => {
+    const item = items[index];
+    if (!item) throw new Error('The queue returned an index outside its input.');
+    return item;
+  });
+}
 const position = (v: unknown): Position => {
   const p = v as Partial<Position> | null;
   if (
@@ -180,8 +181,7 @@ export class WorkQueueService {
     // may share a record (ADR-0089, ADR-0094, ADR-0117, ADR-0130) and then a timestamp, so the
     // kind breaks the tie. The continuation and the page limit apply after eligibility and
     // de-duplication: a source query cannot drop the item that wins a shared slot.
-    const filtered = items.filter((i) => !q.kind || i.kind === q.kind).sort(byQueueOrder);
-    const rest = after ? filtered.filter((i) => byQueueOrder(i, after) > 0) : filtered;
+    const rest = selectPage(items, q.kind, after, q.limit);
     const page = rest.slice(0, q.limit);
     const last = page.at(-1);
     return {
@@ -211,7 +211,14 @@ export class WorkQueueService {
     recordId: string,
   ): Promise<Item | null> {
     const items = await this.collect(scope, callerRole, slotKinds(kind), { rid: recordId });
-    return items.find((i) => i.kind === kind && i.record.id === recordId) ?? null;
+    return (
+      selectPage(
+        items.filter((i) => i.record.id === recordId),
+        kind,
+        undefined,
+        1,
+      )[0] ?? null
+    );
   }
 
   /**
@@ -223,7 +230,7 @@ export class WorkQueueService {
   private async collect(
     scope: TenantScope,
     callerRole: Role,
-    kinds: ReadonlySet<Kind> | null,
+    kinds: ReadonlySet<string> | null,
     f: { rid?: string; company?: string | undefined; project?: string | undefined },
   ): Promise<Item[]> {
     const { rid } = f;
@@ -238,7 +245,7 @@ export class WorkQueueService {
         )
       : [];
     return withTenantTx(this.db, scope, async (trx) => {
-      const out = new Map<string, Item>();
+      const out: Item[] = [];
       const companies = new Map(
         (
           await trx
@@ -270,24 +277,7 @@ export class WorkQueueService {
         const name = companies.get(companyId);
         if (name === undefined) return;
         if (f.project && projectId !== f.project) return;
-        // A staging invalidation (ADR-0089) is its own item beside the deployment's check item.
-        // So is an unavailable reviewer (ADR-0094) beside the same task's other items.
-        const prefix =
-          it.kind === 'staging_invalidated'
-            ? 'staging:'
-            : it.kind === 'reviewer_unavailable'
-              ? 'reviewer:'
-              : it.kind === 'capability_question'
-                ? 'question:'
-                : it.kind === 'capability_question_stranded'
-                  ? 'stranded-question:'
-                  : // ADR-0174: an expired authorization is its own item beside the task's others.
-                    it.kind === 'authorization_expired'
-                    ? 'authorization:'
-                    : '';
-        const key = `${prefix}${it.record.type}:${it.record.id}`;
-        if (!out.has(key))
-          out.set(key, { ...it, company: { id: companyId, name }, project: project(projectId) });
+        out.push({ ...it, company: { id: companyId, name }, project: project(projectId) });
       };
 
       // ---- approvals the caller can decide
@@ -766,7 +756,7 @@ export class WorkQueueService {
           );
         }
 
-      if (!can(callerRole, 'task.review')) return [...out.values()];
+      if (!can(callerRole, 'task.review')) return out;
 
       // ---- task reviews: whoever the one review rule lets accept them (ADR-0061)
       if (want('task_review')) {
@@ -1022,7 +1012,7 @@ export class WorkQueueService {
             r.projectId,
           );
         }
-      return [...out.values()];
+      return out;
     });
   }
 }

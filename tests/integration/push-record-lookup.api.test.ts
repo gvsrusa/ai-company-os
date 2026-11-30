@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { createECDH } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { pino } from 'pino';
@@ -29,6 +30,7 @@ import { browser, startPushReceiver, type PushReceiver } from '../support/push-r
  * work assigned to Dave long ago.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let relayDb: Kysely<DB>;
 let push: PushReceiver;
@@ -132,6 +134,7 @@ beforeAll(async () => {
   const vapid = createECDH('prime256v1');
   vapid.generateKeys();
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     env: {
       VAPID_PUBLIC_KEY: vapid.getPublicKey().toString('base64url'),
@@ -187,6 +190,7 @@ beforeAll(async () => {
 }, 180_000);
 afterAll(async () => {
   await relayDb?.destroy();
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   await push?.close();
@@ -217,6 +221,7 @@ describe('an eligible record past position 2,000', () => {
       const page = WorkQueuePage.parse(
         (
           await dave
+            .at(native.publicUrl)
             .get(
               `/v1/tenants/${tenant}/work-queue?kind=task_review&limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
             )

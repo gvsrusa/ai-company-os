@@ -53,7 +53,12 @@ const me = async (c: ApiClient) => (await c.get('/v1/me').expect(200)).body.id a
 
 const queue = async (c: ApiClient) =>
   WorkQueuePage.parse(
-    (await c.get(`/v1/tenants/${tenant}/work-queue?kind=plan_ready&limit=100`).expect(200)).body,
+    (
+      await c
+        .at(native.publicUrl)
+        .get(`/v1/tenants/${tenant}/work-queue?kind=plan_ready&limit=100`)
+        .expect(200)
+    ).body,
   ).items;
 const itemFor = async (c: ApiClient, draftId: string) =>
   (await queue(c)).find((i) => i.record.id === draftId);

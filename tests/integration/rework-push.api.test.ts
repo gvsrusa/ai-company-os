@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { createECDH, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { pino } from 'pino';
@@ -35,6 +36,7 @@ import { expectQueueParity } from '../support/queue-parity.js';
  * directly; every decision under test goes through the public API.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let relayDb: Kysely<DB>;
 let push: PushReceiver;
@@ -179,6 +181,7 @@ beforeAll(async () => {
   const vapid = createECDH('prime256v1');
   vapid.generateKeys();
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     taskQueue,
     env: {
@@ -230,6 +233,7 @@ beforeAll(async () => {
 }, 180_000);
 afterAll(async () => {
   await relayDb?.destroy();
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   await push?.close();
@@ -290,7 +294,9 @@ describe('requested rework reaches the person who starts it (ADR-0117)', () => {
     expect((await detail(r.id)).task.state).toBe('ready');
     expect((await rows(subs.dave))[0]).toMatchObject({ status: 'sent', attempts: 1 });
     expect(await sender().runOnce()).toMatchObject({ claimed: 0 });
-    expect((await expectQueueParity(api, db, tenant)).rework_requested).toBeGreaterThan(0);
+    expect(
+      (await expectQueueParity(api, db, tenant, native.publicUrl)).rework_requested,
+    ).toBeGreaterThan(0);
   });
 
   it('a replayed event plans nothing new, and two racing senders make one HTTP attempt', async () => {

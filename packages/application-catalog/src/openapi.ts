@@ -1,5 +1,5 @@
 import { validate } from '@readme/openapi-parser';
-import { externalRefs, sizeErrors } from './json-pointer.js';
+import { preflight } from './json-pointer.js';
 
 export interface ContractOperation {
   method: string;
@@ -27,11 +27,8 @@ export async function validateOpenApi(doc: unknown): Promise<ContractCheck> {
   if (typeof d.openapi !== 'string' || !/^3\.(0|1)\.\d+$/.test(d.openapi)) {
     return { ok: false, errors: ['only OpenAPI 3.0.x and 3.1.x documents are supported'] };
   }
-  const size = sizeErrors(doc);
-  if (size.length) return { ok: false, errors: size };
-  const ext = externalRefs(doc);
-  if (ext.length)
-    return { ok: false, errors: ext.slice(0, 10).map((r) => `external $ref not allowed (${r})`) };
+  const errors = preflight(doc, false);
+  if (errors.length) return { ok: false, errors };
 
   let result: { valid: boolean; errors?: { message: string }[] };
   try {

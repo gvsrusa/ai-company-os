@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { createECDH, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { pino, type Logger } from 'pino';
@@ -40,6 +41,7 @@ import { expectQueueParity } from '../support/queue-parity.js';
  * under test goes through the public API.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let relayDb: Kysely<DB>;
 let push: PushReceiver;
@@ -160,6 +162,7 @@ beforeAll(async () => {
   const vapid = createECDH('prime256v1');
   vapid.generateKeys();
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     env: {
       VAPID_PUBLIC_KEY: vapid.getPublicKey().toString('base64url'),
@@ -291,6 +294,7 @@ beforeAll(async () => {
 }, 300_000);
 afterAll(async () => {
   await relayDb?.destroy();
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   await push?.close();
@@ -342,8 +346,10 @@ describe('the one-record approval lookup matches the approval center and the que
       'gated_action',
     ])
       expect(kinds).toContain(k);
-    expect((await expectQueueParity(api, db, tenant)).approval).toBeGreaterThan(BACKLOG);
-    expect((await expectQueueParity(api, db, solo)).approval).toBe(1);
+    expect((await expectQueueParity(api, db, tenant, native.publicUrl)).approval).toBeGreaterThan(
+      BACKLOG,
+    );
+    expect((await expectQueueParity(api, db, solo, native.publicUrl)).approval).toBe(1);
   }, 600_000);
 
   it('separation of duties and the sole-approver policy: who is offered which request', async () => {

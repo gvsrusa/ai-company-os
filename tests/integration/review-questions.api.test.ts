@@ -111,8 +111,12 @@ const list = async (taskId: string, who = carol) => {
 };
 const queue = async (who: ApiClient) =>
   WorkQueuePage.parse(
-    (await who.get(`/v1/tenants/${tenant}/work-queue?kind=review_question&limit=100`).expect(200))
-      .body,
+    (
+      await who
+        .at(native.publicUrl)
+        .get(`/v1/tenants/${tenant}/work-queue?kind=review_question&limit=100`)
+        .expect(200)
+    ).body,
   ).items;
 const answer = (id: string, text: string, who = dave) =>
   nativeFor(who).post(`/v1/review-questions/${id}/answer`, { answer: text }, h);
@@ -204,7 +208,7 @@ describe('a second opinion during review (ADR-0163)', () => {
     );
     expect(await queue(carol)).toEqual([]);
     expect(await queue(alice)).toEqual([]);
-    expect((await expectQueueParity(api, db, tenant)).review_question).toBe(1);
+    expect((await expectQueueParity(api, db, tenant, native.publicUrl)).review_question).toBe(1);
 
     // Another user (even an owner) cannot answer; the teammate answers once.
     await answer(q.id, 'Mine now', alice).expect(403);

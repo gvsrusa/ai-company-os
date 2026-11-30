@@ -39,8 +39,9 @@ const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const me = async (c: ApiClient) => (await c.get('/v1/me').expect(200)).body.id as string;
 
 const queue = async (who: ApiClient, t = tenant) =>
-  WorkQueuePage.parse((await who.get(`/v1/tenants/${t}/work-queue?limit=100`).expect(200)).body)
-    .items;
+  WorkQueuePage.parse(
+    (await who.at(native.publicUrl).get(`/v1/tenants/${t}/work-queue?limit=100`).expect(200)).body,
+  ).items;
 const questionFor = async (who: ApiClient, requestId: string) =>
   (await queue(who)).filter((i) => i.kind === 'capability_question' && i.record.id === requestId);
 const get = async (id: string) =>
@@ -241,7 +242,9 @@ describe('handing off a provider question (ADR-0125)', () => {
     // Only the holder answers.
     await act(dave, id, v + 1, 'clarified', 'EUR').expect(403);
     await act(alice, id, v + 1, 'clarified', 'EUR').expect(403);
-    expect((await expectQueueParity(api, db, tenant)).capability_question).toBeGreaterThan(0);
+    expect(
+      (await expectQueueParity(api, db, tenant, native.publicUrl)).capability_question,
+    ).toBeGreaterThan(0);
     await act(carol, id, v + 1, 'clarified', 'EUR, rounded half up').expect(200);
     const answered = await get(id);
     expect(answered.state).toBe('triage');
@@ -451,7 +454,9 @@ describe('handing off a provider question (ADR-0125)', () => {
       mayRecover: false,
     });
     await act(dave, id, (await get(id)).version, 'clarified', 'mine').expect(403);
-    expect((await expectQueueParity(api, db, tenant)).capability_question).toBeGreaterThan(0);
+    expect(
+      (await expectQueueParity(api, db, tenant, native.publicUrl)).capability_question,
+    ).toBeGreaterThan(0);
     // Carol may hand it back.
     await assign(carol, id, (await get(id)).version, q, ids.dave, 'He is back').expect(200);
     expect(await questionFor(dave, id)).toHaveLength(1);

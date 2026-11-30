@@ -38,7 +38,10 @@ const tasks: Record<string, string> = {};
 const ifm = (v: number | string, base = h) => ({ ...base, 'If-Match': `"${v}"` });
 const me = async (c: ApiClient) => (await c.get('/v1/me').expect(200)).body.id as string;
 const queue = async (who: ApiClient, query = '') =>
-  WorkQueuePage.parse((await who.get(`/v1/tenants/${tenant}/work-queue${query}`).expect(200)).body);
+  WorkQueuePage.parse(
+    (await who.at(native.publicUrl).get(`/v1/tenants/${tenant}/work-queue${query}`).expect(200))
+      .body,
+  );
 const usage = async (month: string, who = rustAlice) =>
   MonthlyUsage.parse(
     (await who.get(`/v1/tenants/${tenant}/usage?month=${month}`).expect(200)).body,
@@ -330,8 +333,11 @@ describe('work queue (ADR-0051)', () => {
     expect(pr.items.map((i) => i.record.id).sort()).toEqual(
       [tasks.reviewAny, tasks.blocked].sort(),
     );
-    await alice.get(`/v1/tenants/${tenant}/work-queue?kind=everything`).expect(400);
-    await alice.get(`/v1/tenants/${tenant}/work-queue?owner=me`).expect(400);
+    await alice
+      .at(native.publicUrl)
+      .get(`/v1/tenants/${tenant}/work-queue?kind=everything`)
+      .expect(400);
+    await alice.at(native.publicUrl).get(`/v1/tenants/${tenant}/work-queue?owner=me`).expect(400);
   });
 
   it('pages with a cursor bound to the filters', async () => {
@@ -351,6 +357,7 @@ describe('work queue (ADR-0051)', () => {
     expect(new Set(seen).size).toBe(5);
     const first = await queue(alice, '?limit=2');
     const r = await alice
+      .at(native.publicUrl)
       .get(
         `/v1/tenants/${tenant}/work-queue?limit=2&kind=approval&cursor=${encodeURIComponent(first.nextCursor!)}`,
       )
@@ -359,14 +366,14 @@ describe('work queue (ADR-0051)', () => {
   });
 
   it('is not disclosed to another tenant or to a suspended member', async () => {
-    await bob.get(`/v1/tenants/${tenant}/work-queue`).expect(404);
-    await api.anon.get(`/v1/tenants/${tenant}/work-queue`).expect(401);
+    await bob.at(native.publicUrl).get(`/v1/tenants/${tenant}/work-queue`).expect(404);
+    await api.anon.at(native.publicUrl).get(`/v1/tenants/${tenant}/work-queue`).expect(401);
     await db.su.query(
       `UPDATE memberships SET state = 'suspended' WHERE user_id = $1 AND tenant_id = $2`,
       [ids.dave, tenant],
     );
     try {
-      await dave.get(`/v1/tenants/${tenant}/work-queue`).expect(404);
+      await dave.at(native.publicUrl).get(`/v1/tenants/${tenant}/work-queue`).expect(404);
     } finally {
       await db.su.query(
         `UPDATE memberships SET state = 'active' WHERE user_id = $1 AND tenant_id = $2`,

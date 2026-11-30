@@ -216,8 +216,12 @@ const setOnCall = async (userId: string | null) => {
 };
 const items = async (who: ApiClient, t = p.tenant) =>
   WorkQueuePage.parse(
-    (await who.get(`/v1/tenants/${t}/work-queue?kind=staging_invalidated&limit=100`).expect(200))
-      .body,
+    (
+      await who
+        .at(native.publicUrl)
+        .get(`/v1/tenants/${t}/work-queue?kind=staging_invalidated&limit=100`)
+        .expect(200)
+    ).body,
   ).items;
 
 beforeAll(async () => {
@@ -419,7 +423,12 @@ describe('a live release whose staging evidence was invalidated (ADR-0089)', () 
     expect(await items(carol)).toEqual([]);
     // The full queue carries it beside nothing else for this deployment.
     const all = WorkQueuePage.parse(
-      (await dave.get(`/v1/tenants/${p.tenant}/work-queue?limit=100`).expect(200)).body,
+      (
+        await dave
+          .at(native.publicUrl)
+          .get(`/v1/tenants/${p.tenant}/work-queue?limit=100`)
+          .expect(200)
+      ).body,
     ).items.filter((i) => i.kind === 'staging_invalidated');
     expect(all).toHaveLength(1);
     // Neither the item nor reading it changes the deployment.
@@ -528,9 +537,15 @@ describe('a live release whose staging evidence was invalidated (ADR-0089)', () 
 
   it('another tenant sees none of it', async () => {
     expect(await items(bob, ids.bobTenant)).toEqual([]);
-    await bob.get(`/v1/tenants/${p.tenant}/work-queue?kind=staging_invalidated`).expect(404);
+    await bob
+      .at(native.publicUrl)
+      .get(`/v1/tenants/${p.tenant}/work-queue?kind=staging_invalidated`)
+      .expect(404);
     await bob.at(native.publicUrl).get(`/v1/deployments/${ids.prod}/trace`, bh).expect(404);
     // An unknown kind is refused.
-    await dave.get(`/v1/tenants/${p.tenant}/work-queue?kind=staging`).expect(400);
+    await dave
+      .at(native.publicUrl)
+      .get(`/v1/tenants/${p.tenant}/work-queue?kind=staging`)
+      .expect(400);
   });
 });

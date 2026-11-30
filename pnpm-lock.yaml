@@ -435,6 +435,9 @@ importers:
 
   packages/application-catalog:
     dependencies:
+      '@aicos/backend-native':
+        specifier: workspace:*
+        version: link:../backend-native
       '@readme/openapi-parser':
         specifier: 10.0.0
         version: 10.0.0(openapi-types@12.1.3)

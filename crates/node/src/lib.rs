@@ -1,3 +1,4 @@
+pub mod catalog;
 pub mod integrations;
 pub mod mcp;
 pub mod metrics;
@@ -12,6 +13,7 @@ pub mod routing;
 pub mod runner;
 pub mod spend;
 pub mod stop_reports;
+pub mod work_queue;
 pub mod workspace;
 
 use napi_derive::napi;

@@ -58,6 +58,7 @@ const queue = async (who: ApiClient) =>
   WorkQueuePage.parse(
     (
       await who
+        .at(native.publicUrl)
         .get(`/v1/tenants/${tenant}/work-queue?kind=reviewer_unavailable&limit=100`)
         .expect(200)
     ).body,
@@ -307,8 +308,12 @@ describe('a reviewer who loses eligibility (ADR-0094)', () => {
     await alice.get(`/v1/tasks/not-a-uuid/reviewer-assignment`, h).expect(400);
     // Bob, a member here, has no repair items (he is not an owner or admin of this tenant).
     const bq = WorkQueuePage.parse(
-      (await bob.get(`/v1/tenants/${tenant}/work-queue?kind=reviewer_unavailable`).expect(200))
-        .body,
+      (
+        await bob
+          .at(native.publicUrl)
+          .get(`/v1/tenants/${tenant}/work-queue?kind=reviewer_unavailable`)
+          .expect(200)
+      ).body,
     );
     expect(bq.items).toEqual([]);
   });

@@ -163,7 +163,9 @@ const counts = async (draftId: string) =>
     )
   ).rows[0]!;
 const queue = async (c: ApiClient) => {
-  const r = await c.get(`/v1/tenants/${tenant}/work-queue?kind=plan_ready&limit=100`);
+  const r = await c
+    .at(native.publicUrl)
+    .get(`/v1/tenants/${tenant}/work-queue?kind=plan_ready&limit=100`);
   if (r.status === 403 || r.status === 404) return [];
   expect(r.status).toBe(200);
   return WorkQueuePage.parse(r.body).items;
@@ -630,9 +632,18 @@ describe('Open current action from delivery history (ADR-0153)', () => {
       (await c.get(`/v1/me/push-subscriptions/${sub}/deliveries?limit=100`, h).expect(200)).body,
     ).items;
   const action = (c: ApiClient, sub: string, delivery: string, headers = h) =>
-    c.get(`/v1/me/push-subscriptions/${sub}/deliveries/${delivery}/action`, headers);
+    c
+      .at(native.publicUrl)
+      .get(`/v1/me/push-subscriptions/${sub}/deliveries/${delivery}/action`, headers);
   const resolve = async (c: ApiClient, sub: string, delivery: string) =>
-    PushDeliveryAction.parse((await action(c, sub, delivery).expect(200)).body);
+    PushDeliveryAction.parse(
+      await compareApiRead(
+        c.at(native.publicUrl),
+        c,
+        `/v1/me/push-subscriptions/${sub}/deliveries/${delivery}/action`,
+        h,
+      ),
+    );
   const deliveryOf = async (sub: string, draftId: string, like: string) =>
     (
       await db.su.query<{ id: string; status: string; reason: string | null }>(

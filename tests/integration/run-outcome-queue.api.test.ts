@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { pino } from 'pino';
@@ -39,6 +40,7 @@ import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runt
  */
 type Item = z.infer<typeof WorkQueueItem>;
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let worker: TestWorker;
 let alice: ApiClient; // owner
@@ -81,6 +83,7 @@ const queue = async (who: ApiClient, t = tenant) =>
   WorkQueuePage.parse(
     (
       await who
+        .at(native.publicUrl)
         .get(`/v1/tenants/${t}/work-queue?kind=run_outcome_unknown&limit=100`, { 'X-Tenant-Id': t })
         .expect(200)
     ).body,
@@ -89,8 +92,12 @@ const outcomeItems = async (who: ApiClient, runId: string, t = tenant): Promise<
   (await queue(who, t)).filter((i) => i.kind === 'run_outcome_unknown' && i.record.id === runId);
 const byKind = async (who: ApiClient) =>
   WorkQueuePage.parse(
-    (await who.get(`/v1/tenants/${tenant}/work-queue?kind=run_outcome_unknown`, h).expect(200))
-      .body,
+    (
+      await who
+        .at(native.publicUrl)
+        .get(`/v1/tenants/${tenant}/work-queue?kind=run_outcome_unknown`, h)
+        .expect(200)
+    ).body,
   ).items;
 const check = async (runId: string) =>
   (
@@ -170,11 +177,14 @@ async function onlyOwners(runId: string) {
   expect(await byKind(carol)).toEqual([]);
   expect(await byKind(dave)).toEqual([]);
   expect(await outcomeItems(bob, runId, bobTenant)).toEqual([]);
-  expect([403, 404]).toContain((await bob.get(`/v1/tenants/${tenant}/work-queue`, h)).status);
+  expect([403, 404]).toContain(
+    (await bob.at(native.publicUrl).get(`/v1/tenants/${tenant}/work-queue`, h)).status,
+  );
 }
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, () => model);
   alice = await api.as('alice@alpha.test');
@@ -233,6 +243,7 @@ afterAll(async () => {
       .terminate('test cleanup')
       .catch(() => undefined);
   await worker?.stop();
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -281,7 +292,12 @@ describe('a dispatched run seen unreachable, then reachable', () => {
     await onlyOwners(runId);
     // The unfiltered queue holds it once too.
     const all = WorkQueuePage.parse(
-      (await alice.get(`/v1/tenants/${tenant}/work-queue?limit=100`, h).expect(200)).body,
+      (
+        await alice
+          .at(native.publicUrl)
+          .get(`/v1/tenants/${tenant}/work-queue?limit=100`, h)
+          .expect(200)
+      ).body,
     ).items.filter((i) => i.record.id === runId);
     expect(all.map((i) => i.kind)).toEqual(['run_outcome_unknown']);
 

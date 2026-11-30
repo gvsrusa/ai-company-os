@@ -137,7 +137,12 @@ const queued = async (runId: string) =>
   )[0]?.payload;
 const queue = async (who: ApiClient, t = tenant, kind = 'authorization_expired') =>
   WorkQueuePage.parse(
-    (await who.get(`/v1/tenants/${t}/work-queue?kind=${kind}&limit=100`).expect(200)).body,
+    (
+      await who
+        .at(native.publicUrl)
+        .get(`/v1/tenants/${t}/work-queue?kind=${kind}&limit=100`)
+        .expect(200)
+    ).body,
   ).items;
 
 const BROKEN = {
@@ -735,7 +740,12 @@ describe('expired authorizations in My Work (ADR-0174)', () => {
     expect(mine?.waitingSince).toBe(mine?.authorization?.expiredAt);
     // Also in the unfiltered list (its own slot beside the task's other items).
     const all = WorkQueuePage.parse(
-      (await dave.get(`/v1/tenants/${tenant}/work-queue?limit=100`).expect(200)).body,
+      (
+        await dave
+          .at(native.publicUrl)
+          .get(`/v1/tenants/${tenant}/work-queue?limit=100`)
+          .expect(200)
+      ).body,
     ).items;
     expect(all.some((i) => i.kind === 'authorization_expired' && i.record.id === x.task)).toBe(
       true,
@@ -744,7 +754,10 @@ describe('expired authorizations in My Work (ADR-0174)', () => {
     expect((await queue(alice)).some((i) => i.record.id === x.task)).toBe(false);
     // A reader without start authority, and another tenant, see nothing actionable.
     expect(await queue(carol)).toEqual([]);
-    await bob.get(`/v1/tenants/${tenant}/work-queue?kind=authorization_expired`).expect(404);
+    await bob
+      .at(native.publicUrl)
+      .get(`/v1/tenants/${tenant}/work-queue?kind=authorization_expired`)
+      .expect(404);
     expect(await queue(bob, ids.bobTenant)).toEqual([]);
     // Reading changed nothing: the task, the intent and the audit trail are as they were.
     expect(await q('SELECT version, state FROM tasks WHERE id = $1', [x.task])).toEqual(

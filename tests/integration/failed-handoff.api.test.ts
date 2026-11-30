@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { createDecipheriv, createECDH, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -32,6 +33,7 @@ import { expectQueueParity } from '../support/queue-parity.js';
  * stand-in that decrypts what it receives with the browser's keys.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let apiDown: TestApi;
 let relayDb: Kysely<DB>;
@@ -207,7 +209,12 @@ async function failedByEdit(title: string) {
 }
 const queue = async (who: ApiClient, t = tenant) =>
   WorkQueuePage.parse(
-    (await who.get(`/v1/tenants/${t}/work-queue?kind=failed_handoff&limit=100`).expect(200)).body,
+    (
+      await who
+        .at(native.publicUrl)
+        .get(`/v1/tenants/${t}/work-queue?kind=failed_handoff&limit=100`)
+        .expect(200)
+    ).body,
   ).items;
 const handoffFor = async (who: ApiClient, taskId: string) =>
   (await queue(who)).find((i) => i.record.id === taskId);
@@ -233,6 +240,7 @@ beforeAll(async () => {
     ALLOW_LOOPBACK_INTEGRATION_TARGETS: 'true',
   };
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue, env });
   apiDown = await startApi(db, { taskQueue, env: { ...env, TEMPORAL_ADDRESS: '127.0.0.1:9' } });
   relayDb = createDb(db.runtimeUrl, { max: 2 });
@@ -279,6 +287,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await relayDb?.destroy();
   await apiDown?.close();
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   push.server?.close();
@@ -314,7 +323,12 @@ describe('failed handoffs in the work queue', () => {
     expect(await handoffFor(alice, x.w)).toBeUndefined();
     // Unfiltered, the item is in dave's queue once.
     const all = WorkQueuePage.parse(
-      (await dave.get(`/v1/tenants/${tenant}/work-queue?limit=100`).expect(200)).body,
+      (
+        await dave
+          .at(native.publicUrl)
+          .get(`/v1/tenants/${tenant}/work-queue?limit=100`)
+          .expect(200)
+      ).body,
     ).items.filter((i) => i.record.id === x.w);
     expect(all.map((i) => i.kind)).toEqual(['failed_handoff']);
 
@@ -411,13 +425,19 @@ describe('failed handoffs in the work queue', () => {
   it('another tenant gets 404 and never sees the handoff', async () => {
     const x = await failedByEdit('Isolated');
     expect(await handoffFor(dave, x.w)).toBeDefined();
-    await bob.get(`/v1/tenants/${tenant}/work-queue?kind=failed_handoff`).expect(404);
+    await bob
+      .at(native.publicUrl)
+      .get(`/v1/tenants/${tenant}/work-queue?kind=failed_handoff`)
+      .expect(404);
     expect((await queue(bob, bobTenant)).some((i) => i.record.id === x.w)).toBe(false);
     await bob.get(`/v1/tasks/${x.w}`, { 'X-Tenant-Id': bobTenant }).expect(404);
   });
 
   it('rejects an unknown kind and a failed-handoff push opt-in', async () => {
-    await dave.get(`/v1/tenants/${tenant}/work-queue?kind=handoff`).expect(400);
+    await dave
+      .at(native.publicUrl)
+      .get(`/v1/tenants/${tenant}/work-queue?kind=handoff`)
+      .expect(400);
     await dave
       .post(
         '/v1/me/push-subscriptions',
@@ -435,7 +455,7 @@ describe('failed handoffs in the work queue', () => {
 // ADR-0112: after every test, the push sender's record lookup agrees with the work queue.
 const parity: Record<string, number> = {};
 afterEach(async () => {
-  for (const [k, n] of Object.entries(await expectQueueParity(api, db, tenant)))
+  for (const [k, n] of Object.entries(await expectQueueParity(api, db, tenant, native.publicUrl)))
     parity[k] = (parity[k] ?? 0) + n;
 });
 describe('the push record lookup (ADR-0112)', () => {

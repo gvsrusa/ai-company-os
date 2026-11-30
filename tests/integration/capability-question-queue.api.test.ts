@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   CapabilityRequest,
@@ -21,6 +22,7 @@ import { expectQueueParity } from '../support/queue-parity.js';
  * step goes through the public API.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner: the provider team's decision maker
 let dave: ApiClient; // member: the requester
@@ -35,8 +37,9 @@ const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const me = async (c: ApiClient) => (await c.get('/v1/me').expect(200)).body.id as string;
 
 const queue = async (who: ApiClient, t = tenant) =>
-  WorkQueuePage.parse((await who.get(`/v1/tenants/${t}/work-queue?limit=100`).expect(200)).body)
-    .items;
+  WorkQueuePage.parse(
+    (await who.at(native.publicUrl).get(`/v1/tenants/${t}/work-queue?limit=100`).expect(200)).body,
+  ).items;
 const questionFor = async (who: ApiClient, requestId: string) =>
   (await queue(who)).filter((i) => i.kind === 'capability_question' && i.record.id === requestId);
 const get = async (id: string) =>
@@ -118,6 +121,7 @@ const lookup = (userId: string, role: 'owner' | 'member', id: string, t = tenant
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -138,6 +142,7 @@ beforeAll(async () => {
   ids.carol = await me(carol);
 }, 120_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -198,7 +203,9 @@ describe('unanswered provider questions in the requester’s My Work (ADR-0117)'
       owner: { type: 'user', userId: ids.dave },
       nextAction: 'The person who asked answers the provider team’s question.',
     });
-    expect((await expectQueueParity(api, db, tenant)).capability_question).toBeGreaterThan(0);
+    expect(
+      (await expectQueueParity(api, db, tenant, native.publicUrl)).capability_question,
+    ).toBeGreaterThan(0);
   });
 
   it('an answer racing a cancellation: only the winning decision takes effect', async () => {
@@ -244,7 +251,7 @@ describe('unanswered provider questions in the requester’s My Work (ADR-0117)'
       expect(await lookup(ids.alice, 'owner', r.id)).toBeNull();
       expect(await lookup(ids.dave, 'member', r.id)).toBeNull();
       // A suspended person reads nothing of the tenant (not even that it exists).
-      await dave.get(`/v1/tenants/${tenant}/work-queue`).expect(404);
+      await dave.at(native.publicUrl).get(`/v1/tenants/${tenant}/work-queue`).expect(404);
       await act(alice, r.id, (await get(r.id)).version, 'clarified', 'Answering for dave').expect(
         403,
       );
@@ -283,7 +290,7 @@ describe('unanswered provider questions in the requester’s My Work (ADR-0117)'
   it('another tenant: 404, never in its queue, and the lookup finds nothing', async () => {
     const r = await request('Isolated question');
     await ask(r.id, 'Isolated?');
-    await bob.get(`/v1/tenants/${tenant}/work-queue`).expect(404);
+    await bob.at(native.publicUrl).get(`/v1/tenants/${tenant}/work-queue`).expect(404);
     expect((await queue(bob, bobTenant)).some((i) => i.record.id === r.id)).toBe(false);
     expect(await lookup(await me(bob), 'owner', r.id, bobTenant)).toBeNull();
   });

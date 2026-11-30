@@ -12,6 +12,7 @@ import {
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
 import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import {
@@ -32,6 +33,7 @@ import {
  * service is a local stand-in, and the in-review state (an agent run's) is arranged directly.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let relayDb: Kysely<DB>;
 let push: PushReceiver;
@@ -205,6 +207,7 @@ beforeAll(async () => {
   const vapid = createECDH('prime256v1');
   vapid.generateKeys();
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     env: {
       VAPID_PUBLIC_KEY: vapid.getPublicKey().toString('base64url'),
@@ -260,6 +263,7 @@ beforeAll(async () => {
   subs.bobOther = await subscribe(bob, 'bobOther', bobTenant);
 }, 120_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await relayDb?.destroy();
   await api?.close();
   await db?.drop();
@@ -502,9 +506,18 @@ describe('a task that enters review again after rework', () => {
       )
     ).rows;
   const action = (c: ApiClient, sub: string, delivery: string, t: string = tenant) =>
-    c.get(`/v1/me/push-subscriptions/${sub}/deliveries/${delivery}/action`, { 'X-Tenant-Id': t });
+    c
+      .at(native.publicUrl)
+      .get(`/v1/me/push-subscriptions/${sub}/deliveries/${delivery}/action`, { 'X-Tenant-Id': t });
   const resolve = async (c: ApiClient, sub: string, delivery: string) =>
-    PushDeliveryAction.parse((await action(c, sub, delivery).expect(200)).body);
+    PushDeliveryAction.parse(
+      await compareApiRead(
+        c.at(native.publicUrl),
+        c,
+        `/v1/me/push-subscriptions/${sub}/deliveries/${delivery}/action`,
+        h,
+      ),
+    );
   const due = () =>
     db.su.query(
       `UPDATE push_deliveries SET not_before = now() - interval '1 second' WHERE tenant_id = $1`,

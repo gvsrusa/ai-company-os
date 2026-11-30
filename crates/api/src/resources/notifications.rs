@@ -19,6 +19,10 @@ use sqlx::{Row, postgres::PgRow};
 
 pub fn router() -> Router<App> {
     Router::new()
+        .route(
+            "/v1/me/push-subscriptions/{subscription_id}/deliveries/{delivery_id}/action",
+            get(super::work_queue::action::get),
+        )
         .route("/v1/me/push-subscriptions", get(list).post(upsert))
         .route(
             "/v1/me/push-subscriptions/{subscription_id}",

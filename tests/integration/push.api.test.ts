@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { createDecipheriv, createECDH, createHmac, randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -27,6 +28,7 @@ import { expectQueueParity } from '../support/queue-parity.js';
  * are arranged directly, with the outbox event the run would write.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let relayDb: Kysely<DB>;
 let alice: ApiClient; // owner
@@ -163,6 +165,7 @@ beforeAll(async () => {
   const vapid = createECDH('prime256v1');
   vapid.generateKeys();
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     env: {
       VAPID_PUBLIC_KEY: vapid.getPublicKey().toString('base64url'),
@@ -208,6 +211,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await relayDb?.destroy();
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   push.server?.close();
@@ -592,7 +596,7 @@ describe('push off (no VAPID keys)', () => {
 // ADR-0112: after every test, the push sender's record lookup agrees with the work queue.
 const parity: Record<string, number> = {};
 afterEach(async () => {
-  for (const [k, n] of Object.entries(await expectQueueParity(api, db, tenant)))
+  for (const [k, n] of Object.entries(await expectQueueParity(api, db, tenant, native.publicUrl)))
     parity[k] = (parity[k] ?? 0) + n;
 });
 describe('the push record lookup (ADR-0112)', () => {

@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { InvitationCreated, Task, TaskDetail, WorkQueuePage } from '@aicos/contracts';
 import { WorkQueueService } from '../../apps/api/src/operations/work-queue.service.js';
@@ -13,6 +14,7 @@ import { expectQueueParity } from '../support/queue-parity.js';
  * PostgreSQL and Keycloak tokens; task states only a run reaches and a suspension are arranged.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -28,8 +30,12 @@ const me = async (c: ApiClient) => (await c.get('/v1/me').expect(200)).body.id a
 
 type Page = ReturnType<typeof WorkQueuePage.parse>;
 const queue = async (who: ApiClient, q: Record<string, string>, status = 200) =>
-  (await who.get(`/v1/tenants/${tenant}/work-queue?${new URLSearchParams(q)}`).expect(status))
-    .body as Page & { code?: string };
+  (
+    await who
+      .at(native.publicUrl)
+      .get(`/v1/tenants/${tenant}/work-queue?${new URLSearchParams(q)}`)
+      .expect(status)
+  ).body as Page & { code?: string };
 async function all(who: ApiClient, q: Record<string, string>) {
   const out: Page['items'] = [];
   let cursor: string | null = null;
@@ -58,6 +64,7 @@ const setState = (userId: string, state: 'active' | 'suspended') =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -83,6 +90,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -109,7 +117,7 @@ describe('Needs attention pagination (ADR-0138)', () => {
       for (const kind of ['failed_run', 'reviewer_unavailable'] as const) {
         expect((await all(alice, { kind, limit: '1' })).map((i) => i.record.id)).toContain(t.id);
       }
-      const covered = await expectQueueParity(api, db, tenant);
+      const covered = await expectQueueParity(api, db, tenant, native.publicUrl);
       expect(covered.failed_run).toBeGreaterThan(0);
       expect(covered.reviewer_unavailable).toBeGreaterThan(0);
     } finally {
@@ -146,7 +154,10 @@ describe('Needs attention pagination (ADR-0138)', () => {
         ).items.map((i) => i.record.id),
       ).toEqual([target.id]);
       const foreign = (
-        await bob.get(`/v1/tenants/${bh['X-Tenant-Id']}/work-queue?limit=100`).expect(200)
+        await bob
+          .at(native.publicUrl)
+          .get(`/v1/tenants/${bh['X-Tenant-Id']}/work-queue?limit=100`)
+          .expect(200)
       ).body as Page;
       expect(foreign.items).toEqual([]);
       expect(
@@ -184,7 +195,7 @@ describe('Needs attention pagination (ADR-0138)', () => {
       );
       expect(await svc.item(scopeOf(ids.bob), 'member', 'reviewer_unavailable', t.id)).toBeNull();
       expect(await svc.item(scopeOf(ids.bob), 'member', 'task_review', t.id)).toBeNull();
-      await expectQueueParity(api, db, tenant);
+      await expectQueueParity(api, db, tenant, native.publicUrl);
 
       const v = TaskDetail.parse((await alice.get(`/v1/tasks/${t.id}`, h).expect(200)).body).task
         .version;
@@ -197,7 +208,7 @@ describe('Needs attention pagination (ADR-0138)', () => {
       const bobs = (await all(bob, { limit: '100' })).filter((i) => i.record.id === t.id);
       expect(bobs.map((i) => i.kind)).toEqual(['task_review']);
       expect(await svc.item(scopeOf(ids.bob), 'member', 'task_review', t.id)).toEqual(bobs[0]);
-      const covered = await expectQueueParity(api, db, tenant);
+      const covered = await expectQueueParity(api, db, tenant, native.publicUrl);
       expect(covered.task_review).toBeGreaterThan(0);
     } finally {
       await setState(ids.dave, 'active');

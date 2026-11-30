@@ -121,7 +121,8 @@ const devices = async () =>
     .items;
 const queue = async (who: ApiClient) =>
   WorkQueuePage.parse(
-    (await who.get(`/v1/tenants/${tenant}/work-queue?limit=100`).expect(200)).body,
+    (await who.at(native.publicUrl).get(`/v1/tenants/${tenant}/work-queue?limit=100`).expect(200))
+      .body,
   ).items;
 
 const version = async (id: string) =>

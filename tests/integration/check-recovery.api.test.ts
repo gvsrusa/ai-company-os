@@ -226,7 +226,12 @@ const setOnCall = async (userId: string | null) => {
 };
 const due = async (who: ApiClient, t = p.tenant) =>
   WorkQueuePage.parse(
-    (await who.get(`/v1/tenants/${t}/work-queue?kind=verification_due&limit=100`).expect(200)).body,
+    (
+      await who
+        .at(native.publicUrl)
+        .get(`/v1/tenants/${t}/work-queue?kind=verification_due&limit=100`)
+        .expect(200)
+    ).body,
   ).items;
 const dueFor = async (who: ApiClient, deploymentId: string) =>
   (await due(who)).filter((i) => i.record.id === deploymentId);

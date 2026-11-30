@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -27,6 +28,7 @@ import { WorkQueueService } from '../../apps/api/src/operations/work-queue.servi
  * and Keycloak tokens are real.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin
@@ -77,7 +79,7 @@ const sync = async (linkId: string) =>
   );
 const queue = async (c: ApiClient, q: Record<string, string> = {}, t = tenant) => {
   const s = new URLSearchParams({ kind: 'tracker_conflict', limit: '100', ...q });
-  const r = await c.get(`/v1/tenants/${t}/work-queue?${s}`);
+  const r = await c.at(native.publicUrl).get(`/v1/tenants/${t}/work-queue?${s}`);
   if (r.status === 403 || r.status === 404) return null;
   expect(r.status).toBe(200);
   return WorkQueuePage.parse(r.body).items;
@@ -144,6 +146,7 @@ beforeAll(async () => {
   await new Promise<void>((r) => gh.server?.listen(0, '127.0.0.1', r));
   gh.url = `http://127.0.0.1:${(gh.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, gh.url),
   });
@@ -222,6 +225,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   await new Promise((r) => gh.server?.close(r));
@@ -282,11 +286,16 @@ describe('Issue sync conflicts in My Work (ADR-0158)', () => {
     const [item] = (await queue(alice)) ?? [];
     expect(await lookup('alice', ids.first ?? '')).toEqual(item);
     expect(await lookup('carol', ids.first ?? '')).toMatchObject({ record: { id: ids.first } });
-    const covered = await expectQueueParity(api, db, tenant);
+    const covered = await expectQueueParity(api, db, tenant, native.publicUrl);
     expect(covered.tracker_conflict).toBe(2);
     // The unfiltered queue holds it once, too.
     const all = WorkQueuePage.parse(
-      (await alice.get(`/v1/tenants/${tenant}/work-queue?limit=100`).expect(200)).body,
+      (
+        await alice
+          .at(native.publicUrl)
+          .get(`/v1/tenants/${tenant}/work-queue?limit=100`)
+          .expect(200)
+      ).body,
     ).items.filter((i) => i.kind === 'tracker_conflict');
     expect(all.map((i) => i.record.id)).toEqual([ids.first]);
     expect(gh.calls).toBe(before);
@@ -304,6 +313,7 @@ describe('Issue sync conflicts in My Work (ADR-0158)', () => {
     const page = WorkQueuePage.parse(
       (
         await alice
+          .at(native.publicUrl)
           .get(`/v1/tenants/${tenant}/work-queue?kind=tracker_conflict&limit=1`)
           .expect(200)
       ).body,

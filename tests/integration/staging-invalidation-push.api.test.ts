@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { createDecipheriv, createECDH, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -36,6 +37,7 @@ import { expectQueueParity } from '../support/queue-parity.js';
  * real: PostgreSQL with RLS, Keycloak tokens, the outbox relay and the API's push sender.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin
@@ -214,8 +216,12 @@ const setOnCall = async (userId: string | null) => {
 };
 const items = async (who: ApiClient, t = p.tenant) =>
   WorkQueuePage.parse(
-    (await who.get(`/v1/tenants/${t}/work-queue?kind=staging_invalidated&limit=100`).expect(200))
-      .body,
+    (
+      await who
+        .at(native.publicUrl)
+        .get(`/v1/tenants/${t}/work-queue?kind=staging_invalidated&limit=100`)
+        .expect(200)
+    ).body,
   ).items;
 
 // ---------------------------------------------------------------- push
@@ -395,6 +401,7 @@ beforeAll(async () => {
   const vapid = createECDH('prime256v1');
   vapid.generateKeys();
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
     env: {
@@ -498,6 +505,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await relayDb?.destroy();
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   github.server?.close();
@@ -665,7 +673,7 @@ describe('browser push for a live release whose staging evidence was invalidated
 // ADR-0112: after every test, the push sender's record lookup agrees with the work queue.
 const parity: Record<string, number> = {};
 afterEach(async () => {
-  for (const [k, n] of Object.entries(await expectQueueParity(api, db, p.tenant)))
+  for (const [k, n] of Object.entries(await expectQueueParity(api, db, p.tenant, native.publicUrl)))
     parity[k] = (parity[k] ?? 0) + n;
 });
 describe('the push record lookup (ADR-0112)', () => {

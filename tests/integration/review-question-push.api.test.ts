@@ -16,6 +16,7 @@ import {
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
 import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
@@ -38,6 +39,7 @@ function must<T>(v: T | null | undefined, what = 'value'): T {
   return v;
 }
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let relayDb: Kysely<DB>;
 let push: PushReceiver;
@@ -201,8 +203,12 @@ const rows = async (sub: string) =>
 const hits = (name: string) => push.seen.filter((s) => s.path === `/${name}`);
 const action = async (who: ApiClient, sub: string, delivery: string) =>
   PushDeliveryAction.parse(
-    (await who.get(`/v1/me/push-subscriptions/${sub}/deliveries/${delivery}/action`, h).expect(200))
-      .body,
+    await compareApiRead(
+      who.at(native.publicUrl),
+      who,
+      `/v1/me/push-subscriptions/${sub}/deliveries/${delivery}/action`,
+      h,
+    ),
   );
 /** Replays the stored event of `type` about question `id` `times` times. */
 async function replay(type: string, id: string, times = 2) {
@@ -227,6 +233,7 @@ beforeAll(async () => {
   const vapid = createECDH('prime256v1');
   vapid.generateKeys();
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     env: {
       VAPID_PUBLIC_KEY: vapid.getPublicKey().toString('base64url'),
@@ -262,6 +269,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await relayDb?.destroy();
   await api?.close();
   await db?.drop();
@@ -441,6 +449,7 @@ describe('Question for you and Answer ready (ADR-0168)', () => {
     });
     // Another tenant's user cannot read the delivery's action.
     await bob
+      .at(native.publicUrl)
       .get(`/v1/me/push-subscriptions/${subs.c1.id}/deliveries/${must(ca).id}/action`, h)
       .expect(404);
     await accept(r.task);

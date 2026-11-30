@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { createECDH, randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -28,6 +29,7 @@ import { createTenant, startApi, type ApiClient, type TestApi } from '../support
  * does) is arranged directly, with the outbox event the run would write.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let relayDb: Kysely<DB>;
 let alice: ApiClient; // owner, the founder
@@ -132,7 +134,12 @@ const decide = async (who: ApiClient, taskId: string, to: 'accepted' | 'ready', 
     .expect(status);
 const reviewsFor = async (who: ApiClient) =>
   WorkQueuePage.parse(
-    (await who.get(`/v1/tenants/${tenant}/work-queue?kind=task_review`).expect(200)).body,
+    (
+      await who
+        .at(native.publicUrl)
+        .get(`/v1/tenants/${tenant}/work-queue?kind=task_review`)
+        .expect(200)
+    ).body,
   ).items;
 const queued = async (who: ApiClient, taskId: string) =>
   (await reviewsFor(who)).find((i) => i.record.id === taskId);
@@ -166,6 +173,7 @@ beforeAll(async () => {
   const vapid = createECDH('prime256v1');
   vapid.generateKeys();
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     env: {
       VAPID_PUBLIC_KEY: vapid.getPublicKey().toString('base64url'),
@@ -206,6 +214,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await relayDb?.destroy();
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   push.server?.close();
@@ -347,7 +356,7 @@ describe('with a second member who may review', () => {
       )
       .expect(404);
     const theirs = WorkQueuePage.parse(
-      (await bob.get(`/v1/tenants/${bobTenant}/work-queue`).expect(200)).body,
+      (await bob.at(native.publicUrl).get(`/v1/tenants/${bobTenant}/work-queue`).expect(200)).body,
     );
     expect(theirs.items.find((i) => i.record.id === t)).toBeUndefined();
   });

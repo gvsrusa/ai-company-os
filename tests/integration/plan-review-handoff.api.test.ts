@@ -149,7 +149,9 @@ const review = async (id: string, c: ApiClient = alice) =>
     await compareApiRead(c.at(native.publicUrl), c, `/v1/plan-drafts/${id}/review`, h),
   );
 const queue = async (c: ApiClient) => {
-  const r = await c.get(`/v1/tenants/${tenant}/work-queue?kind=plan_ready&limit=100`);
+  const r = await c
+    .at(native.publicUrl)
+    .get(`/v1/tenants/${tenant}/work-queue?kind=plan_ready&limit=100`);
   // A suspended member is refused the tenant entirely: they have no queue.
   if (r.status === 403 || r.status === 404) return [];
   expect(r.status).toBe(200);
@@ -747,7 +749,7 @@ describe('the database refuses what the API would', () => {
 // ADR-0112: after every test, the push sender's record lookup agrees with the work queue.
 const parity: Record<string, number> = {};
 afterEach(async () => {
-  for (const [k, n] of Object.entries(await expectQueueParity(api, db, tenant)))
+  for (const [k, n] of Object.entries(await expectQueueParity(api, db, tenant, native.publicUrl)))
     parity[k] = (parity[k] ?? 0) + n;
 });
 describe('the push record lookup (ADR-0112)', () => {

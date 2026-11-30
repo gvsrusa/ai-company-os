@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { createDecipheriv, createECDH, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -37,6 +38,7 @@ import { expectQueueParity } from '../support/queue-parity.js';
  * keys.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let worker: TestWorker;
 let relayDb: Kysely<DB>;
@@ -147,7 +149,12 @@ const getDraft = async (id: string, c: ApiClient = alice) =>
   PlanDraft.parse((await c.get(`/v1/plan-drafts/${id}`, h).expect(200)).body);
 const queue = async (c: ApiClient) =>
   WorkQueuePage.parse(
-    (await c.get(`/v1/tenants/${tenant}/work-queue?kind=plan_ready&limit=100`).expect(200)).body,
+    (
+      await c
+        .at(native.publicUrl)
+        .get(`/v1/tenants/${tenant}/work-queue?kind=plan_ready&limit=100`)
+        .expect(200)
+    ).body,
   ).items;
 const readyEvents = async (draftId: string) =>
   (
@@ -198,6 +205,7 @@ beforeAll(async () => {
   const vapid = createECDH('prime256v1');
   vapid.generateKeys();
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     taskQueue,
     env: {
@@ -291,6 +299,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await worker?.stop();
   await relayDb?.destroy();
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   push.server?.close();
@@ -579,7 +588,7 @@ describe('checked again at send time', () => {
 // ADR-0112: after every test, the push sender's record lookup agrees with the work queue.
 const parity: Record<string, number> = {};
 afterEach(async () => {
-  for (const [k, n] of Object.entries(await expectQueueParity(api, db, tenant)))
+  for (const [k, n] of Object.entries(await expectQueueParity(api, db, tenant, native.publicUrl)))
     parity[k] = (parity[k] ?? 0) + n;
 });
 describe('the push record lookup (ADR-0112)', () => {

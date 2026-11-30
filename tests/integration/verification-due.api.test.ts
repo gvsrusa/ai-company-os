@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { createDecipheriv, createECDH, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -34,6 +35,7 @@ import { expectQueueParity } from '../support/queue-parity.js';
  * links, checks and withdrawals go through the public API. Only the push service is a stand-in.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let relayDb: Kysely<DB>;
 let alice: ApiClient; // owner
@@ -287,7 +289,12 @@ const setState = (userId: string, state: 'active' | 'suspended') =>
   ]);
 const due = async (who: ApiClient, t = p.tenant) =>
   WorkQueuePage.parse(
-    (await who.get(`/v1/tenants/${t}/work-queue?kind=verification_due&limit=100`).expect(200)).body,
+    (
+      await who
+        .at(native.publicUrl)
+        .get(`/v1/tenants/${t}/work-queue?kind=verification_due&limit=100`)
+        .expect(200)
+    ).body,
   ).items;
 const dueFor = async (who: ApiClient, deploymentId: string) =>
   (await due(who)).filter((i) => i.record.id === deploymentId);
@@ -307,6 +314,7 @@ beforeAll(async () => {
   const vapid = createECDH('prime256v1');
   vapid.generateKeys();
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     env: {
       VAPID_PUBLIC_KEY: vapid.getPublicKey().toString('base64url'),
@@ -355,6 +363,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await relayDb?.destroy();
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   push.server?.close();
@@ -501,7 +510,10 @@ describe('verification follow-up (ADR-0072)', () => {
     expect((await dueFor(dave, ids.d3)).map((i) => i.actor)).toEqual([{ type: 'you' }]);
     await setState(ids.dave!, 'suspended');
     try {
-      await dave.get(`/v1/tenants/${p.tenant}/work-queue?kind=verification_due`).expect(404);
+      await dave
+        .at(native.publicUrl)
+        .get(`/v1/tenants/${p.tenant}/work-queue?kind=verification_due`)
+        .expect(404);
       for (const who of [alice, carol]) {
         const [item] = await dueFor(who, ids.d3);
         expect(item).toMatchObject({ actor: { type: 'role', role: 'admin' } });
@@ -537,19 +549,25 @@ describe('verification follow-up (ADR-0072)', () => {
   });
 
   it("is 404 for another tenant's member and never shows another tenant's deployments", async () => {
-    await bob.get(`/v1/tenants/${p.tenant}/work-queue?kind=verification_due`).expect(404);
+    await bob
+      .at(native.publicUrl)
+      .get(`/v1/tenants/${p.tenant}/work-queue?kind=verification_due`)
+      .expect(404);
     await bob.get(`/v1/deployments/${ids.d4}/verification`, bh).expect(404);
     const other = await due(bob, bh['X-Tenant-Id']!);
     expect(other).toEqual([]);
     // A strict contract: a kind outside the queue's is refused.
-    await dave.get(`/v1/tenants/${p.tenant}/work-queue?kind=verification`).expect(400);
+    await dave
+      .at(native.publicUrl)
+      .get(`/v1/tenants/${p.tenant}/work-queue?kind=verification`)
+      .expect(400);
   });
 });
 
 // ADR-0112: after every test, the push sender's record lookup agrees with the work queue.
 const parity: Record<string, number> = {};
 afterEach(async () => {
-  for (const [k, n] of Object.entries(await expectQueueParity(api, db, p.tenant)))
+  for (const [k, n] of Object.entries(await expectQueueParity(api, db, p.tenant, native.publicUrl)))
     parity[k] = (parity[k] ?? 0) + n;
 });
 describe('the push record lookup (ADR-0112)', () => {

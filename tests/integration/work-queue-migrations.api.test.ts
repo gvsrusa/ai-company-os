@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   ApprovalRequest,
@@ -17,6 +18,7 @@ import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
  * the remaining completion in sight until completion, removal or an executed exception.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient;
 let carol: ApiClient;
@@ -36,7 +38,12 @@ const ok = async <T>(r: Promise<{ status: number; body: T }>, status: number) =>
 };
 const queue = async (who: ApiClient, kind = 'migration_ready', t = tenant) =>
   WorkQueuePage.parse(
-    (await who.get(`/v1/tenants/${t}/work-queue?kind=${kind}&limit=100`).expect(200)).body,
+    (
+      await who
+        .at(native.publicUrl)
+        .get(`/v1/tenants/${t}/work-queue?kind=${kind}&limit=100`)
+        .expect(200)
+    ).body,
   ).items;
 const deprecation = async () =>
   VersionDeprecation.parse(
@@ -112,6 +119,7 @@ async function version(semver: string) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -182,6 +190,7 @@ beforeAll(async () => {
   bobTenant = await createTenant(bob, 'migration-queue-other');
 });
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -224,7 +233,12 @@ describe('consumer migrations ready to close (ADR-0086)', () => {
     }
     // Shown once in the unfiltered queue as well.
     const all = WorkQueuePage.parse(
-      (await dave.get(`/v1/tenants/${tenant}/work-queue?limit=100`).expect(200)).body,
+      (
+        await dave
+          .at(native.publicUrl)
+          .get(`/v1/tenants/${tenant}/work-queue?limit=100`)
+          .expect(200)
+      ).body,
     ).items;
     expect(all.filter((i) => i.record.id === m.id)).toHaveLength(1);
     // No replacement pin yet: it says exactly what is needed.
@@ -280,11 +294,17 @@ describe('consumer migrations ready to close (ADR-0086)', () => {
     expect(await queue(carol)).toEqual([]);
     expect(
       WorkQueuePage.parse(
-        (await carol.get(`/v1/tenants/${tenant}/work-queue?limit=100`).expect(200)).body,
+        (
+          await carol
+            .at(native.publicUrl)
+            .get(`/v1/tenants/${tenant}/work-queue?limit=100`)
+            .expect(200)
+        ).body,
       ).items.filter((i) => i.kind === 'migration_ready'),
     ).toEqual([]);
     expect(await queue(bob, 'migration_ready', bobTenant)).toEqual([]);
     await bob
+      .at(native.publicUrl)
       .get(`/v1/tenants/${tenant}/work-queue`)
       .expect((r) => expect([403, 404]).toContain(r.status));
   });

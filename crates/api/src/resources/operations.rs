@@ -21,6 +21,10 @@ use sqlx::Row;
 
 pub fn router() -> Router<App> {
     Router::new()
+        .route(
+            "/v1/tenants/{tenant_id}/work-queue",
+            axum::routing::get(super::work_queue::list),
+        )
         .route("/v1/tenants/{tenant_id}/operations", get(summary))
         .route(
             "/v1/projects/{project_id}/spend-limit",

@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -25,6 +26,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * through the public API.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let apiDown: TestApi;
 let alice: ApiClient; // owner
@@ -96,14 +98,20 @@ async function rework(taskId: string, who: ApiClient, body: Record<string, unkno
 }
 const queue = async (who: ApiClient, kind = 'rework_requested', t = tenant) =>
   WorkQueuePage.parse(
-    (await who.get(`/v1/tenants/${t}/work-queue?kind=${kind}&limit=100`).expect(200)).body,
+    (
+      await who
+        .at(native.publicUrl)
+        .get(`/v1/tenants/${t}/work-queue?kind=${kind}&limit=100`)
+        .expect(200)
+    ).body,
   ).items;
 const reworkFor = async (who: ApiClient, taskId: string) =>
   (await queue(who)).find((i) => i.record.id === taskId);
 /** Every item about the task in the person's whole queue, whatever its kind. */
 const allFor = async (who: ApiClient, taskId: string) =>
   WorkQueuePage.parse(
-    (await who.get(`/v1/tenants/${tenant}/work-queue?limit=100`).expect(200)).body,
+    (await who.at(native.publicUrl).get(`/v1/tenants/${tenant}/work-queue?limit=100`).expect(200))
+      .body,
   ).items.filter((i) => i.record.id === taskId);
 
 async function memberVersion(userId: string) {
@@ -140,6 +148,7 @@ async function evidence(subjectId: string) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue });
   apiDown = await startApi(db, { taskQueue, env: { TEMPORAL_ADDRESS: '127.0.0.1:9' } });
   alice = await api.as('alice@alpha.test');
@@ -184,6 +193,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await apiDown?.close();
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -431,7 +441,10 @@ describe('requested rework in the work queue (ADR-0112)', () => {
     const r = await reviewed('Isolated rework', alice, dave);
     await rework(r.id, dave, { reviewedRunId: r.run });
     expect(await reworkFor(dave, r.id)).toBeDefined();
-    await bob.get(`/v1/tenants/${tenant}/work-queue?kind=rework_requested`).expect(404);
+    await bob
+      .at(native.publicUrl)
+      .get(`/v1/tenants/${tenant}/work-queue?kind=rework_requested`)
+      .expect(404);
     expect(
       (await queue(bob, 'rework_requested', bobTenant)).some((i) => i.record.id === r.id),
     ).toBe(false);

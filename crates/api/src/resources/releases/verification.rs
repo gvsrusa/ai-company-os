@@ -130,7 +130,7 @@ pub(super) async fn rollback_targets(tx: &mut Tx, key: &str) -> Result<Value, Pr
     serde_json::from_str(&doc).map_err(|_| Problem::Internal)
 }
 
-pub(super) async fn checks(tx: &mut Tx, key: &str) -> Result<Vec<Value>, Problem> {
+pub(in crate::resources) async fn checks(tx: &mut Tx, key: &str) -> Result<Vec<Value>, Problem> {
     documents(tx, include_str!("verification_checks.sql"), key).await
 }
 

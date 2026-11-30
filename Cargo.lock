@@ -81,6 +81,15 @@ name = "aicos-authz"
 version = "0.1.0"
 
 [[package]]
+name = "aicos-catalog"
+version = "0.1.0"
+dependencies = [
+ "aicos-js-json",
+ "percent-encoding",
+ "serde_json",
+]
+
+[[package]]
 name = "aicos-integrations"
 version = "0.1.0"
 dependencies = [
@@ -142,6 +151,7 @@ version = "0.1.0"
 dependencies = [
  "aicos-api-core",
  "aicos-authz",
+ "aicos-catalog",
  "aicos-integrations",
  "aicos-js-json",
  "aicos-models",

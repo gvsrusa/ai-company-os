@@ -138,6 +138,7 @@ const queue = async (who: ApiClient, kind?: string) =>
   WorkQueuePage.parse(
     (
       await who
+        .at(native.publicUrl)
         .get(`/v1/tenants/${tenant}/work-queue?limit=100${kind ? `&kind=${kind}` : ''}`)
         .expect(200)
     ).body,
@@ -274,7 +275,9 @@ describe('Answer ready in My Work (ADR-0172)', () => {
         ?.answers,
     ).toHaveLength(2);
     expect((await db.su.query(`SELECT 1 FROM task_review_answer_reads`)).rows).toEqual([]);
-    expect((await expectQueueParity(api, db, tenant)).task_review).toBeGreaterThan(0);
+    expect(
+      (await expectQueueParity(api, db, tenant, native.publicUrl)).task_review,
+    ).toBeGreaterThan(0);
     // Nobody else's row carries them.
     for (const who of [alice, dave])
       for (const i of await queue(who)) expect(i.reviewQuestions).toBeUndefined();
@@ -300,7 +303,7 @@ describe('Answer ready in My Work (ADR-0172)', () => {
     const after = await reviewRows(task);
     expect(after).toHaveLength(1);
     expect(after[0]?.reviewQuestions?.answers.map((x) => x.questionId)).toEqual([q2.id]);
-    await expectQueueParity(api, db, tenant);
+    await expectQueueParity(api, db, tenant, native.publicUrl);
 
     // An open question has no answer to mark.
     const q3 = await ask(task, id('dave'), ev2, 'And this one?');
@@ -367,11 +370,13 @@ describe('Answer ready in My Work (ADR-0172)', () => {
       if (change === 'suspend') {
         await suspend(id('carol'));
         // The suspended reviewer reads no queue, and nothing can be marked.
-        expect((await carol.get(`/v1/tenants/${tenant}/work-queue`)).status).toBeGreaterThan(399);
+        expect(
+          (await carol.at(native.publicUrl).get(`/v1/tenants/${tenant}/work-queue`)).status,
+        ).toBeGreaterThan(399);
         expect((await seen(q.id)).status).toBeGreaterThan(399);
         // The owner's row for the same task carries none of the reviewer's answers.
         for (const i of await queue(alice)) expect(i.reviewQuestions).toBeUndefined();
-        await expectQueueParity(api, db, tenant);
+        await expectQueueParity(api, db, tenant, native.publicUrl);
         await reinstate(id('carol'), 'admin');
         // Reinstated as the named reviewer of the same review: the unseen answer is current again.
         expect((await reviewRows(task))[0]?.reviewQuestions?.answers).toHaveLength(1);
@@ -380,7 +385,7 @@ describe('Answer ready in My Work (ADR-0172)', () => {
       for (const who of [carol, alice])
         for (const i of await reviewRows(task, who)) expect(i.reviewQuestions).toBeUndefined();
       await seen(q.id).expect(409);
-      await expectQueueParity(api, db, tenant);
+      await expectQueueParity(api, db, tenant, native.publicUrl);
       if (change === 'later_review')
         await carol
           .post(`/v1/tasks/${task}/transitions`, { to: 'ready', reason: 'Done' }, await ifm(task))
@@ -407,7 +412,7 @@ describe('Ask someone else (ADR-0172)', () => {
       answers: [],
       needsAnotherTeammate: [{ questionId: q.id, assigneeUserId: id('dave'), reason: 'suspended' }],
     });
-    await expectQueueParity(api, db, tenant);
+    await expectQueueParity(api, db, tenant, native.publicUrl);
 
     // Refusals, each leaving the original open with no successor.
     const refused: [() => Promise<{ status: number; body: { code?: string } }>, number, string?][] =
@@ -493,7 +498,7 @@ describe('Ask someone else (ADR-0172)', () => {
     // The flag is gone; the replacement has the question in My Work.
     expect((await reviewRows(task))[0]?.reviewQuestions).toBeUndefined();
     expect((await queue(alice, 'review_question')).map((i) => i.record.id)).toEqual([s.id]);
-    await expectQueueParity(api, db, tenant);
+    await expectQueueParity(api, db, tenant, native.publicUrl);
     // Once only.
     expect((await redirect(q.id, task, id('alice'))).body.code).toBe('review_question_closed');
     // Only the replacement answers; the original stays closed even after reinstatement.

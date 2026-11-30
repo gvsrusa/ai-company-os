@@ -44,6 +44,19 @@ export class NativeRateLimiter {
   constructor(limit: number, windowMs: number);
   consume(key: string, now: number): boolean;
 }
+interface QueuePosition {
+  ts: string;
+  id: string;
+  k: string;
+}
+export function contractPreflight(doc: string, checkDangling: boolean): string[];
+export function workQueueSourceKinds(kind: string): string[];
+export function workQueuePage(
+  candidates: Array<QueuePosition & { recordType: string }>,
+  kind: string | undefined,
+  after: QueuePosition | undefined,
+  limit: number,
+): number[];
 export class NativeCursorCodec {
   constructor(key: string);
   seal(scope: string, json: string): string;

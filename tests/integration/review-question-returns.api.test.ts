@@ -129,6 +129,7 @@ const queue = async (who: ApiClient, kind?: string) =>
   WorkQueuePage.parse(
     (
       await who
+        .at(native.publicUrl)
         .get(`/v1/tenants/${tenant}/work-queue?limit=100${kind ? `&kind=${kind}` : ''}`)
         .expect(200)
     ).body,
@@ -296,7 +297,7 @@ describe('Return to reviewer (ADR-0178)', () => {
       needsAnotherTeammate: [{ questionId: q.id, assigneeUserId: id('dave'), reason: 'returned' }],
     });
     expect(JSON.stringify(await queue(carol))).not.toMatch(/rounding code/);
-    await expectQueueParity(api, db, tenant);
+    await expectQueueParity(api, db, tenant, native.publicUrl);
     // Every member sees the reason in the discussion (the authenticated task page).
     expect((await list(task, alice)).items[0]?.returned?.reason).toBe(
       'Alice owns the rounding code.',
@@ -345,7 +346,7 @@ describe('Return to reviewer (ADR-0178)', () => {
     expect(await questionRows(alice)).toEqual([s.id]);
     expect(await questionRows(dave)).toEqual([]);
     expect((await reviewRows(task))[0]?.reviewQuestions).toBeUndefined();
-    await expectQueueParity(api, db, tenant);
+    await expectQueueParity(api, db, tenant, native.publicUrl);
     // Only the replacement answers.
     await answer(s.id, 'Not mine either', dave).expect(403);
     await answer(q.id, 'Mine', dave).expect(409);
