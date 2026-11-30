@@ -14,8 +14,9 @@ import {
 import { taskMessage } from '@aicos/agent-runtime';
 import { createDb, withRunTx } from '@aicos/database';
 import { reworkFeedback } from '../../apps/worker/src/activities.js';
+import { startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { pgUrl } from '../support/env.js';
 
@@ -27,6 +28,7 @@ import { pgUrl } from '../support/env.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
 let dave: ApiClient; // member
@@ -118,6 +120,7 @@ const rework = (
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -160,6 +163,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -234,16 +238,23 @@ describe('reviewer feedback carried into rework (ADR-0056)', () => {
     }
 
     // Both run pages read the feedback: what the next run was given, what rejected the first.
-    const given = RunReviewFeedback.parse(
-      (await alice.get(`/v1/agent-runs/${next.id}/review-feedback`, h).expect(200)).body,
-    );
+    const feedback = async (id: string, original: ApiClient, email: string) => {
+      const path = `/v1/agent-runs/${id}/review-feedback`;
+      const [migrated, previous] = await Promise.all(
+        [client(native.publicUrl, email), original].map((c) => c.get(path, h).expect(200)),
+      );
+      expect(migrated.body).toEqual(previous.body);
+      expect(migrated.headers.etag).toBe(previous.headers.etag);
+      return RunReviewFeedback.parse(migrated.body);
+    };
+    const given = await feedback(next.id, alice, 'alice@alpha.test');
     expect(given.given).toMatchObject({ transitionId: tr.id, reviewedRunId: run.id });
     expect(given.given!.evidence).toHaveLength(1);
-    const rejected = RunReviewFeedback.parse(
-      (await carol.get(`/v1/agent-runs/${run.id}/review-feedback`, h).expect(200)).body,
-    );
+    const rejected = await feedback(run.id, carol, 'carol@alpha.test');
     expect(rejected).toMatchObject({ given: null, rejectedWith: { transitionId: tr.id } });
-    await bob.get(`/v1/agent-runs/${run.id}/review-feedback`, bh).expect(404);
+    await client(native.publicUrl, 'bob@beta.test')
+      .get(`/v1/agent-runs/${run.id}/review-feedback`, bh)
+      .expect(404);
   });
 
   it('refuses evidence of another task', async () => {

@@ -357,6 +357,14 @@ async fn main() -> Result<()> {
             "/v1/artifacts/{artifact_id}",
             get(resources::artifacts::read),
         )
+        .route(
+            "/v1/agent-runs/{run_id}/brief",
+            resources::runs::review(resources::runs::ReviewView::Brief),
+        )
+        .route(
+            "/v1/agent-runs/{run_id}/review-feedback",
+            resources::runs::review(resources::runs::ReviewView::Feedback),
+        )
         .route("/v1/agent-runs/{run_id}/files", get(resources::runs::files))
         .route(
             "/v1/agent-runs/{run_id}/files/compare",

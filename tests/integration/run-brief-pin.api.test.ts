@@ -13,9 +13,11 @@ import { createPlanningActivities } from '../../apps/worker/src/planning.js';
 import { workflowsPath } from '../../apps/worker/src/worker.js';
 import { createPoolActivities } from '../../apps/worker/src/pool.js';
 import { createPoolClient } from '../../apps/worker/src/pool-client.js';
+import { startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { pgUrl } from '../support/env.js';
 import {
+  client,
   createTenant,
   startApi,
   TEST_ENVELOPE_KEY,
@@ -36,6 +38,7 @@ import { call, ScriptedModel, waitForRun } from '../support/runtime.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let apiUrl: string;
 let alice: ApiClient;
 let bob: ApiClient; // owner of another tenant only
@@ -71,8 +74,16 @@ const finished = (id: string) =>
   waitForRun(alice, tenant, id, (r) => r.state !== 'queued' && r.state !== 'running', 90_000).then(
     (r) => AgentRun.parse(r),
   );
-const brief = async (runId: string) =>
-  RunBrief.parse((await alice.get(`/v1/agent-runs/${runId}/brief`, h).expect(200)).body);
+const brief = async (runId: string) => {
+  const path = `/v1/agent-runs/${runId}/brief`;
+  const reader = client(native.publicUrl, 'alice@alpha.test');
+  const [migrated, original] = await Promise.all(
+    [reader, alice].map((c) => c.get(path, h).expect(200)),
+  );
+  expect(migrated.body).toEqual(original.body);
+  expect(migrated.headers.etag).toBe(original.headers.etag);
+  return RunBrief.parse(migrated.body);
+};
 const taskVersion = async (id: string) =>
   ((await alice.get(`/v1/tasks/${id}`, h).expect(200)).body as { task: { version: number } }).task
     .version;
@@ -212,6 +223,7 @@ async function startWorker() {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue });
   await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
   apiUrl = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
@@ -276,6 +288,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   for (const stop of stops.reverse()) await stop().catch(() => undefined);
   await api?.close();
   await db?.drop();
@@ -473,7 +486,9 @@ describe('a run works from the brief it was queued with (ADR-0107)', () => {
       `SELECT id FROM agent_runs WHERE tenant_id = $1 AND brief_snapshot IS NOT NULL LIMIT 1`,
       [tenant],
     );
-    await bob.get(`/v1/agent-runs/${id}/brief`, bh).expect(404);
+    await client(native.publicUrl, 'bob@beta.test')
+      .get(`/v1/agent-runs/${id}/brief`, bh)
+      .expect(404);
     // Not a member of the run's tenant: refused without disclosing the tenant or the run.
     await bob.get(`/v1/agent-runs/${id}/brief`, h).expect(404);
     await alice.get(`/v1/agent-runs/${randomUUID()}/brief`, h).expect(404);

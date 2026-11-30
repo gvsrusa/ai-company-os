@@ -1,4 +1,5 @@
 //! Tenant-scoped run inspector reads.
+mod brief;
 mod events;
 mod evidence;
 mod files;
@@ -118,4 +119,39 @@ async fn inspect_files(
     }
     .await;
     result.unwrap_or_else(|p: Problem| p.response(id))
+}
+
+#[derive(Clone, Copy)]
+pub enum ReviewView {
+    Brief,
+    Feedback,
+}
+
+pub fn review(view: ReviewView) -> axum::routing::MethodRouter<App> {
+    axum::routing::get(
+        move |State(app): State<App>,
+              Extension(id): Extension<RequestId>,
+              Path(run): Path<String>,
+              headers: HeaderMap| async move {
+            let result = async {
+                let mut ctx = scope(&app, &headers, None, "run.read").await?;
+                let run = uuid_param("runId", &run)?;
+                let dto = match view {
+                    ReviewView::Brief => brief::read(&mut ctx, &run).await?,
+                    ReviewView::Feedback => {
+                        let raw: String = sqlx::query_scalar(include_str!("runs/feedback.sql"))
+                            .bind(&run)
+                            .fetch_optional(&mut *ctx.tx)
+                            .await?
+                            .ok_or(Problem::Missing)?;
+                        serde_json::from_str(&raw).map_err(|_| Problem::Internal)?
+                    }
+                };
+                ctx.tx.commit().await?;
+                Ok::<_, Problem>(Entity(dto).into_response())
+            }
+            .await;
+            result.unwrap_or_else(|e| e.response(&id))
+        },
+    )
 }
