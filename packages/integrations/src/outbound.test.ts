@@ -1,4 +1,5 @@
 import { createServer, type Server } from 'node:http';
+import { gzipSync } from 'node:zlib';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startMcpServer, type TestMcpServer } from '../../../tests/support/mcp-server.js';
@@ -51,7 +52,15 @@ beforeAll(async () => {
         body: Buffer.concat(chunks).toString(),
         ...(req.headers.authorization ? { auth: req.headers.authorization } : {}),
       });
-      if (req.url === '/redirect') {
+      if (req.url === '/wire') {
+        res
+          .writeHead(200, {
+            'content-encoding': 'gzip',
+            'x-frame': req.headers['content-length'] ?? 'missing',
+            'set-cookie': ['a=1', 'b=2'],
+          })
+          .end(gzipSync('raw wire body'));
+      } else if (req.url === '/redirect') {
         res.writeHead(302, { location: 'http://169.254.169.254/latest' }).end();
       } else if (req.url === '/big') {
         res.writeHead(200, { 'content-type': 'text/plain' }).end('x'.repeat(300 * 1024));
@@ -106,6 +115,16 @@ describe('guardedRequest', () => {
     const r = await guardedRequest({ url: `${base}/redirect`, method: 'GET', policy: OPEN });
     expect(r.status).toBe(302);
     expect(seen.filter((s) => s.url === '/latest')).toEqual([]);
+  });
+
+  it('frames an empty POST and preserves encoded bodies and repeated headers', async () => {
+    const r = await guardedRequest({ url: `${base}/wire`, method: 'POST', policy: OPEN });
+    expect(r.headers).toMatchObject({
+      'x-frame': '0',
+      'content-encoding': 'gzip',
+      'set-cookie': 'a=1, b=2',
+    });
+    expect(r.body).toEqual(gzipSync('raw wire body'));
   });
 
   it('caps responses (truncate or error) and times out', async () => {

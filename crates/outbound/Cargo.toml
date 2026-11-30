@@ -1,0 +1,18 @@
+[package]
+name = "aicos-outbound"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ipnet = "2"
+native-tls = "0.2"
+http = "1"
+http-body-util = "0.1"
+bytes = "1"
+hyper-tls = "0.6"
+hyper-util = { version = "0.1", features = ["client-legacy", "tokio", "http1"] }
+tower-service = "0.3"
+tokio = { version = "1", features = ["net", "time"] }
+url = "2"

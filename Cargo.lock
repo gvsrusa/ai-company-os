@@ -94,6 +94,7 @@ dependencies = [
  "aicos-api-core",
  "aicos-authz",
  "aicos-models",
+ "aicos-outbound",
  "aicos-push",
  "aicos-sandbox",
  "aicos-stop-reports",
@@ -103,6 +104,22 @@ dependencies = [
  "napi-build",
  "napi-derive",
  "serde_json",
+]
+
+[[package]]
+name = "aicos-outbound"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper-tls",
+ "hyper-util",
+ "ipnet",
+ "native-tls",
+ "tokio",
+ "tower-service",
+ "url",
 ]
 
 [[package]]

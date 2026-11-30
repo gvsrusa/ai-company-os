@@ -178,3 +178,38 @@ export function pushDeliveryState(
   reason: string | null,
 ): string;
 export function pushEndpointDigest(endpoint: string): string;
+
+export function classifyIntegrationAddress(address: string): 'public' | 'loopback' | 'private';
+export class NativeOutboundTransport {
+  constructor(roots: string[]);
+  send(req: {
+    url: string;
+    method: string;
+    headers: { name: string; value: string }[];
+    body?: Buffer;
+    allowLoopback: boolean;
+    allowPrivate: boolean;
+    timeoutMs: number;
+    maxBytes: number;
+    truncate: boolean;
+    resolved?: string[];
+  }): Promise<{
+    status: number;
+    headers: Record<string, string>;
+    body: Buffer;
+    truncated: boolean;
+    failure?: 'refused' | 'transient' | 'overflow';
+    message?: string;
+  }>;
+}
+
+export function resolveIntegrationHost(
+  host: string,
+  allowLoopback: boolean,
+  allowPrivate: boolean,
+  plain: boolean,
+): Promise<{
+  addresses: { address: string; family: number }[];
+  failure?: string;
+  refused: boolean;
+}>;
