@@ -206,7 +206,7 @@ export class MembersController {
         version: number | null;
         suspension_id: string | null;
       }>`SELECT outcome, version, suspension_id
-           FROM auth.suspend_member(${userId}::uuid, ${expected}::integer, ${input.reason})`.execute(
+           FROM auth.suspend_member(${userId}::uuid, ${expected > 2147483647 ? 0 : expected}::integer, ${input.reason})`.execute(
         trx,
       );
       const o = r.rows[0];
@@ -363,7 +363,7 @@ export class MembersController {
         reinstatement_id: string | null;
         suspension_id: string | null;
       }>`SELECT outcome, version, reinstatement_id, suspension_id
-           FROM auth.reinstate_member(${userId}::uuid, ${expected}::integer, ${input.reason},
+           FROM auth.reinstate_member(${userId}::uuid, ${expected > 2147483647 ? 0 : expected}::integer, ${input.reason},
                                       ${input.confirmRole ?? null}::text)`.execute(trx);
       const o = r.rows[0];
       switch (o?.outcome) {
@@ -466,6 +466,10 @@ export class MembersController {
     const input = parse(MemberDesignRolesUpdate, raw);
     const scope = { userId: requireActor(req).userId, tenantId: requireTenant(req).tenantId };
     return withTenantTx(this.db, scope, async (trx) => {
+      // Serialize replacements across both API runtimes so two concurrent edits cannot merge.
+      await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`design-roles:${scope.tenantId}:${userId}`}, 0))`.execute(
+        trx,
+      );
       // People only: the service principal never holds a design role.
       const m = await trx
         .selectFrom('memberships')

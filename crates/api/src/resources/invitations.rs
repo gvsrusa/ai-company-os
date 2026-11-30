@@ -1,9 +1,9 @@
+use super::input::{check_keys, invalid, object, text};
 use super::{Page, Position, TenantScope, Tx, change::Change, scope, uuid_param};
 use crate::{
     App,
     http::{Entity, Problem, RequestId},
     identity::{actor, user_tx},
-    request::JsonBody,
     tenants::{issue, type_name},
 };
 use axum::{
@@ -13,7 +13,7 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::rand::{SecureRandom, SystemRandom};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use sqlx::{Row, postgres::PgRow};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -32,65 +32,6 @@ fn item(r: &PgRow) -> Result<Value, Problem> {
         json!({"id":r.try_get::<String,_>("id")?,"role":r.try_get::<String,_>("role")?,"note":r.try_get::<String,_>("note")?,
     "expiresAt":r.try_get::<String,_>("expires")?,"createdAt":r.try_get::<String,_>("created")?,"status":r.try_get::<String,_>("status")?}),
     )
-}
-fn invalid(errors: Vec<Value>) -> Problem {
-    Problem::InvalidInput("Request validation failed", Value::Array(errors))
-}
-fn object(req: &Request) -> Result<&Map<String, Value>, Problem> {
-    let value = req.extensions().get::<JsonBody>().map(|v| &v.0);
-    value.and_then(Value::as_object).ok_or_else(|| {
-        invalid(vec![issue(
-            "(body)",
-            &format!(
-                "Invalid input: expected object, received {}",
-                type_name(value)
-            ),
-        )])
-    })
-}
-fn check_keys(obj: &Map<String, Value>, keys: &[&str], errors: &mut Vec<Value>) {
-    let extra: Vec<_> = obj
-        .keys()
-        .filter(|k| !keys.contains(&k.as_str()))
-        .map(|k| json!(k).to_string())
-        .collect();
-    if !extra.is_empty() {
-        let label = if extra.len() == 1 { "key" } else { "keys" };
-        errors.push(issue(
-            "(body)",
-            &format!("Unrecognized {label}: {}", extra.join(", ")),
-        ));
-    }
-}
-fn text<'a>(
-    v: Option<&'a Value>,
-    field: &str,
-    min: usize,
-    max: usize,
-    errors: &mut Vec<Value>,
-) -> Option<&'a str> {
-    let Some(s) = v.and_then(Value::as_str) else {
-        errors.push(issue(
-            field,
-            &format!("Invalid input: expected string, received {}", type_name(v)),
-        ));
-        return None;
-    };
-    let s = s.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}');
-    let len = s.encode_utf16().count();
-    if len < min {
-        errors.push(issue(
-            field,
-            &format!("Too small: expected string to have >={min} characters"),
-        ));
-    }
-    if len > max {
-        errors.push(issue(
-            field,
-            &format!("Too big: expected string to have <={max} characters"),
-        ));
-    }
-    Some(s)
 }
 fn digest(code: &str) -> String {
     format!(
@@ -188,7 +129,7 @@ async fn insert(
     }
     .record(
         &mut tx,
-        "created",
+        "invitation.created",
         "InvitationCreated",
         json!({"role":role,"expiresAt":invitation["expiresAt"]}),
         json!({"invitationId":key,"role":role}),
@@ -300,7 +241,7 @@ async fn revoke_in(
     }
     .record(
         &mut tx,
-        "revoked",
+        "invitation.revoked",
         "InvitationRevoked",
         json!({}),
         json!({"invitationId":key}),
@@ -361,7 +302,7 @@ async fn use_code(app: &App, req: Request, id: &RequestId) -> Result<Entity, Pro
         }
         .record(
             &mut tx,
-            "redeemed",
+            "invitation.redeemed",
             "InvitationRedeemed",
             json!({"role":role}),
             json!({"invitationId":key,"role":role}),

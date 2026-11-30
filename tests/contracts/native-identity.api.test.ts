@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { createTenant, startApi, tokenFor, type TestApi } from '../support/api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
+import { seedPortfolio } from '../support/catalog.js';
 import { OIDC } from '../support/env.js';
 
 const origins = 'https://frontend.example.test, https://other.example.test';
@@ -788,4 +789,153 @@ describe('standalone Rust management listener', () => {
       await new Promise<void>((done) => offline.close(() => done()));
     }
   });
+});
+
+it('preserves role replacement, suspension previews, audit, and restored access across runtimes', async () => {
+  const owner = await legacy.as('alice@alpha.test');
+  const targetClient = await legacy.as('bob@beta.test');
+  const org = await createTenant(owner, 'native-membership-changes');
+  const prefix = '/v1/tenants/' + org;
+  const invite = await owner.post(prefix + '/invitations', { role: 'admin' }).expect(201);
+  await targetClient.post('/v1/invitations/redeem', { code: invite.body.code }).expect(200);
+  const target = (await targetClient.get('/v1/me').expect(200)).body.id;
+  const member = prefix + '/members/' + target;
+  const call = (path: string, method = 'GET', body?: unknown, token = alice, version?: string) =>
+    fetch(base + path, {
+      method,
+      headers: {
+        authorization: 'Bearer ' + token,
+        'content-type': 'application/json',
+        ...(version ? { 'if-match': version } : {}),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  const preview = async (kind: string) => {
+    const path = member + '/' + kind;
+    const prev = await owner.get(path).expect(200);
+    const next = await call(path);
+    expect(await next.json()).toEqual(prev.body);
+    expect(next.headers.get('etag')).toEqual(prev.get('etag'));
+    return prev.body;
+  };
+  const roles = member + '/design-roles';
+  for (const value of [
+    { roles: ['creative_director', 'creative_director'] },
+    { roles: ['invalid'] },
+    { roles: false },
+    { roles: [], other: 1 },
+  ]) {
+    const response = await call(roles, 'PUT', value);
+    const legacy = await owner.put(roles, value).expect(400);
+    expect(await response.json()).toEqual({
+      ...legacy.body,
+      correlationId: response.headers.get('x-request-id'),
+    });
+  }
+  const selection = { roles: ['product_designer', 'creative_director'] };
+  const race = await Promise.all([
+    owner.put(roles, selection).expect(200),
+    call(roles, 'PUT', selection),
+  ]);
+  expect(await race[1].json()).toEqual(race[0].body);
+  const count = await db.su.query(
+    "SELECT count(*)::int AS n FROM audit_events WHERE tenant_id=$1 AND resource_id=$2 AND action='member.design_roles_changed'",
+    [org, target],
+  );
+  expect(count.rows[0].n).toBe(1);
+  const portfolio = await seedPortfolio(owner, org);
+  const h = { 'x-tenant-id': org };
+  const task = await owner
+    .post(
+      '/v1/projects/' + portfolio.commerceProject + '/tasks',
+      { title: 'Review handoff', reviewerUserId: target },
+      h,
+    )
+    .expect(201);
+  const objective = await owner
+    .post('/v1/companies/' + portfolio.company + '/objectives', { title: 'Quarterly plan' }, h)
+    .expect(201);
+  const {
+    rows: [agent],
+  } = await db.su.query(
+    `INSERT INTO agents(tenant_id,company_id,slug,name,role_title,instructions,instructions_digest,model_routes,created_by)
+    VALUES($1,$2,'planner','Planner','Planner','Plan',$3,ARRAY['test:scripted'],$4) RETURNING id`,
+    [org, portfolio.company, 'sha256:' + 'a'.repeat(64), target],
+  );
+  const {
+    rows: [draft],
+  } = await db.su.query(
+    `INSERT INTO plan_drafts (tenant_id,company_id,objective_id,objective_version,objective_title,objective_description,project_id,project_name,
+    agent_id,agent_version,planner_name,planner_instructions,model_routes,limits,status,planning_run_id,created_by,updated_by,dispatch_deadline)
+    VALUES($1,$2,$3,1,'Quarterly plan','',$4,'Commerce',$5,1,'Planner','Plan',ARRAY['test:scripted'],'{}','generating',gen_random_uuid(),$6,$6,now()+interval '1 hour') RETURNING id`,
+    [org, portfolio.company, objective.body.id, portfolio.commerceProject, agent.id, target],
+  );
+  await db.su.query("UPDATE plan_drafts SET status='ready',generated_at=now() WHERE id=$1", [
+    draft.id,
+  ]);
+  expect(await preview('suspension')).toMatchObject({
+    canSuspend: true,
+    namedReviews: [{ taskId: task.body.id }],
+    readyPlans: [{ draftId: draft.id, heldAs: 'creator' }],
+  });
+  const path = member + '/suspension';
+  expect((await call(path, 'POST', { reason: 'why' }, bob, '"1"')).status).toBe(403);
+  expect((await call(path, 'POST', { reason: 'why' })).status).toBe(428);
+  expect((await call(path, 'POST', { reason: 'why' }, alice, '"9999999999"')).status).toBe(412);
+  const suspended = await call(path, 'POST', { reason: '  assignment ended ' }, alice, '"1"');
+  expect(suspended.status).toBe(200);
+  expect(suspended.headers.get('etag')).toBe('"2"');
+  expect(await suspended.json()).toMatchObject({
+    state: 'suspended',
+    version: 2,
+    suspension: { reason: 'assignment ended' },
+  });
+  await targetClient.get(prefix).expect(404);
+  expect((await call(prefix, 'GET', undefined, bob)).status).toBe(404);
+  expect(await preview('reinstatement')).toMatchObject({
+    canReinstate: true,
+    elevatedRole: true,
+    roleCanReview: true,
+  });
+  const reinstate = member + '/reinstatement';
+  const needsRole = await call(reinstate, 'POST', { reason: 'return' }, alice, '"2"');
+  const old = await owner.post(reinstate, { reason: 'return' }, { 'if-match': '"2"' }).expect(400);
+  expect(await needsRole.json()).toEqual({
+    ...old.body,
+    correlationId: needsRole.headers.get('x-request-id'),
+  });
+  const restored = await call(
+    reinstate,
+    'POST',
+    { reason: 'back', confirmRole: 'admin' },
+    alice,
+    '"2"',
+  );
+  expect(restored.status).toBe(200);
+  expect(restored.headers.get('etag')).toBe('"3"');
+  expect(await restored.json()).toMatchObject({
+    role: 'admin',
+    state: 'active',
+    version: 3,
+    reinstatement: { reason: 'back' },
+  });
+  await targetClient.get(prefix).expect(200);
+  expect((await preview('reinstatement')).canReinstate).toBe(false);
+  const audit = await db.su.query(
+    "SELECT action,event_metadata AS m FROM audit_events WHERE tenant_id=$1 AND resource_id=$2 AND action IN ('member.suspended','member.reinstated') ORDER BY action",
+    [org, target],
+  );
+  expect(audit.rows).toMatchObject([
+    { action: 'member.reinstated', m: { version: 3, role: 'admin', openNamedReviews: 1 } },
+    { action: 'member.suspended', m: { version: 2, heldReadyPlans: 1, openNamedReviews: 1 } },
+  ]);
+  const events = await db.su.query(
+    "SELECT event_type, aggregate_version FROM outbox_events WHERE tenant_id=$1 AND aggregate_id=$2 AND aggregate_type='membership' ORDER BY aggregate_version",
+    [org, target],
+  );
+  expect(events.rows).toMatchObject([
+    { event_type: 'MemberDesignRolesChanged', aggregate_version: 1 },
+    { event_type: 'MemberSuspended', aggregate_version: 2 },
+    { event_type: 'MemberReinstated', aggregate_version: 3 },
+  ]);
 });

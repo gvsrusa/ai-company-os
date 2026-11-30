@@ -13,7 +13,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 
-fn expected(headers: &HeaderMap) -> Result<i64, Problem> {
+pub(super) fn expected(headers: &HeaderMap) -> Result<i64, Problem> {
     let value = headers
         .get(header::IF_MATCH)
         .and_then(|v| v.to_str().ok())
@@ -136,7 +136,13 @@ async fn update(
         kind,
         version,
     }
-    .record(&mut tx, "updated", event, metadata, payload)
+    .record(
+        &mut tx,
+        &format!("{kind}.updated"),
+        event,
+        metadata,
+        payload,
+    )
     .await?;
     tx.commit().await?;
     Ok(([(header::ETAG, format!("\"{version}\""))], Entity(item)).into_response())
@@ -275,7 +281,13 @@ async fn create(
         kind,
         version,
     }
-    .record(&mut tx, "created", event, metadata, payload)
+    .record(
+        &mut tx,
+        &format!("{kind}.created"),
+        event,
+        metadata,
+        payload,
+    )
     .await?;
     idem.store(&mut tx, &item).await?;
     tx.commit().await?;

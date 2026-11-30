@@ -1,8 +1,10 @@
 use super::Resource;
+use crate::request::JsonBody;
 use crate::{
     http::{Problem, parsed_uuid},
     tenants::{issue, type_name},
 };
+use axum::extract::Request;
 use serde_json::{Map, Value, json};
 
 pub(super) fn fields(
@@ -172,4 +174,64 @@ pub(super) fn fields(
     } else {
         Err(invalid(errors))
     }
+}
+
+pub(super) fn invalid(errors: Vec<Value>) -> Problem {
+    Problem::InvalidInput("Request validation failed", Value::Array(errors))
+}
+pub(super) fn object(req: &Request) -> Result<&Map<String, Value>, Problem> {
+    let value = req.extensions().get::<JsonBody>().map(|v| &v.0);
+    value.and_then(Value::as_object).ok_or_else(|| {
+        invalid(vec![issue(
+            "(body)",
+            &format!(
+                "Invalid input: expected object, received {}",
+                type_name(value)
+            ),
+        )])
+    })
+}
+pub(super) fn check_keys(obj: &Map<String, Value>, keys: &[&str], errors: &mut Vec<Value>) {
+    let extra: Vec<_> = obj
+        .keys()
+        .filter(|k| !keys.contains(&k.as_str()))
+        .map(|k| json!(k).to_string())
+        .collect();
+    if !extra.is_empty() {
+        let label = if extra.len() == 1 { "key" } else { "keys" };
+        errors.push(issue(
+            "(body)",
+            &format!("Unrecognized {label}: {}", extra.join(", ")),
+        ));
+    }
+}
+pub(super) fn text<'a>(
+    v: Option<&'a Value>,
+    field: &str,
+    min: usize,
+    max: usize,
+    errors: &mut Vec<Value>,
+) -> Option<&'a str> {
+    let Some(s) = v.and_then(Value::as_str) else {
+        errors.push(issue(
+            field,
+            &format!("Invalid input: expected string, received {}", type_name(v)),
+        ));
+        return None;
+    };
+    let s = s.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}');
+    let len = s.encode_utf16().count();
+    if len < min {
+        errors.push(issue(
+            field,
+            &format!("Too small: expected string to have >={min} characters"),
+        ));
+    }
+    if len > max {
+        errors.push(issue(
+            field,
+            &format!("Too big: expected string to have <={max} characters"),
+        ));
+    }
+    Some(s)
 }

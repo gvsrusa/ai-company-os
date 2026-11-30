@@ -88,6 +88,7 @@ async fn main() -> Result<()> {
             env::var("OIDC_JWKS_URL")?,
         )?),
     };
+    use resources::membership::{self, Transition};
     let router = Router::new()
         .route(
             "/health/live",
@@ -99,6 +100,22 @@ async fn main() -> Result<()> {
         .route(
             "/v1/tenants/{tenant_id}/members",
             get(resources::people::members),
+        )
+        .route(
+            "/v1/tenants/{tenant_id}/members/{user_id}/design-roles",
+            axum::routing::put(membership::roles),
+        )
+        .route(
+            "/v1/tenants/{tenant_id}/members/{user_id}/suspension",
+            get(membership::preview)
+                .post(membership::change)
+                .layer(axum::Extension(Transition::Suspend)),
+        )
+        .route(
+            "/v1/tenants/{tenant_id}/members/{user_id}/reinstatement",
+            get(membership::preview)
+                .post(membership::change)
+                .layer(axum::Extension(Transition::Reinstate)),
         )
         .route(
             "/v1/tenants/{tenant_id}/companies",
