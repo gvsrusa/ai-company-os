@@ -20,7 +20,7 @@ pub struct JsonBody(pub Value);
 const LIMIT: u64 = 1024 * 1024;
 
 #[derive(Clone)]
-pub struct RawSignalBody(pub axum::body::Bytes);
+pub struct RawWebhookBody(pub axum::body::Bytes);
 
 async fn read_bytes(headers: &HeaderMap, body: Body, limit: u64) -> Result<Vec<u8>, Problem> {
     let incoming = body.into_data_stream().map_err(io::Error::other);
@@ -91,13 +91,14 @@ pub async fn json(req: Request, next: Next) -> Response {
             .get_param(mime::CHARSET)
             .map_or("utf-8", |v| v.as_str());
         let path = parts.uri.path();
-        let webhook = path == "/webhooks/signals" || path.starts_with("/webhooks/signals/");
-        let limit = if webhook { 256 * 1024 } else { LIMIT };
+        let signal = path == "/webhooks/signals" || path.starts_with("/webhooks/signals/");
+        let webhook = signal || path == "/webhooks/github" || path.starts_with("/webhooks/github/");
+        let limit = if signal { 256 * 1024 } else { LIMIT };
         let result = read_bytes(&parts.headers, body, limit)
             .await
             .and_then(|bytes| {
                 if webhook {
-                    parts.extensions.insert(RawSignalBody(bytes.into()));
+                    parts.extensions.insert(RawWebhookBody(bytes.into()));
                 } else {
                     parts.extensions.insert(JsonBody(parse(&bytes, charset)?));
                 }

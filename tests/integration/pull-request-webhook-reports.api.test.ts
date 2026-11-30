@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -26,6 +27,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * to it. Everything else is real: PostgreSQL with RLS, Keycloak tokens.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -201,6 +203,7 @@ beforeAll(async () => {
   ids.hookVar = `${prefix}GH_HOOK`;
   process.env[ids.tokenVar] = 'test-only-token';
   process.env[ids.hookVar] = hookSecret;
+  native = await startNative(db.runtimeUrl);
   ids.connection = (
     await alice
       .post(
@@ -262,6 +265,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   await new Promise((r) => github.server?.close(r));
@@ -296,7 +300,7 @@ const deliver = async (r: Report) => {
       ...(r.sender !== undefined ? { sender: { login: r.sender } } : {}),
     }),
   );
-  const res = await request(api.server)
+  const res = await request(native.publicUrl)
     .post(`/webhooks/github/${ids.connection}`)
     .set('Content-Type', 'application/json')
     .set('X-GitHub-Event', 'pull_request')

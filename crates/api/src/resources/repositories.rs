@@ -1,12 +1,15 @@
 //! Provider observations for a registered repository, taken outside the write transaction.
 pub(super) mod github;
 pub(super) mod local;
+mod webhook;
 use super::*;
 use crate::tenants::{issue, type_name};
 use axum::{Router, extract::Request, routing::post};
 
 pub fn router() -> Router<App> {
-    Router::new().route("/v1/repositories/{repository_id}/verify", post(verify))
+    Router::new()
+        .route("/v1/repositories/{repository_id}/verify", post(verify))
+        .route("/webhooks/github/{connection_id}", post(webhook::receive))
 }
 
 pub(super) struct Info {

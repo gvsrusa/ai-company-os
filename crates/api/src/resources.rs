@@ -74,6 +74,24 @@ use std::collections::HashMap;
 
 type Tx = Transaction<'static, Postgres>;
 
+async fn service_scope(mut tx: Tx, tenant: String) -> Result<TenantScope, Problem> {
+    let user: String = sqlx::query_scalar("SELECT auth.service_principal($1::text::uuid)::text")
+        .bind(&tenant)
+        .fetch_one(&mut *tx)
+        .await?;
+    sqlx::query("SELECT set_config('app.user_id',$1,true),set_config('app.tenant_id',$2,true)")
+        .bind(&user)
+        .bind(&tenant)
+        .execute(&mut *tx)
+        .await?;
+    Ok(TenantScope {
+        tx,
+        tenant,
+        user,
+        role: "service".into(),
+    })
+}
+
 async fn ensure_company(tx: &mut Tx, key: &str) -> Result<(), Problem> {
     sqlx::query("SELECT 1 FROM companies WHERE id=$1::text::uuid")
         .bind(key)

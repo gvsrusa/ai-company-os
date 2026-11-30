@@ -19,6 +19,7 @@ let carol: ApiClient;
 let p: Portfolio;
 let tenant: string;
 const ref = (name: string) => `env:${tenantSecretPrefix(tenant)}${name}`;
+const secret = `test-only-webhook-secret-${randomUUID()}`;
 let h: Record<string, string>;
 
 const page = (title: string, extra = '') =>
@@ -27,14 +28,14 @@ const page = (title: string, extra = '') =>
 beforeAll(async () => {
   db = await createTestDatabase();
   api = await startApi(db);
-  native = await startNative(db.runtimeUrl);
-  rustAlice = client(native.publicUrl, 'alice@alpha.test');
-  rustCarol = client(native.publicUrl, 'carol@alpha.test');
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   // Multi-tenant install: no operator-shared secret references (ADR-0028).
   delete process.env.SHARED_SECRET_REFS;
   tenant = await createTenant(alice, 'eng-tenant');
+  native = await startNative(db.runtimeUrl, { [ref('WEBHOOK_SECRET').slice(4)]: secret });
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
+  rustCarol = client(native.publicUrl, 'carol@alpha.test');
   p = await seedPortfolio(alice, tenant);
   h = { 'X-Tenant-Id': tenant };
   await carol.get('/v1/me').expect(200);
@@ -259,7 +260,6 @@ describe('design workflow (DES-001..004, DES-007)', () => {
 
 describe('Integration Hub: connections and webhooks (INT-001, INT-011)', () => {
   let connectionId: string;
-  const secret = `test-only-webhook-secret-${randomUUID()}`;
 
   it('stores only a secret reference and fails verification when the secret is absent', async () => {
     const c = Connection.parse(
@@ -377,7 +377,7 @@ describe('Integration Hub: connections and webhooks (INT-001, INT-011)', () => {
       }),
     );
     const send = (sig: string | undefined, delivery = 'delivery-1', conn = connectionId) => {
-      const r = request(api.server)
+      const r = request(native.publicUrl)
         .post(`/webhooks/github/${conn}`)
         .set('Content-Type', 'application/json')
         .set('X-GitHub-Event', 'pull_request')
@@ -411,7 +411,7 @@ describe('Integration Hub: connections and webhooks (INT-001, INT-011)', () => {
         repository: { full_name: 'acme-demo/orders' },
       }),
     );
-    await request(api.server)
+    await request(native.publicUrl)
       .post(`/webhooks/github/${connectionId}`)
       .set('Content-Type', 'application/json')
       .set('X-GitHub-Event', 'pull_request')

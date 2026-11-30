@@ -105,6 +105,7 @@ const deliver = (
     }),
   );
   return api.anon
+    .at(native.publicUrl)
     .post(`/webhooks/github/${ids.connection}`)
     .set('Content-Type', 'application/json')
     .set('X-GitHub-Event', opts.event ?? 'deployment_status')

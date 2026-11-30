@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    request::RawSignalBody,
+    request::RawWebhookBody,
     resources::{pool, secrets},
 };
 use axum::extract::ConnectInfo;
@@ -29,7 +29,7 @@ async fn accept(
     let (parts, _) = req.into_parts();
     let bytes = &parts
         .extensions
-        .get::<RawSignalBody>()
+        .get::<RawWebhookBody>()
         .ok_or(Problem::WebhookUnauthorized)?
         .0;
     // This endpoint accepts any canonical UUID spelling, as older sources can predate UUIDv4.
@@ -49,21 +49,7 @@ async fn accept(
     let mut tx = app.db.begin().await?;
     let (tenant,company,reference):(String,String,String)=sqlx::query_as("SELECT tenant_id::text,company_id::text,secret_ref FROM auth.signal_source_target($1::text::uuid) WHERE status='active'")
         .bind(source.to_string()).fetch_optional(&mut *tx).await?.ok_or(Problem::WebhookUnauthorized)?;
-    let user: String = sqlx::query_scalar("SELECT auth.service_principal($1::text::uuid)::text")
-        .bind(&tenant)
-        .fetch_one(&mut *tx)
-        .await?;
-    sqlx::query("SELECT set_config('app.user_id',$1,true),set_config('app.tenant_id',$2,true)")
-        .bind(&user)
-        .bind(&tenant)
-        .execute(&mut *tx)
-        .await?;
-    let mut ctx = TenantScope {
-        tx,
-        tenant,
-        user,
-        role: "service".into(),
-    };
+    let mut ctx = crate::resources::service_scope(tx, tenant).await?;
     let secret = match secrets::credential(app, &mut ctx, &company, Some(&reference), "API").await {
         Ok(Some(secret)) => secret,
         Ok(None) | Err(Problem::LifecycleConflict(_) | Problem::NotReadyDetail(_)) => {

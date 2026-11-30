@@ -115,6 +115,7 @@ const deliverIssue = (number: number, delivery = randomUUID()) => {
     }),
   );
   return api.anon
+    .at(native.publicUrl)
     .post(`/webhooks/github/${ids.connection}`)
     .set('Content-Type', 'application/json')
     .set('X-GitHub-Event', 'issues')
@@ -165,9 +166,6 @@ beforeAll(async () => {
   await new Promise<void>((r) => gh.server!.listen(0, '127.0.0.1', r));
   gh.url = `http://127.0.0.1:${(gh.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
-  blueprintOwner = client(native.publicUrl, 'alice@alpha.test');
-  blueprintMember = client(native.publicUrl, 'dave@alpha.test');
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, gh.url),
   });
@@ -195,6 +193,9 @@ beforeAll(async () => {
   process.env[ids.ghVar] = 'test-only-token';
   ids.hookVar = `${tenantSecretPrefix(tenant)}GH_HOOK`;
   process.env[ids.hookVar] = WEBHOOK_SECRET;
+  native = await startNative(db.runtimeUrl);
+  blueprintOwner = client(native.publicUrl, 'alice@alpha.test');
+  blueprintMember = client(native.publicUrl, 'dave@alpha.test');
   ids.connection = (
     await alice
       .post(
@@ -838,6 +839,7 @@ describe('tracker sync (WORK-003, INT-006)', () => {
     expect(l.localVersionSynced).toBe(t.version);
     // An unsigned or foreign delivery flags nothing.
     await api.anon
+      .at(native.publicUrl)
       .post(`/webhooks/github/${ids.connection}`)
       .set('Content-Type', 'application/json')
       .set('X-GitHub-Event', 'issues')
