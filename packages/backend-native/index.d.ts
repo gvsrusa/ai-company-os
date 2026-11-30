@@ -62,6 +62,11 @@ export function renderMetricGauges(
   } | null,
 ): string;
 
+export function workspaceArchive(
+  bytes: Buffer,
+  destination: string | null,
+  mask: number,
+): Promise<string | null>;
 export function workspaceRevision(bytes: Buffer): string;
 export function workspaceTreeRevision(
   base: string,

@@ -1,4 +1,5 @@
 //! Revision-checked text changes shared by hosted execution, private pools and result verification.
+pub mod archive;
 pub mod diff;
 pub mod file;
 use memchr::memmem::Finder;

@@ -1,4 +1,4 @@
-import { mkdtemp, symlink, writeFile, mkdir } from 'node:fs/promises';
+import { chmod, link, mkdtemp, stat, symlink, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -51,22 +51,44 @@ describe('workspace path safety', () => {
 });
 
 describe('repository archive extraction', () => {
-  const pack = async (withLink: boolean) => {
+  const pack = async (withLink?: 'symbolic' | 'hard') => {
     const src = await mkdtemp(path.join(tmpdir(), 'tarsrc-'));
     await mkdir(path.join(src, 'repo-abc'));
     await writeFile(path.join(src, 'repo-abc', 'index.js'), 'export {};');
-    if (withLink) await symlink('/etc', path.join(src, 'repo-abc', 'escape'));
+    await chmod(path.join(src, 'repo-abc', 'index.js'), 0o755);
+    if (withLink === 'symbolic') await symlink('index.js', path.join(src, 'repo-abc', 'alias'));
+    if (withLink === 'hard')
+      await link(path.join(src, 'repo-abc', 'index.js'), path.join(src, 'repo-abc', 'alias'));
     const out = path.join(src, 'a.tgz');
     execFileSync('tar', ['-czf', out, '-C', src, 'repo-abc']);
     return new Uint8Array(readFileSync(out));
   };
   it('extracts a plain archive, stripping the top-level directory', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'ws-'));
-    await extractTarball(dir, await pack(false));
+    await writeFile(path.join(dir, 'stale'), 'old bytes');
+    const archive = await pack();
+    const extraction = extractTarball(dir, archive);
+    archive.fill(0);
+    await extraction;
     expect(await listFiles(dir)).toEqual(['index.js']);
+    expect((await stat(path.join(dir, 'index.js'))).mode & 0o700).toBe(0o700);
   });
-  it('refuses archives with link members before writing anything', async () => {
-    const dir = path.join(await mkdtemp(path.join(tmpdir(), 'ws-')), 'w');
-    await expect(extractTarball(dir, await pack(true))).rejects.toBeInstanceOf(WorkspacePathError);
+  it.each(['symbolic', 'hard'] as const)(
+    'preserves the existing workspace on a %s link',
+    async (kind) => {
+      const dir = await mkdtemp(path.join(tmpdir(), 'ws-'));
+      await writeFile(path.join(dir, 'existing'), 'keep');
+      await expect(extractTarball(dir, await pack(kind))).rejects.toBeInstanceOf(
+        WorkspacePathError,
+      );
+      expect(await listFiles(dir)).toEqual(['existing']);
+    },
+  );
+  it('preserves the existing workspace when the gzip trailer is incomplete', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'ws-'));
+    await writeFile(path.join(dir, 'existing'), 'keep');
+    const archive = await pack();
+    await expect(extractTarball(dir, archive.subarray(0, -6))).rejects.toThrow(/tar failed/);
+    expect(await listFiles(dir)).toEqual(['existing']);
   });
 });

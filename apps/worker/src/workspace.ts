@@ -1,8 +1,7 @@
-import { workspaceFileRevision } from '@aicos/backend-native';
-import { spawn } from 'node:child_process';
+import { workspaceArchive, workspaceFileRevision } from '@aicos/backend-native';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -65,59 +64,24 @@ export async function assertNoSymlink(root: string, abs: string) {
   }
 }
 
-/** Runs tar with the archive on stdin; resolves with stdout. */
-function tar(args: string[], input: Uint8Array): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const t = spawn('tar', args, { stdio: ['pipe', 'pipe', 'pipe'] });
-    let out = '';
-    let err = '';
-    t.stdout.on('data', (d: Buffer) => (out += d.toString()));
-    t.stderr.on('data', (d: Buffer) => (err += d.toString()));
-    t.on('error', reject);
-    t.on('close', (code) =>
-      code === 0 ? resolve(out) : reject(new Error(`tar failed: ${err.slice(0, 200)}`)),
-    );
-    t.stdin.end(Buffer.from(input));
-  });
-}
-
-/**
- * Link members are refused before anything is written: a symlink followed by a member that
- * writes through it could escape the workspace during extraction. Workspace tools never follow
- * links, so repositories that need them cannot be worked on in the sandbox.
- */
+/** Validate a repository archive before exposing members to a working copy. */
 export async function assertNoLinks(tarball: Uint8Array): Promise<void> {
-  const listing = await tar(['-tvzf', '-'], tarball);
-  const link = listing.split('\n').find((l) => l.startsWith('l') || l.startsWith('h'));
-  if (link)
-    throw new WorkspacePathError(
-      'the repository archive contains symbolic or hard links, which the sandbox does not support',
-    );
+  const refusal = await workspaceArchive(
+    Buffer.from(tarball.buffer, tarball.byteOffset, tarball.byteLength),
+    null,
+    process.umask(),
+  );
+  if (refusal) throw new WorkspacePathError(refusal);
 }
 
-/**
- * Extracts into `dir` (emptied first). ADR-0127: callers extract into a fresh build directory and
- * expose it only once complete (working-copy.ts), so an interrupted extraction is never used.
- */
+/** The native extractor strips the repository prefix and installs the completed directory. */
 export async function extractTarball(dir: string, tarball: Uint8Array): Promise<void> {
-  await assertNoLinks(tarball);
-  await rm(dir, { recursive: true, force: true });
-  await mkdir(dir, { recursive: true, mode: 0o755 });
-  await new Promise<void>((resolve, reject) => {
-    // GitHub tarballs have one top-level directory; strip it. tar refuses absolute and `..` paths.
-    const t = spawn(
-      'tar',
-      ['-xzf', '-', '-C', dir, '--strip-components=1', '--no-same-owner', '--no-same-permissions'],
-      { stdio: ['pipe', 'ignore', 'pipe'] },
-    );
-    let err = '';
-    t.stderr.on('data', (d: Buffer) => (err += d.toString()));
-    t.on('error', reject);
-    t.on('close', (code) =>
-      code === 0 ? resolve() : reject(new Error(`tar failed: ${err.slice(0, 200)}`)),
-    );
-    t.stdin.end(Buffer.from(tarball));
-  });
+  const refusal = await workspaceArchive(
+    Buffer.from(tarball.buffer, tarball.byteOffset, tarball.byteLength),
+    dir,
+    process.umask(),
+  );
+  if (refusal) throw new WorkspacePathError(refusal);
 }
 
 /**

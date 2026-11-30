@@ -154,3 +154,49 @@ pub fn workspace_line_diff(
     )
     .to_string()
 }
+
+pub struct ArchiveTask {
+    bytes: Vec<u8>,
+    destination: Option<PathBuf>,
+    mask: u32,
+}
+
+impl Task for ArchiveTask {
+    type Output = Option<String>;
+    type JsValue = Option<String>;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let result = match &self.destination {
+            Some(path) => aicos_workspace::archive::extract(&self.bytes, path, self.mask),
+            None => aicos_workspace::archive::validate(&self.bytes),
+        };
+        match result {
+            Ok(()) => Ok(None),
+            Err(aicos_workspace::archive::ArchiveError::Refused(detail)) => {
+                Ok(Some(detail.to_owned()))
+            }
+            Err(aicos_workspace::archive::ArchiveError::Io(e)) => {
+                Err(Error::from_reason(format!("tar failed: {e}")))
+            }
+        }
+    }
+
+    fn resolve(&mut self, _: Env, result: Self::Output) -> Result<Self::JsValue> {
+        Ok(result)
+    }
+}
+
+#[napi]
+pub fn workspace_archive(
+    bytes: Buffer,
+    destination: Option<String>,
+    mask: u32,
+) -> AsyncTask<ArchiveTask> {
+    // Own one immutable snapshot before returning to JavaScript. The preflight and the
+    // unpacker must see exactly the same archive even if the caller reuses its buffer.
+    AsyncTask::new(ArchiveTask {
+        bytes: bytes.to_vec(),
+        destination: destination.map(PathBuf::from),
+        mask,
+    })
+}

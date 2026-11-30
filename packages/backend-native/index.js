@@ -22,6 +22,7 @@ export const {
   signWorkEnvelope,
   verifyWorkEnvelope,
   sandboxTestOutcome,
+  workspaceArchive,
   workspaceRevision,
   workspaceLineDiff,
   workspaceFileRevision,
