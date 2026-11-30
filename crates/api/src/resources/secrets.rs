@@ -1,4 +1,4 @@
-use super::{TenantScope, Tx, change::Change, input, scope, uuid_param, write::expected};
+use super::{TenantScope, change::Change, input, scope, uuid_param, write::expected};
 use crate::{
     App,
     http::{Entity, Problem, RequestId},
@@ -31,15 +31,6 @@ fn metadata(row: &PgRow) -> Result<Value, Problem> {
     }))
 }
 
-async fn company(tx: &mut Tx, key: &str) -> Result<(), Problem> {
-    sqlx::query("SELECT 1 FROM companies WHERE id=$1::text::uuid")
-        .bind(key)
-        .fetch_optional(&mut **tx)
-        .await?
-        .ok_or(Problem::Missing)?;
-    Ok(())
-}
-
 pub async fn list(
     State(app): State<App>,
     Extension(id): Extension<RequestId>,
@@ -49,7 +40,7 @@ pub async fn list(
     let result = async {
         let mut ctx = scope(&app, &headers, None, "integration.manage").await?;
         let key = uuid_param("companyId", &key)?;
-        company(&mut ctx.tx, &key).await?;
+        super::ensure_company(&mut ctx.tx, &key).await?;
         let items = sqlx::query(METADATA)
             .bind(key)
             .bind(None::<&str>)
@@ -139,7 +130,7 @@ async fn mutate(
             app.keyring.as_ref().ok_or(Problem::StoreDisabled)?,
         ))
     };
-    company(&mut tx, &key).await?;
+    super::ensure_company(&mut tx, &key).await?;
     let existing: Option<(i32, String)> = sqlx::query_as(
         "SELECT version,status FROM tenant_secrets
          WHERE company_id=$1::text::uuid AND name=$2 FOR UPDATE",

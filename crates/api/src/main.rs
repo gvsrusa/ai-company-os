@@ -18,6 +18,7 @@ use tokio::net::TcpListener;
 
 #[derive(Clone)]
 struct App {
+    loopback_integrations: bool,
     push_public_key: Option<Arc<str>>,
     pools: Arc<resources::pool::Access>,
     keyring: Option<Arc<aicos_vault::Keyring>>,
@@ -106,7 +107,14 @@ async fn main() -> Result<()> {
         &env::var("VAPID_PRIVATE_KEY").unwrap_or_default(),
         &env::var("VAPID_SUBJECT").unwrap_or_default(),
     )?;
+    let loopback_integrations = match env::var("ALLOW_LOOPBACK_INTEGRATION_TARGETS").as_deref() {
+        Ok("true") => true,
+        Ok("false") => false,
+        Err(_) | Ok("") => matches!(env::var("NODE_ENV").as_deref(), Ok("development" | "test")),
+        _ => anyhow::bail!("ALLOW_LOOPBACK_INTEGRATION_TARGETS must be true or false"),
+    };
     let state = App {
+        loopback_integrations,
         push_public_key: push.map(|key| Arc::from(key.public_key)),
         pools: Arc::new(resources::pool::Access::from_env()?),
         keyring,
@@ -273,6 +281,7 @@ async fn main() -> Result<()> {
         )
         .merge(resources::pool::router())
         .merge(resources::notifications::router())
+        .merge(resources::subscriptions::router())
         .route(
             "/v1/artifacts/{artifact_id}",
             get(resources::artifacts::read),

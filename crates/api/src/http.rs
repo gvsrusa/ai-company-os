@@ -131,6 +131,7 @@ pub enum Problem {
     MissingDetail(&'static str),
     InvalidDetail(&'static str),
     InvalidInput(&'static str, serde_json::Value),
+    SecretReferences(String, serde_json::Value),
     MediaType,
     MalformedBody,
     LargeBody,
@@ -184,6 +185,11 @@ impl Problem {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "not_ready",
                 "The service is temporarily unavailable. Try again shortly.",
+            ),
+            Self::SecretReferences(detail, _) => (
+                StatusCode::BAD_REQUEST,
+                "validation_failed",
+                detail.as_str(),
             ),
             Self::InvalidInput(detail, _) => {
                 (StatusCode::BAD_REQUEST, "validation_failed", *detail)
@@ -274,7 +280,7 @@ impl Problem {
         if matches!(self, Self::InvalidTenant) {
             body["errors"] = json!([{"path":"tenantId","message":"must be a UUID"}]);
         }
-        if let Self::InvalidInput(_, errors) = &self {
+        if let Self::InvalidInput(_, errors) | Self::SecretReferences(_, errors) = &self {
             body["errors"] = errors.clone();
         }
         if matches!(self, Self::SlugTaken(_)) {

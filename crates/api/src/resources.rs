@@ -10,6 +10,7 @@ pub mod pool;
 pub mod profiles;
 pub mod runs;
 pub mod secrets;
+pub mod subscriptions;
 pub mod write;
 use crate::http::Entity;
 use crate::{
@@ -28,6 +29,15 @@ use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
 use std::collections::HashMap;
 
 type Tx = Transaction<'static, Postgres>;
+
+async fn ensure_company(tx: &mut Tx, key: &str) -> Result<(), Problem> {
+    sqlx::query("SELECT 1 FROM companies WHERE id=$1::text::uuid")
+        .bind(key)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(Problem::Missing)?;
+    Ok(())
+}
 
 fn valid_dto_uuid(s: &str) -> bool {
     parsed_uuid(s).is_some()

@@ -20,8 +20,9 @@ import { createDb, type DB } from '@aicos/database';
 import type { Kysely } from 'kysely';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
 import { pgUrl } from '../support/env.js';
+import { startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { startMcpServer, type TestMcpServer } from '../support/mcp-server.js';
 import {
@@ -45,6 +46,10 @@ import {
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let nativeAlice: ApiClient;
+let nativeCarol: ApiClient;
+let nativeBob: ApiClient;
 let worker: TestWorker;
 let model: ScriptedModel;
 let relayDb: Kysely<DB>;
@@ -187,6 +192,10 @@ beforeAll(async () => {
 
   db = await createTestDatabase();
   api = await startApi(db, { taskQueue });
+  native = await startNative(db.runtimeUrl, { ALLOW_LOOPBACK_INTEGRATION_TARGETS: 'true' });
+  nativeAlice = client(native.publicUrl, 'alice@alpha.test');
+  nativeCarol = client(native.publicUrl, 'carol@alpha.test');
+  nativeBob = client(native.publicUrl, 'bob@beta.test');
   worker = await startTestWorker(db, taskQueue, () => model);
   relayDb = createDb(db.runtimeUrl, { max: 4 });
   alice = await api.as('alice@alpha.test');
@@ -241,6 +250,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await worker?.stop();
   await api?.close();
   await relayDb?.destroy();
@@ -828,6 +838,60 @@ describe('event subscriptions and the outbox relay (INT-012)', () => {
   const sub = (as: ApiClient, b: Record<string, unknown>, headers = h, company = p.company) =>
     as.post(`/v1/companies/${company}/event-subscriptions`, b, headers);
 
+  it('preserves validation details, normalized idempotency and version preconditions across servers', async () => {
+    const path = `/v1/companies/${p.company}/event-subscriptions`;
+    const good = {
+      name: '  Fixture  ',
+      eventTypes: ['MigrationFixture'],
+      targetUrl: hook.url,
+      secretRef: secret(p.tenant, 'HOOK', hook.secret),
+    };
+    const headers = { ...h, 'X-Request-Id': randomUUID() };
+    for (const input of [
+      {},
+      { ...good, name: 'x'.repeat(220), eventTypes: ['bad', 'bad'], extra: true },
+      { ...good, secretRef: 'env:UNSCOPED' },
+      { ...good, targetUrl: 'http://example.test' },
+      { ...good, targetUrl: 'https://user@example.test/path?q=1' },
+      { ...good, secretRef: 'invalid' },
+    ]) {
+      const expected = await alice.post(path, input, headers).expect(400);
+      expect((await nativeAlice.post(path, input, headers).expect(400)).body).toEqual(
+        expected.body,
+      );
+    }
+    for (const [first, other] of [
+      [nativeAlice, alice],
+      [alice, nativeAlice],
+    ] as const) {
+      const key = { ...h, 'Idempotency-Key': randomUUID() };
+      const a = await first.post(path, good, key).expect(201);
+      const b = await other.post(path, { ...good, name: 'Fixture' }, key).expect(201);
+      expect(b.body).toEqual(a.body);
+      expect(b.headers.etag).toBe(a.headers.etag);
+      await other.post(path, { ...good, name: 'Changed' }, key).expect(422);
+      const rev = `/v1/event-subscriptions/${a.body.id}/revoke`;
+      const raced = await Promise.all([first.post(rev, {}, ifm(1)), other.post(rev, {}, ifm(1))]);
+      expect(raced.map((r) => r.status).sort()).toEqual([200, 412]);
+      const revoked = raced.find((r) => r.status === 200);
+      expect(revoked?.headers.etag).toBe('"2"');
+      await nativeAlice.post(rev, {}, ifm(2)).expect(409);
+      const counts = await db.su.query(
+        'SELECT action FROM audit_events WHERE resource_id=$1 ORDER BY action',
+        [a.body.id],
+      );
+      expect(counts.rows.map((r) => r.action)).toEqual([
+        'event_subscription.created',
+        'event_subscription.revoked',
+      ]);
+    }
+    const list = await alice.get(path, h).expect(200);
+    const concurrent = await nativeAlice.get(path, h).expect(200);
+    expect(concurrent.body).toEqual(list.body);
+    expect(concurrent.headers.etag).toEqual(list.headers.etag);
+    await nativeAlice.get(path, { ...h, 'If-None-Match': list.headers.etag }).expect(304);
+  });
+
   it('validates subscriptions: role, secret namespace, https', async () => {
     const good = {
       name: 'Connections feed',
@@ -839,7 +903,7 @@ describe('event subscriptions and the outbox relay (INT-012)', () => {
     await sub(alice, { ...good, secretRef: 'env:SOMEONE_ELSES_SECRET' }).expect(400);
     await sub(alice, { ...good, targetUrl: 'http://hooks.example.test/x' }).expect(400);
     await sub(alice, { ...good, eventTypes: ['not-an-event'] }).expect(400);
-    ids.subOk = EventSubscription.parse((await sub(alice, good).expect(201)).body).id;
+    ids.subOk = EventSubscription.parse((await sub(nativeAlice, good).expect(201)).body).id;
     ids.subFail = EventSubscription.parse(
       (
         await sub(alice, {
@@ -977,9 +1041,15 @@ describe('event subscriptions and the outbox relay (INT-012)', () => {
     await bob.post(path, { eventId }, key(randomUUID(), bh)).expect(404);
     const k = randomUUID();
     const first = EventRedelivery.parse(
-      (await carol.post(path, { eventId }, key(k)).expect(201)).body,
+      (await nativeCarol.post(path, { eventId }, key(k)).expect(201)).body,
     );
     expect(first).toMatchObject({ subscriptionId: ids.subFail, eventId, round: 2 });
+    await nativeCarol.post(path, { eventId }, key(randomUUID())).expect(409);
+    const deliveries = `/v1/event-subscriptions/${ids.subFail}/deliveries`;
+    const nativeHistory = await nativeCarol.get(deliveries, h).expect(200);
+    const apiHistory = await carol.get(deliveries, h).expect(200);
+    expect(nativeHistory.body).toEqual(apiHistory.body);
+    expect(nativeHistory.headers.etag).toBe(apiHistory.headers.etag);
     // Replaying the key answers the same request; a second request for the round is refused.
     const again = EventRedelivery.parse(
       (await carol.post(path, { eventId }, key(k)).expect(201)).body,
@@ -1096,6 +1166,13 @@ describe('tenant isolation on every new route', () => {
             ? await bob.put(path, b, ifm(1, bh))
             : await bob.post(path, b, ifm(1, bh));
       expect([path, r.status]).toEqual([path, 404]);
+      if (path.includes('event-subscriptions')) {
+        const res =
+          method === 'get'
+            ? await nativeBob.get(path, bh)
+            : await nativeBob.post(path, b, ifm(1, bh));
+        expect([path, res.status]).toEqual([path, 404]);
+      }
     }
     // And a person without membership in the tenant gets 404 with the tenant's own header.
     expect((await bob.get(`/v1/event-subscriptions/${ids.subFail}/deliveries`, h)).status).toBe(

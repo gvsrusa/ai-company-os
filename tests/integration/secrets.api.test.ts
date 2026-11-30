@@ -27,7 +27,8 @@ import { createOutboxRelay } from '../../apps/worker/src/relay.js';
 import { createMgmtServer } from '../../apps/api/src/health/mgmt-server.js';
 import { SecretStore } from '../../apps/api/src/secrets/secret-store.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { ScriptedModel, startTestWorker, waitForRun, type TestWorker } from '../support/runtime.js';
 
@@ -67,6 +68,7 @@ const ONLY_V2 = ring('2=env:TEST_VAULT_K2');
 let db: TestDatabase;
 let api: TestApi;
 let apiOff: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let worker: TestWorker;
 let relayDb: Kysely<DB>;
 let alice: ApiClient; // owner
@@ -219,6 +221,11 @@ beforeAll(async () => {
     log: capture(),
     env: { SECRET_STORE_MASTER_KEY_REF: 'env:TEST_VAULT_K1', ...keyEnv },
   });
+  native = await startNative(db.runtimeUrl, {
+    SECRET_STORE_MASTER_KEY_REF: 'env:TEST_VAULT_K1',
+    ...keyEnv,
+    ALLOW_LOOPBACK_INTEGRATION_TARGETS: 'true',
+  });
   // The same database served by an API whose secret store is switched off.
   apiOff = await startApi(db, { taskQueue, log: capture() });
   worker = await startTestWorker(
@@ -262,6 +269,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await worker?.stop();
   await api?.close();
   await apiOff?.close();
@@ -413,8 +421,26 @@ describe('vault: references', () => {
     );
     expect(source.status).toBe(201);
     ids.source = source.body.id;
+    const nativeAlice = client(native.publicUrl, 'alice@alpha.test');
+    const missing = await rec(
+      nativeAlice.post(
+        `/v1/companies/${company2}/event-subscriptions`,
+        {
+          name: 'Foreign reference',
+          eventTypes: ['TenantSecretReplaced'],
+          targetUrl: hook.url,
+          secretRef: 'vault:HOOK_SECRET',
+        },
+        h,
+      ),
+    );
+    expect(missing.status).toBe(400);
+    expect(missing.body.errors).toContainEqual({
+      path: 'secretRef',
+      message: 'no secret HOOK_SECRET in this company',
+    });
     const sub = await rec(
-      alice.post(
+      nativeAlice.post(
         `/v1/companies/${p.company}/event-subscriptions`,
         {
           name: 'Secret changes',
