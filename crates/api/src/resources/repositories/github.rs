@@ -52,6 +52,16 @@ pub(in crate::resources) async fn request(
     url: Url,
     token: &str,
 ) -> Result<Value, ReadError> {
+    request_page(client, url, token)
+        .await
+        .map(|(value, _)| value)
+}
+
+pub(in crate::resources) async fn request_page(
+    client: &Client,
+    url: Url,
+    token: &str,
+) -> Result<(Value, Option<String>), ReadError> {
     tokio::time::timeout(Duration::from_secs(30), async {
         let reply = connections::github::get(client, url, token)
             .await
@@ -62,6 +72,13 @@ pub(in crate::resources) async fn request(
                 .headers()
                 .get("x-ratelimit-remaining")
                 .is_some_and(|h| h == "0");
+        let link = reply
+            .headers()
+            .get_all(reqwest::header::LINK)
+            .iter()
+            .map(|header| String::from_utf8_lossy(header.as_bytes()))
+            .collect::<Vec<_>>()
+            .join(",");
         let bytes = reply.bytes().await.map_err(|_| ReadError::Temporary)?;
         let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
         let json = serde_json::from_slice::<Value>(bytes);
@@ -82,7 +99,8 @@ pub(in crate::resources) async fn request(
                 rate_limited || status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS,
             ));
         }
-        json.map_err(|_| ReadError::Json)
+        json.map(|value| (value, (!link.is_empty()).then_some(link)))
+            .map_err(|_| ReadError::Json)
     })
     .await
     .map_err(|_| ReadError::Temporary)?

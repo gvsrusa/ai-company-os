@@ -1,4 +1,5 @@
 mod attestations;
+mod dependabot;
 mod intake;
 mod ownership;
 mod records;
@@ -35,6 +36,10 @@ pub fn router() -> Router<App> {
         .route(
             "/webhooks/signals/{source_id}",
             axum::routing::post(intake::webhook),
+        )
+        .route(
+            "/v1/repositories/{repository_id}/sync-security-alerts",
+            axum::routing::post(dependabot::sync),
         )
         .merge(remediation::transitions())
         .route(

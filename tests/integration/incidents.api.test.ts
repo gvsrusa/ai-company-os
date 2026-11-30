@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createServer, type Server } from 'node:http';
+import { createServer, type RequestListener, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -20,6 +20,7 @@ import {
 } from '@aicos/contracts';
 import { GitHubRepositoryService, signEvent, tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
+import { githubTransport } from '../support/github-transport.js';
 import { startNative, stopNative } from '../support/native-api.js';
 import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
@@ -37,6 +38,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let transport: Awaited<ReturnType<typeof githubTransport>>;
 let native: Awaited<ReturnType<typeof startNative>>;
 let rustDave: ApiClient;
 let rustCarol: ApiClient;
@@ -118,7 +120,7 @@ const newChange = async (taskId: string, risk: string) => {
 };
 
 beforeAll(async () => {
-  github.server = createServer((req, res) => {
+  const serve: RequestListener = (req, res) => {
     const path = (req.url ?? '').split('?')[0];
     const reply = (status: number, body: unknown) => {
       res.writeHead(status, { 'content-type': 'application/json' });
@@ -133,14 +135,16 @@ beforeAll(async () => {
       if (idx + 1 < github.pages.length)
         res.setHeader(
           'Link',
-          `<${github.foreignNext ? 'https://elsewhere.example' : github.url}/repos/acme/orders/dependabot/alerts?per_page=100&after=${idx + 1}>; rel="next"`,
+          `<${github.foreignNext ? 'https://elsewhere.example' : ''}/repos/acme/orders/dependabot/alerts?per_page=100&after=${idx + 1}>; rel="next"`,
         );
       return reply(200, github.pages[idx] ?? []);
     }
     if (req.method === 'GET' && path === '/repos/acme/legacy/dependabot/alerts')
       return reply(403, { message: 'Dependabot alerts are disabled for this repository.' });
     return reply(404, { message: 'Not Found' });
-  });
+  };
+  github.server = createServer(serve);
+  transport = await githubTransport(serve);
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
@@ -173,7 +177,7 @@ beforeAll(async () => {
   process.env[ids.secretVar] = SECRET;
   ids.ghVar = `${tenantSecretPrefix(tenant)}GH_TOKEN`;
   process.env[ids.ghVar] = 'test-only-token';
-  native = await startNative(db.runtimeUrl);
+  native = await startNative(db.runtimeUrl, transport.env);
   rustCarol = client(native.publicUrl, 'carol@alpha.test');
   rustDave = client(native.publicUrl, 'dave@alpha.test');
   rustAlice = client(native.publicUrl, 'alice@alpha.test');
@@ -206,6 +210,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await stopNative(native?.child);
+  await transport?.close();
   await api?.close();
   await db?.drop();
   await new Promise((r) => github.server?.close(r));
@@ -686,7 +691,7 @@ describe('Dependabot alerts (OPS-004)', () => {
   it('records open alerts as vulnerabilities and links a task at or above the threshold', async () => {
     github.alerts = [alert(1, 'critical', 'Prototype pollution'), alert(2, 'low', 'ReDoS')];
     const r = SecurityAlertSyncResult.parse(
-      (await alice.post(`/v1/repositories/${ids.repo}/sync-security-alerts`, {}, h).expect(200))
+      (await rustAlice.post(`/v1/repositories/${ids.repo}/sync-security-alerts`, {}, h).expect(200))
         .body,
     );
     expect(r).toMatchObject({ outcome: 'synced', openAlerts: 2, recorded: 2, closed: 0 });
@@ -704,7 +709,7 @@ describe('Dependabot alerts (OPS-004)', () => {
     expect(v.items.find((s) => s.externalId === '2')!.taskId).toBeNull(); // low < medium
     github.alerts = [alert(1, 'critical', 'Prototype pollution')];
     const again = SecurityAlertSyncResult.parse(
-      (await alice.post(`/v1/repositories/${ids.repo}/sync-security-alerts`, {}, h).expect(200))
+      (await rustAlice.post(`/v1/repositories/${ids.repo}/sync-security-alerts`, {}, h).expect(200))
         .body,
     );
     expect(again).toMatchObject({ openAlerts: 1, recorded: 0, closed: 1 });
@@ -712,7 +717,7 @@ describe('Dependabot alerts (OPS-004)', () => {
 
   it('403/404 is recorded as not enabled, never as zero; a GitHub outage is recorded and 503', async () => {
     const r = SecurityAlertSyncResult.parse(
-      (await alice.post(`/v1/repositories/${ids.legacy}/sync-security-alerts`, {}, h).expect(200))
+      (await rustAlice.post(`/v1/repositories/${ids.legacy}/sync-security-alerts`, {}, h).expect(200))
         .body,
     );
     expect(r).toMatchObject({
@@ -723,14 +728,14 @@ describe('Dependabot alerts (OPS-004)', () => {
     });
     expect(r.detail).toContain('403');
     github.status = 502;
-    await alice.post(`/v1/repositories/${ids.repo}/sync-security-alerts`, {}, h).expect(503);
+    await rustAlice.post(`/v1/repositories/${ids.repo}/sync-security-alerts`, {}, h).expect(503);
     github.status = 0;
     const rows = await db.su.query(
       `SELECT outcome, open_alerts FROM security_alert_syncs WHERE repository_id = $1 ORDER BY synced_at`,
       [ids.repo],
     );
     expect(rows.rows.map((x) => x.outcome)).toEqual(['synced', 'synced', 'failed']);
-    await dave.post(`/v1/repositories/${ids.repo}/sync-security-alerts`, {}, h).expect(403);
+    await rustDave.post(`/v1/repositories/${ids.repo}/sync-security-alerts`, {}, h).expect(403);
   });
 });
 
@@ -899,8 +904,7 @@ describe('tenant isolation (cross-tenant ids are 404)', () => {
     const hdr = { ...bh, 'If-Match': '"1"' };
     const b = body ? body() : {};
     const uri = path();
-    const migrated = !uri.endsWith('/sync-security-alerts');
-    for (const who of migrated ? [bob, client(native.publicUrl, 'bob@beta.test')] : [bob]) {
+    for (const who of [bob, client(native.publicUrl, 'bob@beta.test')]) {
       const r = method === 'get' ? await who.get(uri, bh) : await who[method](uri, b, hdr);
       expect(r.status).toBe(404);
     }
@@ -914,7 +918,7 @@ describe('Dependabot pagination (fix round 1)', () => {
   it('follows the Link header: a full first page and a second page close nothing still open', async () => {
     github.pages = [bulk(1, 100), [alert(101, 'low', 'Advisory 101')]];
     const r = SecurityAlertSyncResult.parse(
-      (await alice.post(`/v1/repositories/${ids.repo}/sync-security-alerts`, {}, h).expect(200))
+      (await rustAlice.post(`/v1/repositories/${ids.repo}/sync-security-alerts`, {}, h).expect(200))
         .body,
     );
     expect(r).toMatchObject({ outcome: 'synced', openAlerts: 101, closed: 0 });
@@ -945,7 +949,7 @@ describe('Dependabot pagination (fix round 1)', () => {
     github.failPage = 1;
     github.pageRequests = [];
     const r = SecurityAlertSyncResult.parse(
-      (await alice.post(`/v1/repositories/${ids.repo}/sync-security-alerts`, {}, h).expect(200))
+      (await rustAlice.post(`/v1/repositories/${ids.repo}/sync-security-alerts`, {}, h).expect(200))
         .body,
     );
     github.failPage = -1;
@@ -962,7 +966,7 @@ describe('Dependabot pagination (fix round 1)', () => {
     github.pages = [bulk(1, 100), []];
     github.foreignNext = true;
     const r = SecurityAlertSyncResult.parse(
-      (await alice.post(`/v1/repositories/${ids.repo}/sync-security-alerts`, {}, h).expect(200))
+      (await rustAlice.post(`/v1/repositories/${ids.repo}/sync-security-alerts`, {}, h).expect(200))
         .body,
     );
     github.foreignNext = false;
@@ -1174,7 +1178,7 @@ describe('recurring signals (ADR-0041 amendment)', () => {
     github.alerts = [alert(500, 'critical', 'Still open upstream')];
     const sync = async () =>
       SecurityAlertSyncResult.parse(
-        (await alice.post(`/v1/repositories/${ids.repo}/sync-security-alerts`, {}, h).expect(200))
+        (await rustAlice.post(`/v1/repositories/${ids.repo}/sync-security-alerts`, {}, h).expect(200))
           .body,
       );
     expect(await sync()).toMatchObject({ outcome: 'synced', recorded: 1 });

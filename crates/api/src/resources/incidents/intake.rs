@@ -35,7 +35,7 @@ async fn report_signal(
         ctx.tx.commit().await?;
         return Ok((status, Entity(body)).into_response());
     }
-    let body = record(&mut ctx, id, &company, &data, None).await?;
+    let body = record(&mut ctx, id, &company, &data, Origin::Api).await?;
     let status = if body["status"] == "recorded" {
         StatusCode::CREATED
     } else {
@@ -48,9 +48,19 @@ async fn report_signal(
 
 const RETRY: Problem = Problem::ResourceConflict("The signal could not be recorded; retry.");
 #[derive(Clone, Copy)]
-struct Delivery<'a> {
-    source: &'a str,
-    timestamp: i64,
+pub(super) enum Origin<'a> {
+    Api,
+    Webhook { source: &'a str, timestamp: i64 },
+    Dependabot(&'a str),
+}
+impl<'a> Origin<'a> {
+    fn fields(self) -> (&'static str, Option<&'a str>, Option<i64>, Option<&'a str>) {
+        match self {
+            Self::Api => ("api", None, None, None),
+            Self::Webhook { source, timestamp } => ("webhook", Some(source), Some(timestamp), None),
+            Self::Dependabot(repository) => ("github_dependabot", None, None, Some(repository)),
+        }
+    }
 }
 struct Occurrence {
     key: String,
@@ -62,14 +72,17 @@ async fn previous(
     company: &str,
     external: Option<&str>,
     kind: &str,
-    delivery: Option<Delivery<'_>>,
+    origin: Origin<'_>,
 ) -> Result<Option<Occurrence>, Problem> {
     let Some(external) = external else {
         return Ok(None);
     };
-    let row:Option<(String,String,bool)>=sqlx::query_as("SELECT id::text,kind,status='closed' AND closed_at IS NOT NULL AND date_trunc('milliseconds',closed_at)<=clock_timestamp() AND ($4::bigint IS NULL OR to_timestamp($4::bigint)>date_trunc('milliseconds',closed_at))
-        FROM signals WHERE origin=CASE WHEN $3::text IS NULL THEN 'api' ELSE 'webhook' END AND company_id=$1::text::uuid AND source_id IS NOT DISTINCT FROM $3::text::uuid AND external_id=$2 ORDER BY received_at DESC,created_at DESC LIMIT 1")
-        .bind(company).bind(external).bind(delivery.map(|d|d.source)).bind(delivery.map(|d|d.timestamp)).fetch_optional(&mut **tx).await?;
+    let (kind_name, source, timestamp, repo) = origin.fields();
+    let row:Option<(String,String,bool)>=sqlx::query_as("SELECT id::text,kind,status='closed' AND closed_at IS NOT NULL AND date_trunc('milliseconds',closed_at)<=clock_timestamp()
+        AND ($4::bigint IS NULL OR to_timestamp($4::bigint)>date_trunc('milliseconds',closed_at)) AND ($6<>'github_dependabot' OR closed_upstream)
+        FROM signals WHERE origin=$6 AND company_id=$1::text::uuid AND source_id IS NOT DISTINCT FROM $3::text::uuid
+        AND repository_id IS NOT DISTINCT FROM $5::text::uuid AND external_id=$2 ORDER BY received_at DESC,created_at DESC LIMIT 1")
+        .bind(company).bind(external).bind(source).bind(timestamp).bind(repo).bind(kind_name).fetch_optional(&mut **tx).await?;
     let Some((key, previous_kind, recurs)) = row else {
         return Ok(None);
     };
@@ -94,12 +107,12 @@ async fn duplicate(tx: &mut Tx, prior: Occurrence) -> Result<Value, Problem> {
     let signal = records::signal_dto(tx, &prior.key).await?;
     Ok(json!({"status":"duplicate","signal":signal,"taskSkipped":"duplicate"}))
 }
-async fn record(
+pub(super) async fn record(
     ctx: &mut TenantScope,
     id: &RequestId,
     company: &str,
     data: &Value,
-    delivery: Option<Delivery<'_>>,
+    origin: Origin<'_>,
 ) -> Result<Value, Problem> {
     ensure_company(&mut ctx.tx, company).await?;
     let application = data["applicationId"].as_str();
@@ -108,25 +121,25 @@ async fn record(
     }
     let external = data["externalId"].as_str();
     let kind = data["kind"].as_str().ok_or(Problem::Internal)?;
-    let prior = previous(&mut ctx.tx, company, external, kind, delivery).await?;
+    let prior = previous(&mut ctx.tx, company, external, kind, origin).await?;
     let previous_id = match prior {
         Some(prior) if !prior.recurs => return duplicate(&mut ctx.tx, prior).await,
         other => other.map(|p| p.key),
     };
-    let origin = if delivery.is_some() { "webhook" } else { "api" };
-    let inserted:Option<String>=sqlx::query_scalar("INSERT INTO signals(tenant_id,company_id,kind,origin,external_id,severity,application_id,environment,title,details,url,reported_by,previous_signal_id,source_id)
-        VALUES($1::text::uuid,$2::text::uuid,$3,$13,$4,$5,$6::text::uuid,$7,$8,$9,$10,$11::text::uuid,$12::text::uuid,$14::text::uuid) ON CONFLICT DO NOTHING RETURNING id::text")
+    let (kind_name, source, _, repo) = origin.fields();
+    let inserted:Option<String>=sqlx::query_scalar("INSERT INTO signals(tenant_id,company_id,kind,origin,external_id,severity,application_id,environment,title,details,url,reported_by,previous_signal_id,source_id,repository_id)
+        VALUES($1::text::uuid,$2::text::uuid,$3,$13,$4,$5,$6::text::uuid,$7,$8,$9,$10,$11::text::uuid,$12::text::uuid,$14::text::uuid,$15::text::uuid) ON CONFLICT DO NOTHING RETURNING id::text")
         .bind(&ctx.tenant).bind(company).bind(kind).bind(external).bind(data["severity"].as_str()).bind(application)
-        .bind(data["environment"].as_str()).bind(data["title"].as_str()).bind(data["details"].as_str()).bind(data["url"].as_str()).bind(&ctx.user).bind(previous_id).bind(origin).bind(delivery.map(|d|d.source))
+        .bind(data["environment"].as_str()).bind(data["title"].as_str()).bind(data["details"].as_str()).bind(data["url"].as_str()).bind(&ctx.user).bind(previous_id).bind(kind_name).bind(source).bind(repo)
         .fetch_optional(&mut *ctx.tx).await.map_err(|e|if e.as_database_error().is_some_and(|d|d.code().as_deref()==Some("23514")){RETRY}else{e.into()})?;
     let Some(key) = inserted else {
-        let winner = previous(&mut ctx.tx, company, external, kind, delivery)
+        let winner = previous(&mut ctx.tx, company, external, kind, origin)
             .await?
             .ok_or(RETRY)?;
         return duplicate(&mut ctx.tx, winner).await;
     };
     let signal = records::signal_dto(&mut ctx.tx, &key).await?;
-    let metadata = json!({"companyId":company,"kind":kind,"severity":signal["severity"],"origin":origin,"applicationId":signal["applicationId"],"externalId":external,"previousSignalId":signal["previousSignalId"]});
+    let metadata = json!({"companyId":company,"kind":kind,"severity":signal["severity"],"origin":kind_name,"applicationId":signal["applicationId"],"externalId":external,"previousSignalId":signal["previousSignalId"]});
     audit(
         ctx,
         id,

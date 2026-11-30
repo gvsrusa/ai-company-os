@@ -109,13 +109,13 @@ async fn accept(
         other => other,
     })?;
     let key = source.to_string();
-    let delivery = Delivery {
+    let delivery = Origin::Webhook {
         source: &key,
         timestamp: timestamp
             .parse()
             .map_err(|_| Problem::WebhookUnauthorized)?,
     };
-    let out = record(&mut ctx, id, &company, &data, Some(delivery)).await?;
+    let out = record(&mut ctx, id, &company, &data, delivery).await?;
     ctx.tx.commit().await?;
     Ok((StatusCode::ACCEPTED,Entity(json!({"status":out["status"],"signalId":out["signal"]["id"],"taskId":out["signal"]["taskId"]}))).into_response())
 }
