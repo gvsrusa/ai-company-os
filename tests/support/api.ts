@@ -17,6 +17,15 @@ const tokenCache = new Map<TestUser, { token: string; exp: number }>();
 export async function tokenFor(user: TestUser): Promise<string> {
   const cached = tokenCache.get(user);
   if (cached && cached.exp > Date.now() + 30_000) return cached.token;
+  const pending = grants.get(user);
+  if (pending) return pending;
+  const grant = requestToken(user).finally(() => grants.delete(user));
+  grants.set(user, grant);
+  return grant;
+}
+
+const grants = new Map<TestUser, Promise<string>>();
+async function requestToken(user: TestUser): Promise<string> {
   const res = await fetch(OIDC.tokenUrl, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -52,9 +61,33 @@ export interface ApiClient {
   delete(path: string, headers?: Record<string, string>): request.Test;
 }
 
-function client(server: Server, token?: string): ApiClient {
+function client(server: Server, user?: TestUser): ApiClient {
   const auth = (r: request.Test, headers: Record<string, string> = {}) => {
-    if (token) r.set('Authorization', `Bearer ${token}`);
+    if (user) {
+      const end = r.end.bind(r);
+      // A test client can outlive several real Keycloak grants. Authenticate at dispatch,
+      // preserving any explicit Authorization header supplied by an individual test.
+      r.end = (callback) => {
+        if (r.get('Authorization')) return end(callback);
+        const cached = tokenCache.get(user);
+        if (cached && cached.exp > Date.now() + 30_000) {
+          r.set('Authorization', 'Bearer ' + cached.token);
+          return end(callback);
+        }
+        void tokenFor(user).then(
+          (token) => {
+            r.set('Authorization', 'Bearer ' + token);
+            end(callback);
+          },
+          (error: unknown) => {
+            r.abort();
+            if (callback) Reflect.apply(callback, r, [error]);
+            else r.emit('error', error);
+          },
+        );
+        return r;
+      };
+    }
     for (const [k, v] of Object.entries(headers)) r.set(k, v);
     return r;
   };
@@ -109,7 +142,10 @@ export async function startApi(
     server,
     deps,
     anon: client(server),
-    as: async (user) => client(server, await tokenFor(user)),
+    as: async (user) => {
+      await tokenFor(user);
+      return client(server, user);
+    },
     async close() {
       await app.close();
       await deps.db.destroy();

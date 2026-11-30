@@ -611,10 +611,14 @@ export class SearchService {
       return all;
     });
 
-    const ordered = found
-      .map((r) => ({ r, k: ranked(r) }))
-      .sort((a, b) => byRelevance(a.k, b.k))
-      .map((x) => x.r);
+    // A single kind has already applied its ordering and OFFSET. Sorting that page in JS
+    // truncates PostgreSQL timestamps to milliseconds and can promote the lookahead row.
+    const ordered = input.kind
+      ? found
+      : found
+          .map((r) => ({ r, k: ranked(r) }))
+          .sort((a, b) => byRelevance(a.k, b.k))
+          .map((x) => x.r);
     const items = ordered.slice(0, input.limit);
     const more = input.kind !== undefined && ordered.length > input.limit;
     const next = offset + input.limit;

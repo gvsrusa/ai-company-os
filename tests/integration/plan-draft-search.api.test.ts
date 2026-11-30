@@ -42,6 +42,7 @@ interface DraftSpec {
   /** Minutes before now it was created. */
   ago: number;
   tasks?: string[];
+  arranged?: { id: string; timestamp: string };
 }
 async function draft(s: DraftSpec): Promise<string> {
   const t = s.tenant ?? tenant;
@@ -51,11 +52,11 @@ async function draft(s: DraftSpec): Promise<string> {
       `INSERT INTO plan_drafts (tenant_id, company_id, objective_id, objective_version, objective_title,
          objective_description, project_id, project_name, agent_id, agent_version, planner_name,
          planner_instructions, model_routes, limits, status, planning_run_id, retry_of,
-         dispatch_deadline, created_by, updated_by, created_at, updated_at)
+         dispatch_deadline, created_by, updated_by, created_at, updated_at, id)
        VALUES ($1,$2,$3,1,$4,'',$5,'Snapshot name',$6,1,'Pia Planner','Plan.',ARRAY['test:scripted'],
          '{"maxTotalTokens":1000,"maxCostMicros":1000,"maxDurationSeconds":60}','generating',
          gen_random_uuid(), $7, now() + interval '1 hour', $8, $8, now() - make_interval(mins => $9),
-         now() - make_interval(mins => $9))
+         coalesce($10::timestamptz, now() - make_interval(mins => $9)), coalesce($11::uuid,gen_random_uuid()))
        RETURNING id`,
       [
         t,
@@ -67,6 +68,8 @@ async function draft(s: DraftSpec): Promise<string> {
         s.retryOf ?? null,
         s.by,
         s.ago,
+        s.arranged?.timestamp ?? null,
+        s.arranged?.id ?? null,
       ],
     )
   ).rows[0]!.id;
@@ -329,6 +332,34 @@ describe('plan draft search (ADR-0146)', () => {
     await search(alice, 'Ship order history', { kind: 'task', cursor: first.nextCursor! }).expect(
       400,
     );
+  });
+
+  it('keeps sub-millisecond database order across a one-row page boundary', async () => {
+    const title = 'Microsecond pagination regression';
+    const orderedIds = [randomUUID(), randomUUID()].sort();
+    // Newer row has the smaller ID. Sorting the two rows at JS Date precision
+    // would promote the older lookahead row, then return it again on page two.
+    for (const [id, fraction] of [
+      [orderedIds[0]!, '000900'],
+      [orderedIds[1]!, '000100'],
+    ] as const) {
+      const obj = await objective(alice, p.company, title);
+      await draft({
+        objective: obj,
+        objectiveTitle: title,
+        project: p.commerceProject,
+        agent: ids.agent!,
+        by: ids.alice!,
+        status: 'generating',
+        ago: 0,
+        arranged: { id, timestamp: '2026-01-01T00:00:00.' + fraction + 'Z' },
+      });
+    }
+    const first = await drafts(alice, title, { limit: '1' });
+    expect(idsOf(first)).toEqual([orderedIds[0]]);
+    const second = await drafts(alice, title, { limit: '1', cursor: first.nextCursor! });
+    expect(idsOf(second)).toEqual([orderedIds[1]]);
+    expect(second.nextCursor).toBeNull();
   });
 
   it('keeps the mixed search as it was, except that an exact draft id is found', async () => {
