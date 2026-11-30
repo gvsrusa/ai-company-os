@@ -15,7 +15,8 @@ import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations
 import type { WorkEnvelope } from '@aicos/agent-runtime';
 import { requestPullRequestMerge } from '../../apps/worker/src/approvals.js';
 import { asRuntime, createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { pgUrl } from '../support/env.js';
 
@@ -31,6 +32,8 @@ import { pgUrl } from '../support/env.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let nativeAlice: ApiClient;
 let alice: ApiClient; // owner (requests, executes, changes the mode)
 let carol: ApiClient; // admin (approves)
 let dave: ApiClient; // member
@@ -137,6 +140,8 @@ beforeAll(async () => {
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
+  native = await startNative(db.runtimeUrl);
+  nativeAlice = client(native.publicUrl, 'alice@alpha.test');
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -213,6 +218,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   await new Promise((r) => github.server?.close(r));
@@ -256,7 +262,7 @@ const mode = async (as: ApiClient = alice) =>
 const setMode = async (m: 'direct' | 'external') =>
   RepositoryMergeMode.parse(
     (
-      await alice
+      await nativeAlice
         .put(modeUrl(), { mode: m }, { ...h, 'If-Match': `"${(await mode()).version}"` })
         .expect(200)
     ).body,
@@ -281,7 +287,7 @@ const stateChanges = async (pr: string) =>
   ).rows;
 const execute = async (id: string, version?: number) =>
   alice.post(`/v1/approval-requests/${id}/execute`, {}, ifm(version ?? (await get(id)).version));
-const completion = async (id: string, as: ApiClient = alice, headers = h) =>
+const completion = async (id: string, as: ApiClient = nativeAlice, headers = h) =>
   MergeCompletion.parse(
     (await as.get(`/v1/approval-requests/${id}/merge-completion`, headers).expect(200)).body,
   );
@@ -333,9 +339,13 @@ const evidenceOf = async (requestId: string) =>
 
 describe('merge mode setting (ADR-0082)', () => {
   it('defaults to direct; owners and admins change it with If-Match; tenant-scoped and audited', async () => {
-    const d = await mode(dave);
+    const original = await dave.get(modeUrl(), h).expect(200);
+    const rust = await client(native.publicUrl, 'dave@alpha.test').get(modeUrl(), h).expect(200);
+    expect(rust.text).toBe(original.text);
+    expect(rust.headers.etag).toBe(original.headers.etag);
+    const d = RepositoryMergeMode.parse(rust.body);
     expect(d).toMatchObject({ mode: 'direct', version: 0, providerCiEnforcement: 'unknown' });
-    const put = (body: unknown, headers = ifm(0), as: ApiClient = alice) =>
+    const put = (body: unknown, headers = ifm(0), as: ApiClient = nativeAlice) =>
       as.put(modeUrl(), body, headers);
     await put({ mode: 'sometimes' }).expect(400);
     await put({ mode: 'external', extra: 1 }).expect(400);
@@ -422,7 +432,12 @@ describe('external completion: zero platform merge writes (ADR-0082)', () => {
     const agent = await get(agentId);
     expect(agent.target).toEqual(human.target);
     expect(agent.targetDigest).toBe(human.targetDigest);
-    const c = await completion(agentId, dave);
+    const path = `/v1/approval-requests/${agentId}/merge-completion`;
+    const person = await dave.get(path, h).expect(200);
+    const rust = await client(native.publicUrl, 'dave@alpha.test').get(path, h).expect(200);
+    expect(rust.text).toBe(person.text);
+    expect(rust.headers.etag).toBe(person.headers.etag);
+    const c = MergeCompletion.parse(rust.body);
     expect(c).toMatchObject({
       mode: 'external',
       state: 'current',
@@ -434,7 +449,9 @@ describe('external completion: zero platform merge writes (ADR-0082)', () => {
       providerUrl: `https://github.com/acme/orders/pull/${pr.n}`,
       providerCiEnforcement: 'unknown',
     });
-    await bob.get(`/v1/approval-requests/${agentId}/merge-completion`, bh).expect(404);
+    await client(native.publicUrl, 'bob@beta.test')
+      .get(`/v1/approval-requests/${agentId}/merge-completion`, bh)
+      .expect(404);
   });
 
   for (const path of PATHS) {

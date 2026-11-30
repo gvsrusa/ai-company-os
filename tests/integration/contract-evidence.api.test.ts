@@ -12,7 +12,8 @@ import {
 } from '@aicos/contracts';
 import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -27,6 +28,8 @@ import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let nativeAlice: ApiClient;
 let alice: ApiClient; // owner (requests)
 let carol: ApiClient; // admin (approves)
 let dave: ApiClient; // member
@@ -100,6 +103,8 @@ beforeAll(async () => {
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
+  native = await startNative(db.runtimeUrl);
+  nativeAlice = client(native.publicUrl, 'alice@alpha.test');
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -198,6 +203,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   await new Promise((r) => github.server?.close(r));
@@ -268,7 +274,11 @@ const policyPath = () => `/v1/repositories/${ids.repo}/merge-policy`;
 
 describe('contract evidence for merge (ADR-0063)', () => {
   it('policy off: a merge is requested, approved and executed exactly as before', async () => {
-    const pol = RepositoryMergePolicy.parse((await alice.get(policyPath(), h).expect(200)).body);
+    const original = await alice.get(policyPath(), h).expect(200);
+    const rust = await nativeAlice.get(policyPath(), h).expect(200);
+    expect(rust.text).toBe(original.text);
+    expect(rust.headers.etag).toBe(original.headers.etag);
+    const pol = RepositoryMergePolicy.parse(rust.body);
     expect(pol).toMatchObject({
       requireContractEvidence: false,
       version: 0,
@@ -304,7 +314,7 @@ describe('contract evidence for merge (ADR-0063)', () => {
         { ...h, 'If-Match': '"0"' },
       )
       .expect(409);
-    const on = await alice
+    const on = await nativeAlice
       .put(policyPath(), { requireContractEvidence: true }, { ...h, 'If-Match': '"0"' })
       .expect(200);
     expect(on.headers.etag).toBe('"1"');
@@ -313,6 +323,9 @@ describe('contract evidence for merge (ADR-0063)', () => {
       version: 1,
       updatedBy: ids.alice,
     });
+    const visible = await alice.get(policyPath(), h).expect(200);
+    expect(visible.text).toBe(on.text);
+    await nativeAlice.get(policyPath(), { ...h, 'If-None-Match': on.headers.etag }).expect(304);
     // Stale version.
     await carol
       .put(policyPath(), { requireContractEvidence: false }, { ...h, 'If-Match': '"0"' })
@@ -323,7 +336,7 @@ describe('contract evidence for merge (ADR-0063)', () => {
     );
     expect(audit.rowCount).toBe(1);
     // Another tenant: not found.
-    await bob.get(policyPath(), bh).expect(404);
+    await client(native.publicUrl, 'bob@beta.test').get(policyPath(), bh).expect(404);
     await bob
       .put(policyPath(), { requireContractEvidence: false }, { ...bh, 'If-Match': '"1"' })
       .expect(404);

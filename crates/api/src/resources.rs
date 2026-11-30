@@ -6,10 +6,13 @@ mod input;
 mod integration_input;
 pub mod invitations;
 pub mod membership;
+pub mod merge_mode;
+pub mod merge_policy;
 pub mod notifications;
 pub mod people;
 pub mod pool;
 pub mod profiles;
+pub mod required_checks;
 pub mod runs;
 pub mod secrets;
 pub mod subscriptions;
@@ -60,6 +63,7 @@ fn uuid_param(name: &'static str, value: &str) -> Result<String, Problem> {
         "runId" => "runId must be a UUID",
         "poolId" => "poolId must be a UUID",
         "jobId" => "jobId must be a UUID",
+        "requestId" => "requestId must be a UUID",
         "repositoryId" => "repositoryId must be a UUID",
         "projectId" => "projectId must be a UUID",
         "subscriptionId" => "subscriptionId must be a UUID",

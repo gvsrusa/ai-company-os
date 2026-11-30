@@ -286,6 +286,12 @@ async fn main() -> Result<()> {
             "/v1/repositories/{repository_id}/test-profile",
             get(resources::profiles::read).put(resources::profiles::update),
         )
+        .route(
+            "/v1/repositories/{repository_id}/merge-policy",
+            get(resources::merge_policy::read).put(resources::merge_policy::update),
+        )
+        .merge(resources::required_checks::router())
+        .merge(resources::merge_mode::router())
         .merge(resources::pool::router())
         .merge(resources::notifications::router())
         .merge(resources::subscriptions::router())

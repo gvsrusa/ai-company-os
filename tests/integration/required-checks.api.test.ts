@@ -14,7 +14,8 @@ import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations
 import type { WorkEnvelope } from '@aicos/agent-runtime';
 import { requestPullRequestMerge } from '../../apps/worker/src/approvals.js';
 import { asRuntime, createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { pgUrl } from '../support/env.js';
 
@@ -29,6 +30,8 @@ import { pgUrl } from '../support/env.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let nativeAlice: ApiClient;
 let alice: ApiClient; // owner (requests, executes)
 let carol: ApiClient; // admin (approves)
 let dave: ApiClient; // member
@@ -127,6 +130,8 @@ beforeAll(async () => {
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
+  native = await startNative(db.runtimeUrl);
+  nativeAlice = client(native.publicUrl, 'alice@alpha.test');
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -202,6 +207,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   await new Promise((r) => github.server?.close(r));
@@ -242,7 +248,7 @@ const policyUrl = () => `/v1/repositories/${ids.repo}/required-checks`;
 const policy = async (as: ApiClient = alice) =>
   RepositoryCheckPolicy.parse((await as.get(policyUrl(), h).expect(200)).body);
 const putPolicy = async (requiredChecks: { name: string; appId: string | null }[]) =>
-  alice
+  nativeAlice
     .put(policyUrl(), { requiredChecks }, { ...h, 'If-Match': `"${(await policy()).version}"` })
     .expect(200);
 const ask = (prId: string) =>
@@ -262,10 +268,14 @@ const decide = async (id: string) =>
   );
 const execute = async (id: string) =>
   alice.post(`/v1/approval-requests/${id}/execute`, {}, ifm((await get(id)).version));
-const state = async (id: string, as: ApiClient = alice, headers = h) =>
-  RequiredChecksState.parse(
-    (await as.get(`/v1/approval-requests/${id}/required-checks`, headers).expect(200)).body,
-  );
+const state = async (id: string, as: ApiClient = alice, headers = h) => {
+  const path = `/v1/approval-requests/${id}/required-checks`;
+  const original = await as.get(path, headers).expect(200);
+  const rust = await nativeAlice.get(path, headers).expect(200);
+  expect(rust.text).toBe(original.text);
+  expect(rust.headers.etag).toBe(original.headers.etag);
+  return RequiredChecksState.parse(rust.body);
+};
 /** A pending request, approved by carol. */
 const approved = async (prId: string) => {
   const r = ApprovalRequest.parse((await ask(prId).expect(201)).body);
@@ -316,13 +326,14 @@ describe('required-check policy (ADR-0079)', () => {
       ci('build', 'success', OTHER),
     ]);
     const seen = await policy(dave);
+    expect(await policy(nativeAlice)).toEqual(seen);
     expect(seen.observed.map((o) => `${o.name}/${o.appSlug}`)).toEqual([
       'build/github-actions',
       'build/other-ci',
       'integration/github-actions',
       'lint/github-actions',
     ]);
-    const put = (body: unknown, headers = ifm(0), as: ApiClient = alice) =>
+    const put = (body: unknown, headers = ifm(0), as: ApiClient = nativeAlice) =>
       as.put(policyUrl(), body, headers);
     // A name never observed, an unpinned colliding name, a duplicate, an extra field.
     const unobserved = await put({ requiredChecks: [{ name: 'deploy', appId: null }] }).expect(400);
@@ -346,6 +357,19 @@ describe('required-check policy (ADR-0079)', () => {
       'precondition_required',
     );
     await put({ requiredChecks: REQUIRED }, ifm(3)).expect(412);
+    for (const invalid of [
+      null,
+      { requiredChecks: [1, { name: '', appId: '0', typo: true }] },
+      { requiredChecks: Array(26).fill({ name: 'test', appId: null }) },
+    ]) {
+      const headers = { ...ifm(0), 'X-Request-Id': randomUUID() };
+      const [a, b] = await Promise.all([
+        put(invalid, headers, alice),
+        put(invalid, headers, nativeAlice),
+      ]);
+      expect(b.status).toBe(a.status);
+      expect(b.body).toEqual(a.body);
+    }
     const stored = await put({ requiredChecks: REQUIRED }).expect(200);
     expect(stored.headers.etag).toBe('"1"');
     expect(RepositoryCheckPolicy.parse(stored.body).requiredChecks).toEqual([

@@ -13,6 +13,27 @@ use axum::{
 };
 use serde_json::{Value, json};
 
+pub(super) fn versioned(body: Value) -> Response {
+    (
+        [(header::ETAG, format!("\"{}\"", body["version"]))],
+        Entity(body),
+    )
+        .into_response()
+}
+
+/// Repository settings are version zero until the first write.
+pub(super) fn expected_or_zero(headers: &HeaderMap) -> Result<i64, Problem> {
+    if headers
+        .get(header::IF_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|s| s.trim() == "\"0\"")
+    {
+        Ok(0)
+    } else {
+        expected(headers)
+    }
+}
+
 pub(super) fn expected(headers: &HeaderMap) -> Result<i64, Problem> {
     let value = headers
         .get(header::IF_MATCH)

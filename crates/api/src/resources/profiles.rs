@@ -1,13 +1,13 @@
 use super::{TenantScope, Tx, change::Change, input, scope, uuid_param, write};
 use crate::{
     App,
-    http::{Entity, Problem, RequestId},
+    http::{Problem, RequestId},
     tenants::issue,
 };
 use axum::{
     extract::{Extension, Path, Request, State},
-    http::{HeaderMap, header},
-    response::{IntoResponse, Response},
+    http::HeaderMap,
+    response::Response,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -65,14 +65,6 @@ async fn view(tx: &mut Tx, repository: &str) -> Result<Value, Problem> {
     )
 }
 
-fn versioned(profile: Value) -> Response {
-    (
-        [(header::ETAG, format!("\"{}\"", profile["version"]))],
-        Entity(profile),
-    )
-        .into_response()
-}
-
 pub async fn read(
     State(app): State<App>,
     Extension(id): Extension<RequestId>,
@@ -84,7 +76,7 @@ pub async fn read(
         let key = uuid_param("repositoryId", &key)?;
         let profile = view(&mut ctx.tx, &key).await?;
         ctx.tx.commit().await?;
-        Ok(versioned(profile))
+        Ok(write::versioned(profile))
     }
     .await;
     result.unwrap_or_else(|e: Problem| e.response(&id))
@@ -129,16 +121,7 @@ async fn update_profile(
         return Err(input::invalid(errors));
     }
     let runner = runner.ok_or(Problem::Internal)?;
-    let guard = if req
-        .headers()
-        .get(header::IF_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|s| s.trim() == "\"0\"")
-    {
-        0
-    } else {
-        write::expected(req.headers())?
-    };
+    let guard = write::expected_or_zero(req.headers())?;
     let before = view(&mut tx, &key).await?;
     if before["version"].as_i64() != Some(guard) {
         return Err(STALE);
@@ -176,5 +159,5 @@ async fn update_profile(
     )
     .await?;
     tx.commit().await?;
-    Ok(versioned(next))
+    Ok(write::versioned(next))
 }

@@ -86,7 +86,7 @@ has() { case ",$SUITES," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
 
 start() { # $1 = image
   docker rm -f "$NAME" >/dev/null 2>&1 || true
-  docker run -d --name "$NAME" --platform "$PLATFORM" --network "$NETWORK" \
+  docker run -d --name "$NAME" --cpus "${AICOS_VERIFY_CPUS:-3}" --platform "$PLATFORM" --network "$NETWORK" \
     -e CI=1 -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 -e "TMPDIR=$SHARED_TMP" \
     -e AICOS_MIGRATOR_BIN=/usr/local/bin/aicos-migrate \
     -e AICOS_WORKFLOW_WORKER_BIN=/usr/local/bin/aicos-workflow-worker \
@@ -166,7 +166,9 @@ if has e2e; then
   step 'pnpm install --frozen-lockfile (fresh, in container)'
   run 'pnpm install --frozen-lockfile'
   step 'Migrate + production builds'
-  run 'aicos-migrate && pnpm build'
+  # Compile one workspace package at a time so TypeScript and Next.js do not exhaust
+  # the Docker VM while the identity, database and workflow services are running.
+  run 'aicos-migrate && pnpm build --concurrency=1'
   step 'Playwright e2e'
   run 'pnpm test:e2e' || FAILED_SUITES+=(e2e)
 fi
