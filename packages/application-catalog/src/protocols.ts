@@ -1,12 +1,10 @@
 import { z } from 'zod';
 import {
-  isObj,
-  own,
-  resolveLocal,
-  preflight,
-  type Obj,
-} from './json-pointer.js';
-import { contractDigest } from './digest.js';
+  catalogEventOperations,
+  checkEventSchema,
+  schemaStructureIssues,
+} from '@aicos/backend-native';
+import { exceedsNesting, MAX_NESTING, isObj, preflight, type Obj } from './json-pointer.js';
 import { validateOpenApi, type ContractOperation } from './openapi.js';
 
 /**
@@ -33,7 +31,6 @@ const MAX_ERRORS = 20;
 export const JSON_SCHEMA_2020_12 = 'https://json-schema.org/draft/2020-12/schema';
 /** Channel addresses and event names become grant operations (`SEND <channel>`): no whitespace. */
 const NAME = /^\S{1,300}$/;
-const EVENT_NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 
 /** Re-reports a nested parse's issues at their own paths (unions would only say "Invalid input"). */
 function forward(r: { success: boolean; error?: z.ZodError }, ctx: z.RefinementCtx) {
@@ -43,44 +40,23 @@ function forward(r: { success: boolean; error?: z.ZodError }, ctx: z.RefinementC
 }
 
 // ------------------------------------------------------------------ JSON Schema (payloads)
-const TypeName = z.enum(['null', 'boolean', 'object', 'array', 'number', 'integer', 'string']);
-/**
- * Structural check of a JSON Schema: the keywords this platform reasons about must have the
- * right shape. Other keywords are allowed (JSON Schema ignores unknown keywords) and anything the
- * diff does not understand is reported as `unknown`, never as compatible.
- */
-export const JsonSchema: z.ZodType<unknown> = z.unknown().superRefine((v, ctx) => {
-  if (typeof v === 'boolean') return;
-  if (!isObj(v)) {
+export const JsonSchema: z.ZodType<unknown> = z.unknown().superRefine((value, ctx) => {
+  if (value === undefined) {
     ctx.addIssue({ code: 'custom', message: 'must be a JSON Schema (an object or a boolean)' });
     return;
   }
-  forward(JsonSchemaObject.safeParse(v), ctx);
+  if (exceedsNesting(value)) {
+    ctx.addIssue({
+      code: 'custom',
+      message: `contract is nested deeper than ${MAX_NESTING} levels`,
+    });
+    return;
+  }
+  const issues: { path: (string | number)[]; message: string }[] = JSON.parse(
+    schemaStructureIssues(JSON.stringify(value)),
+  );
+  for (const issue of issues) ctx.addIssue({ code: 'custom', ...issue });
 });
-const JsonSchemaObject = z
-  .object({
-    $schema: z.string().optional(),
-    $id: z.string().optional(),
-    $ref: z.string().optional(),
-    $defs: z.record(z.string(), JsonSchema).optional(),
-    definitions: z.record(z.string(), JsonSchema).optional(),
-    type: z.union([TypeName, z.array(TypeName).min(1)]).optional(),
-    properties: z.record(z.string(), JsonSchema).optional(),
-    required: z.array(z.string()).optional(),
-    items: JsonSchema.optional(),
-    prefixItems: z.array(JsonSchema).optional(),
-    additionalProperties: JsonSchema.optional(),
-    patternProperties: z.record(z.string(), JsonSchema).optional(),
-    enum: z.array(z.unknown()).optional(),
-    allOf: z.array(JsonSchema).min(1).optional(),
-    anyOf: z.array(JsonSchema).min(1).optional(),
-    oneOf: z.array(JsonSchema).min(1).optional(),
-    not: JsonSchema.optional(),
-    title: z.string().optional(),
-    description: z.string().optional(),
-    format: z.string().optional(),
-  })
-  .catchall(z.unknown());
 
 // ------------------------------------------------------------------ AsyncAPI (2.x and 3.0)
 /** A strict object that also admits specification extensions (`x-*`). */
@@ -305,114 +281,15 @@ export interface EventOperation {
   messages: EventMessage[];
 }
 
-const refName = (ref: string) => ref.slice(ref.lastIndexOf('/') + 1);
-/**
- * A message's stable name: `name`, `messageId`, the reference it came from, or — for an unnamed
- * inline message — a digest of its content. Position is never used, so reordering `oneOf` is not
- * a change; an unnamed message whose content changes reads as removed + added (conservative).
- */
-const messageName = (m: unknown, ref: string | null) => {
-  if (isObj(m)) {
-    const name = own(m, 'name');
-    const id = own(m, 'messageId');
-    if (typeof name === 'string' && name) return name;
-    if (typeof id === 'string' && id) return id;
-  }
-  return ref ? refName(ref) : `unnamed-${contractDigest(m ?? null).slice(7, 19)}`;
-};
-const payloadOf = (doc: Obj, m: unknown): unknown => {
-  const msg = resolveLocal(doc, m);
-  if (!isObj(msg)) return undefined;
-  const p = resolveLocal(doc, msg.payload);
-  // 3.0 Multi Format Schema: the schema itself (format already checked to be JSON Schema).
-  if (isObj(p) && 'schemaFormat' in p && 'schema' in p) return p.schema;
-  return msg.payload;
-};
-
-/**
- * The event operations of an AsyncAPI document, from the application's own perspective (as
- * AsyncAPI 3.0 defines it). In 2.x, `subscribe` means other applications subscribe to messages
- * this application SENDS, and `publish` means they publish messages this application RECEIVES.
- */
 export function eventOperations(doc: unknown): EventOperation[] {
   if (!isObj(doc) || typeof doc.asyncapi !== 'string') return [];
-  const ops = new Map<string, EventOperation>();
-  const add = (
-    action: 'SEND' | 'RECEIVE',
-    channel: string,
-    operationId: string | null,
-    summary: string | null,
-    messages: EventMessage[],
-  ) => {
-    const key = `${action} ${channel}`;
-    const cur = ops.get(key);
-    if (cur) {
-      for (const m of messages)
-        if (!cur.messages.some((x) => x.name === m.name)) cur.messages.push(m);
-      return;
-    }
-    ops.set(key, { key, action, channel, operationId, summary, messages: [...messages] });
-  };
-  const str = (v: unknown) => (typeof v === 'string' ? v : null);
-  if (doc.asyncapi.startsWith('2.')) {
-    const channels = isObj(doc.channels) ? doc.channels : {};
-    for (const [name, ch] of Object.entries(channels)) {
-      if (!isObj(ch)) continue;
-      for (const [verb, action] of [
-        ['subscribe', 'SEND'],
-        ['publish', 'RECEIVE'],
-      ] as const) {
-        const op = ch[verb];
-        if (!isObj(op)) continue;
-        const holder = resolveLocal(doc, op.message);
-        const list: { node: unknown; ref: string | null }[] = [];
-        if (isObj(holder) && Array.isArray(holder.oneOf))
-          for (const m of holder.oneOf)
-            list.push({ node: m, ref: isObj(m) && typeof m.$ref === 'string' ? m.$ref : null });
-        else if (op.message !== undefined)
-          list.push({
-            node: op.message,
-            ref: isObj(op.message) && typeof op.message.$ref === 'string' ? op.message.$ref : null,
-          });
-        add(
-          action,
-          name,
-          str(op.operationId),
-          str(op.summary),
-          list.map((m) => ({
-            name: messageName(resolveLocal(doc, m.node), m.ref),
-            payload: payloadOf(doc, m.node),
-          })),
-        );
-      }
-    }
-  } else {
-    const operations = isObj(doc.operations) ? doc.operations : {};
-    for (const [id, op] of Object.entries(operations)) {
-      if (!isObj(op) || !isObj(op.channel) || typeof op.channel.$ref !== 'string') continue;
-      const channelRef = op.channel.$ref;
-      const channel = resolveLocal(doc, op.channel);
-      if (!isObj(channel)) continue;
-      const address =
-        typeof channel.address === 'string' && channel.address ? channel.address : null;
-      const refs: string[] = Array.isArray(op.messages)
-        ? op.messages.flatMap((m) => (isObj(m) && typeof m.$ref === 'string' ? [m.$ref] : []))
-        : Object.keys(isObj(channel.messages) ? channel.messages : {}).map(
-            (k) => `${channelRef}/messages/${k.replace(/~/g, '~0').replace(/\//g, '~1')}`,
-          );
-      add(
-        op.action === 'receive' ? 'RECEIVE' : 'SEND',
-        address ?? refName(channelRef),
-        id,
-        str(op.summary) ?? str(op.title),
-        refs.map((ref) => ({
-          name: messageName(resolveLocal(doc, { $ref: ref }), ref),
-          payload: payloadOf(doc, { $ref: ref }),
-        })),
-      );
+  const operations: EventOperation[] = JSON.parse(catalogEventOperations(JSON.stringify(doc)));
+  for (const op of operations) {
+    for (const message of op.messages) {
+      if (!Object.hasOwn(message, 'payload')) message.payload = undefined;
     }
   }
-  return [...ops.values()].sort((a, b) => a.key.localeCompare(b.key));
+  return operations;
 }
 
 function validateAsyncApi(doc: Obj): ProtocolCheck {
@@ -460,38 +337,6 @@ function validateAsyncApi(doc: Obj): ProtocolCheck {
   };
 }
 
-function validateEventSchema(doc: Obj): ProtocolCheck {
-  const schema = typeof doc.$schema === 'string' ? doc.$schema.replace(/#$/, '') : null;
-  if (schema !== JSON_SCHEMA_2020_12)
-    return {
-      ok: false,
-      errors: [`$schema must be "${JSON_SCHEMA_2020_12}" (only JSON Schema Draft 2020-12)`],
-    };
-  const parsed = JsonSchema.safeParse(doc);
-  if (!parsed.success) return { ok: false, errors: issues(parsed.error) };
-  if (typeof doc.title !== 'string' || !EVENT_NAME.test(doc.title))
-    return {
-      ok: false,
-      errors: [
-        'title must name the event (letters, digits, ".", "_", ":", "-"; at most 200 characters), e.g. "orders.order-created"',
-      ],
-    };
-  return {
-    ok: true,
-    protocol: 'json_schema_event',
-    specVersion: JSON_SCHEMA_2020_12,
-    title: doc.title,
-    operations: [
-      {
-        method: 'EVENT',
-        path: doc.title,
-        operationId: null,
-        summary: typeof doc.description === 'string' ? doc.description.slice(0, 300) : null,
-      },
-    ],
-  };
-}
-
 /**
  * Validates a contract for the interface's protocol (LIF-004, LIF-011). Every protocol refuses
  * external references outright: resolving them would fetch attacker-chosen URLs (SSRF) and make
@@ -509,9 +354,14 @@ export async function validateContract(
   }
   if (!isObj(doc)) return { ok: false, errors: ['contract must be a JSON object'] };
   try {
+    if (protocol === 'json_schema_event') {
+      if (exceedsNesting(doc))
+        return { ok: false, errors: [`contract is nested deeper than ${MAX_NESTING} levels`] };
+      return JSON.parse(checkEventSchema(JSON.stringify(doc))) as ProtocolCheck;
+    }
     const errors = preflight(doc, true);
     if (errors.length) return { ok: false, errors };
-    const r = protocol === 'asyncapi' ? validateAsyncApi(doc) : validateEventSchema(doc);
+    const r = validateAsyncApi(doc);
     if (r.ok && r.operations.length > MAX_OPERATIONS)
       return { ok: false, errors: [`too many operations (max ${MAX_OPERATIONS})`] };
     return r;

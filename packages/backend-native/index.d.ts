@@ -49,6 +49,11 @@ interface QueuePosition {
   id: string;
   k: string;
 }
+export function catalogEventOperations(doc: string): string;
+export function diffCatalogEvents(baseline: string, candidate: string, asyncapi: boolean): string;
+export function diffOpenApi(baseline: string, candidate: string): string;
+export function checkEventSchema(doc: string): string;
+export function schemaStructureIssues(doc: string): string;
 export function contractPreflight(doc: string, checkDangling: boolean): string[];
 export function workQueueSourceKinds(kind: string): string[];
 export function workQueuePage(

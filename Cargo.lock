@@ -43,8 +43,6 @@ dependencies = [
  "futures-util",
  "hex",
  "http-body",
- "icu_collator",
- "icu_locale_core",
  "jsonwebtoken",
  "mime",
  "openssl",
@@ -85,7 +83,11 @@ name = "aicos-catalog"
 version = "0.1.0"
 dependencies = [
  "aicos-js-json",
+ "hex",
+ "indexmap",
  "percent-encoding",
+ "ring",
+ "serde",
  "serde_json",
 ]
 
@@ -114,6 +116,8 @@ dependencies = [
 name = "aicos-js-json"
 version = "0.1.0"
 dependencies = [
+ "icu_collator",
+ "icu_locale_core",
  "ryu-js",
  "serde",
  "serde_json",

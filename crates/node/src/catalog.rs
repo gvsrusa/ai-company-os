@@ -13,3 +13,33 @@ pub fn contract_preflight(doc: String, check_dangling: bool) -> Result<Vec<Strin
         check_dangling,
     ))
 }
+
+#[napi]
+pub fn check_event_schema(doc: String) -> Result<String> {
+    Ok(aicos_catalog::event_schema::validate(&parse(&doc)?))
+}
+
+#[napi]
+pub fn schema_structure_issues(doc: String) -> Result<String> {
+    serde_json::to_string(&aicos_catalog::event_schema::structure(&parse(&doc)?))
+        .map_err(|e| Error::from_reason(e.to_string()))
+}
+
+#[napi]
+pub fn diff_open_api(baseline: String, candidate: String) -> Result<String> {
+    let report = aicos_catalog::diff::openapi::diff(&parse(&baseline)?, &parse(&candidate)?);
+    serde_json::to_string(&report).map_err(|e| Error::from_reason(e.to_string()))
+}
+
+#[napi]
+pub fn catalog_event_operations(doc: String) -> Result<String> {
+    serde_json::to_string(&aicos_catalog::events::operations(&parse(&doc)?))
+        .map_err(|e| Error::from_reason(e.to_string()))
+}
+
+#[napi]
+pub fn diff_catalog_events(baseline: String, candidate: String, asyncapi: bool) -> Result<String> {
+    let report =
+        aicos_catalog::diff::events::diff(&parse(&baseline)?, &parse(&candidate)?, asyncapi);
+    serde_json::to_string(&report).map_err(|e| Error::from_reason(e.to_string()))
+}

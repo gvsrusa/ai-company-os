@@ -16,7 +16,7 @@ mime = "0.3"
 tokio-util = { version = "0.7", features = ["io"] }
 base64 = "0.22"
 aicos-temporal = { path = "../temporal" }
-aicos-js-json = { path = "../js-json" }
+aicos-js-json = { path = "../js-json", features = ["collation"] }
 aicos-render = { path = "../render" }
 aicos-api-core = { path = "../api-core" }
 ring = "0.17"
@@ -42,5 +42,3 @@ uuid = { version = "1", features = ["v4"] }
 aicos-integrations = { path = "../integrations" }
 aicos-outbound = { path = "../outbound" }
 zeroize = "1"
-icu_collator = "2.4.0"
-icu_locale_core = "2.4.0"

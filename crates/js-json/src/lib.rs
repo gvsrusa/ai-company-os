@@ -1,4 +1,6 @@
 //! JavaScript string handling for JSON protocols that can carry unpaired UTF-16 surrogates.
+#[cfg(feature = "collation")]
+pub mod collation;
 pub mod stringify;
 use serde::de::{Deserialize, Deserializer, Visitor};
 use serde_json::value::RawValue;

@@ -51,6 +51,15 @@ pub fn resolve<'a>(doc: &'a Value, mut node: &'a Value) -> Option<&'a Value> {
     Some(node)
 }
 
+pub(crate) fn map_entries(obj: Option<&Value>) -> Vec<(&String, &Value)> {
+    let Some(fields) = obj.and_then(Value::as_object) else {
+        return vec![];
+    };
+    let mut entries: Vec<_> = fields.iter().collect();
+    entries.sort_by_key(|(k, _)| array_index(k));
+    entries
+}
+
 fn children(node: &Value) -> Vec<(String, &Value)> {
     match node {
         Value::Array(items) => items
@@ -58,11 +67,10 @@ fn children(node: &Value) -> Vec<(String, &Value)> {
             .enumerate()
             .map(|(i, v)| (i.to_string(), v))
             .collect(),
-        Value::Object(fields) => {
-            let mut entries: Vec<_> = fields.iter().map(|(k, v)| (k.clone(), v)).collect();
-            entries.sort_by_key(|(k, _)| array_index(k));
-            entries
-        }
+        Value::Object(_) => map_entries(Some(node))
+            .into_iter()
+            .map(|(k, v)| (k.clone(), v))
+            .collect(),
         _ => Vec::new(),
     }
 }
