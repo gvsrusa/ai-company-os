@@ -22,22 +22,6 @@ pub(super) fn sourced(kind: &Value, source: &Value, uri: &Value) -> bool {
             Some("document" | "repository" | "api_spec")
         )
 }
-pub(super) fn choice(key: &str, v: Option<&Value>, options: &[&str], errors: &mut Vec<Value>) {
-    if !v
-        .and_then(Value::as_str)
-        .is_some_and(|s| options.contains(&s))
-    {
-        let choices = options
-            .iter()
-            .map(|s| json!(s).to_string())
-            .collect::<Vec<_>>()
-            .join("|");
-        errors.push(issue(
-            key,
-            &format!("Invalid option: expected one of {choices}"),
-        ));
-    }
-}
 pub(super) fn write_fields(req: &Request, create: bool) -> Result<Value, Problem> {
     let obj = input::object(req)?;
     let mut keys = Vec::new();
@@ -71,7 +55,7 @@ pub(super) fn write_fields(req: &Request, create: bool) -> Result<Value, Problem
                 "scopeId" | "capturedAt" => continue,
                 _ => {
                     if key == "kind" {
-                        choice(key, None, KINDS, &mut errors)
+                        input::choice(key, None, KINDS, &mut errors)
                     } else {
                         string(key, None, &mut errors);
                     }
@@ -83,15 +67,15 @@ pub(super) fn write_fields(req: &Request, create: bool) -> Result<Value, Problem
         }
         let mut v = field.cloned().ok_or(Problem::Internal)?;
         match key {
-            "scopeType" => choice(key, field, SCOPES, &mut errors),
+            "scopeType" => input::choice(key, field, SCOPES, &mut errors),
             "scopeId" => {
                 if string(key, field, &mut errors).is_some_and(|s| !valid_dto_uuid(s)) {
                     errors.push(issue(key, "Invalid UUID"));
                 }
             }
-            "kind" => choice(key, field, KINDS, &mut errors),
-            "sourceType" => choice(key, field, SOURCES, &mut errors),
-            "classification" => choice(key, field, CLASSES, &mut errors),
+            "kind" => input::choice(key, field, KINDS, &mut errors),
+            "sourceType" => input::choice(key, field, SOURCES, &mut errors),
+            "classification" => input::choice(key, field, CLASSES, &mut errors),
             "sourceUri" | "validUntil" | "sourceRevision" if v.is_null() => {}
             "title" | "body" | "sourceRevision" => {
                 if let Some(s) = input::text(

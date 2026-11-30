@@ -14,9 +14,11 @@ import { createDb, withRunTx, withTenantTx } from '@aicos/database';
 import { spendLedgerTaskQueue } from '@aicos/domain';
 import { createActivities, type Deps } from '../../apps/worker/src/activities.js';
 import { workflowsPath } from '../../apps/worker/src/worker.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { pgUrl } from '../support/env.js';
 import {
+  client,
   createTenant,
   startApi,
   TEST_ENVELOPE_KEY,
@@ -37,6 +39,8 @@ import { call, ScriptedModel, waitForRun } from '../support/runtime.js';
  * pages, and tenant isolation.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
+const migrated = new Map<ApiClient, ApiClient>();
 let api: TestApi;
 let su: pg.Client;
 let alice: ApiClient; // owner
@@ -72,11 +76,16 @@ const invite = async (who: ApiClient, role: string) => {
 };
 const runView = async (who: ApiClient, runId: string, query = '') =>
   RunKnowledgeReceived.parse(
-    (await who.get(`/v1/agent-runs/${runId}/knowledge-received${query}`, h).expect(200)).body,
+    await compareApiRead(
+      migrated.get(who)!,
+      who,
+      `/v1/agent-runs/${runId}/knowledge-received${query}`,
+      h,
+    ),
   );
 const itemView = async (who: ApiClient, id: string, query = '') =>
   KnowledgeVersionReceipts.parse(
-    (await who.get(`/v1/knowledge/${id}/receipts${query}`, h).expect(200)).body,
+    await compareApiRead(migrated.get(who)!, who, `/v1/knowledge/${id}/receipts${query}`, h),
   );
 /** Every receipt of a run, following `next` with a small page. */
 async function allRun(who: ApiClient, runId: string, limit: number) {
@@ -204,13 +213,18 @@ const toolData = (content: string) =>
 beforeAll(async () => {
   db = await createTestDatabase();
   api = await startApi(db, { taskQueue });
+  native = await startNative(db.runtimeUrl);
   su = new pg.Client({ connectionString: db.superUrl });
   await su.connect();
   await startWorker();
   alice = await api.as('alice@alpha.test');
+  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   dave = await api.as('dave@alpha.test');
+  migrated.set(dave, client(native.publicUrl, 'dave@alpha.test'));
   carol = await api.as('carol@alpha.test');
+  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
   bob = await api.as('bob@beta.test');
+  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   tenant = await createTenant(alice, 'knowledge-receipts');
   await invite(dave, 'member');
   await invite(carol, 'auditor');
@@ -268,6 +282,7 @@ beforeAll(async () => {
 afterAll(async () => {
   for (const s of stops) await s();
   await su?.end();
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -485,7 +500,7 @@ describe('visibility (lower-privilege readers, other tenants)', () => {
       await who.get(`/v1/knowledge/${target.id}`, h).expect(200);
       const v = await itemView(who, target.id);
       expect(v).toMatchObject({ total: 0, items: [], next: null });
-      await who.get(`/v1/knowledge/${next.id}/receipts`, h).expect(404);
+      await migrated.get(who)!.get(`/v1/knowledge/${next.id}/receipts`, h).expect(404);
     }
     const owner = await itemView(alice, target.id);
     expect(owner.total).toBe(1);
@@ -507,13 +522,20 @@ describe('visibility (lower-privilege readers, other tenants)', () => {
     const p2 = await itemView(dave, id, `?limit=1&cursor=${encodeURIComponent(p1.next ?? '')}`);
     expect(p2.items.map((r) => r.runId)).toEqual([run1]);
     expect(p2.next).toBeNull();
-    const bad = await dave.get(`/v1/knowledge/${id}/receipts?cursor=nope`, h).expect(400);
+    const bad = await migrated
+      .get(dave)!
+      .get(`/v1/knowledge/${id}/receipts?cursor=nope`, h)
+      .expect(400);
     expect(bad.body.code).toBe('invalid_cursor');
-    const badRun = await dave
+    const badRun = await migrated
+      .get(dave)!
       .get(`/v1/agent-runs/${run1}/knowledge-received?cursor=x.y`, h)
       .expect(400);
     expect(badRun.body.code).toBe('invalid_cursor');
-    await dave.get(`/v1/agent-runs/${run1}/knowledge-received?limit=101`, h).expect(400);
+    await migrated
+      .get(dave)!
+      .get(`/v1/agent-runs/${run1}/knowledge-received?limit=101`, h)
+      .expect(400);
   }, 120_000);
 
   it('the worker writes receipts only for its own run, event and readable versions', async () => {
@@ -571,11 +593,11 @@ describe('visibility (lower-privilege readers, other tenants)', () => {
 
   it('another tenant and a non-member see nothing', async () => {
     const id = items[0]?.id ?? '';
-    await bob.get(`/v1/agent-runs/${run1}/knowledge-received`, bh).expect(404);
-    await bob.get(`/v1/knowledge/${id}/receipts`, bh).expect(404);
+    await migrated.get(bob)!.get(`/v1/agent-runs/${run1}/knowledge-received`, bh).expect(404);
+    await migrated.get(bob)!.get(`/v1/knowledge/${id}/receipts`, bh).expect(404);
     // Bob is not a member of this tenant.
-    const r1 = await bob.get(`/v1/agent-runs/${run1}/knowledge-received`, h);
-    const r2 = await bob.get(`/v1/knowledge/${id}/receipts`, h);
+    const r1 = await migrated.get(bob)!.get(`/v1/agent-runs/${run1}/knowledge-received`, h);
+    const r2 = await migrated.get(bob)!.get(`/v1/knowledge/${id}/receipts`, h);
     expect([403, 404]).toContain(r1.status);
     expect([403, 404]).toContain(r2.status);
     expect(JSON.stringify(r1.body)).not.toContain(id);

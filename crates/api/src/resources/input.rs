@@ -310,3 +310,20 @@ pub(super) fn required_boolean(req: &Request, key: &str) -> Result<bool, Problem
     }
     required.ok_or(Problem::Internal)
 }
+
+pub(super) fn choice(key: &str, v: Option<&Value>, options: &[&str], errors: &mut Vec<Value>) {
+    if !v
+        .and_then(Value::as_str)
+        .is_some_and(|s| options.contains(&s))
+    {
+        let choices = options
+            .iter()
+            .map(|s| json!(s).to_string())
+            .collect::<Vec<_>>()
+            .join("|");
+        errors.push(issue(
+            key,
+            &format!("Invalid option: expected one of {choices}"),
+        ));
+    }
+}

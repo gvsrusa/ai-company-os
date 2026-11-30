@@ -123,7 +123,7 @@ export class AssetGraphService {
         .executeTakeFirst())
     )
       throw notFound();
-    if (input.fromType === input.toType && input.fromId === input.toId)
+    if (input.fromType === input.toType && input.fromId.toLowerCase() === input.toId.toLowerCase())
       throw new DomainError('validation_failed', 'An asset cannot derive from itself.', {
         errors: [{ path: 'toId', message: 'must differ from fromId' }],
       });

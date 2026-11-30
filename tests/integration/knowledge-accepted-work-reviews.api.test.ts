@@ -8,7 +8,8 @@ import {
   KnowledgeItem,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -25,6 +26,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * - an auditor cannot decide; the database guard refuses a decision about another run.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
+const migrated = new Map<ApiClient, ApiClient>();
 let api: TestApi;
 let su: pg.Client;
 let alice: ApiClient; // owner
@@ -65,7 +68,7 @@ const invalidate = async (id: string, reason: string) => {
 };
 const revisit = async (id: string, who: ApiClient = alice): Promise<Revisit> =>
   KnowledgeAcceptedWork.parse(
-    (await who.get(`/v1/knowledge/${id}/accepted-work`, h).expect(200)).body,
+    await compareApiRead(migrated.get(who)!, who, `/v1/knowledge/${id}/accepted-work`, h),
   );
 /** The correction exactly as a row shows it. */
 const shown = (r: Revisit) => {
@@ -81,7 +84,11 @@ const shown = (r: Revisit) => {
     : { kind: 'invalidated' as const };
 };
 const decide = (who: ApiClient, id: string, body: Record<string, unknown>, headers = h) =>
-  who.post(`/v1/knowledge/${id}/accepted-work/reviews`, body, headers);
+  (who === alice ? alice : migrated.get(who)!).post(
+    `/v1/knowledge/${id}/accepted-work/reviews`,
+    body,
+    headers,
+  );
 
 async function task(title: string) {
   const t = await alice
@@ -162,13 +169,18 @@ const reviewRows = async (knowledgeId: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue: `knowledge-accepted-work-reviews-${randomUUID()}` });
   su = new pg.Client({ connectionString: db.superUrl });
   await su.connect();
   alice = await api.as('alice@alpha.test');
+  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   dave = await api.as('dave@alpha.test');
+  migrated.set(dave, client(native.publicUrl, 'dave@alpha.test'));
   carol = await api.as('carol@alpha.test');
+  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
   bob = await api.as('bob@beta.test');
+  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   tenant = await createTenant(alice, 'knowledge-accepted-work-reviews');
   for (const [who, role] of [
     [dave, 'member'],
@@ -203,6 +215,7 @@ beforeAll(async () => {
 }, 180_000);
 afterAll(async () => {
   await su?.end();
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });

@@ -134,6 +134,7 @@ pub enum Problem {
     ForbiddenMessage(String),
     ForbiddenDetail(&'static str),
     Cursor,
+    ListCursor,
     PreconditionRequired,
     CoordinatorRevisionRequired,
     CoordinatorChanged(String, i32),
@@ -164,6 +165,7 @@ pub enum Problem {
     ReviewConflict(&'static str, &'static str),
     ReviewTeammate(&'static str),
     ConflictFields(String, serde_json::Value),
+    SummaryUnavailable(String, serde_json::Value),
     KeyReuse,
     Throttled,
 }
@@ -281,6 +283,11 @@ impl Problem {
                 "blueprint_plan_changed",
                 "The plan for this company changed since it was previewed, or the confirmation is for another company, version or policy choice. Nothing was changed; preview the plan again and confirm that version.",
             ),
+            Self::SummaryUnavailable(detail, _) => (
+                StatusCode::CONFLICT,
+                "summary_not_reconstructable",
+                detail.as_str(),
+            ),
             Self::ConflictFields(detail, _) => (StatusCode::CONFLICT, "conflict", detail.as_str()),
             Self::FirstProjectExists => (
                 StatusCode::CONFLICT,
@@ -354,6 +361,11 @@ impl Problem {
                 "not_found",
                 "The objective was not found in this company.",
             ),
+            Self::ListCursor => (
+                StatusCode::BAD_REQUEST,
+                "invalid_cursor",
+                "The cursor is not valid for this list; start from page one.",
+            ),
             Self::Cursor => (
                 StatusCode::BAD_REQUEST,
                 "invalid_cursor",
@@ -379,6 +391,7 @@ impl Problem {
         if let Self::InvalidInput(_, errors)
         | Self::MissingFields(_, errors)
         | Self::ValidationDetail(_, errors)
+        | Self::SummaryUnavailable(_, errors)
         | Self::ConflictFields(_, errors) = &self
         {
             body["errors"] = errors.clone();

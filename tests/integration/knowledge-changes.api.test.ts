@@ -3,7 +3,8 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { InvitationCreated, KnowledgeItem, RunKnowledgeChanges } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -21,6 +22,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * - another tenant: 404.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
+const migrated = new Map<ApiClient, ApiClient>();
 let api: TestApi;
 let su: pg.Client;
 let alice: ApiClient; // owner
@@ -53,7 +56,7 @@ const supersede = async (id: string, patch: Record<string, unknown>) => {
 };
 const changes = async (runId: string, who: ApiClient = alice) =>
   RunKnowledgeChanges.parse(
-    (await who.get(`/v1/agent-runs/${runId}/knowledge-changes`, h).expect(200)).body,
+    await compareApiRead(migrated.get(who)!, who, `/v1/agent-runs/${runId}/knowledge-changes`, h),
   );
 
 async function task(title: string) {
@@ -100,13 +103,18 @@ async function search(runId: string, seq: number, versions: string[], at: string
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue: `knowledge-changes-${randomUUID()}` });
   su = new pg.Client({ connectionString: db.superUrl });
   await su.connect();
   alice = await api.as('alice@alpha.test');
+  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   dave = await api.as('dave@alpha.test');
+  migrated.set(dave, client(native.publicUrl, 'dave@alpha.test'));
   carol = await api.as('carol@alpha.test');
+  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
   bob = await api.as('bob@beta.test');
+  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   tenant = await createTenant(alice, 'knowledge-changes');
   for (const [who, role] of [
     [dave, 'member'],
@@ -140,6 +148,7 @@ beforeAll(async () => {
 }, 180_000);
 afterAll(async () => {
   await su?.end();
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -276,10 +285,13 @@ describe('knowledge changed since this run (ADR-0166)', () => {
   });
 
   it('another tenant and a non-member find nothing', async () => {
-    await bob.get(`/v1/agent-runs/${reviewed}/knowledge-changes`, bh).expect(404);
-    const r = await bob.get(`/v1/agent-runs/${reviewed}/knowledge-changes`, h);
+    await migrated.get(bob)!.get(`/v1/agent-runs/${reviewed}/knowledge-changes`, bh).expect(404);
+    const r = await migrated.get(bob)!.get(`/v1/agent-runs/${reviewed}/knowledge-changes`, h);
     expect([403, 404]).toContain(r.status);
     expect(JSON.stringify(r.body)).not.toContain(rate.id);
-    await alice.get(`/v1/agent-runs/${randomUUID()}/knowledge-changes`, h).expect(404);
+    await migrated
+      .get(alice)!
+      .get(`/v1/agent-runs/${randomUUID()}/knowledge-changes`, h)
+      .expect(404);
   });
 });

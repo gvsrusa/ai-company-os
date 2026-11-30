@@ -3,7 +3,8 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { InvitationCreated, KnowledgeAcceptedWork, KnowledgeItem } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -20,6 +21,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  *   auditor; reading changes no acceptance; another tenant: 404.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
+const migrated = new Map<ApiClient, ApiClient>();
 let api: TestApi;
 let su: pg.Client;
 let alice: ApiClient; // owner
@@ -58,7 +61,7 @@ const invalidate = async (id: string, reason: string) => {
 };
 const revisit = async (id: string, who: ApiClient = alice, query = '') =>
   KnowledgeAcceptedWork.parse(
-    (await who.get(`/v1/knowledge/${id}/accepted-work${query}`, h).expect(200)).body,
+    await compareApiRead(migrated.get(who)!, who, `/v1/knowledge/${id}/accepted-work${query}`, h),
   );
 
 async function task(title: string) {
@@ -137,13 +140,18 @@ const acceptances = async () =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue: `knowledge-accepted-work-${randomUUID()}` });
   su = new pg.Client({ connectionString: db.superUrl });
   await su.connect();
   alice = await api.as('alice@alpha.test');
+  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   dave = await api.as('dave@alpha.test');
+  migrated.set(dave, client(native.publicUrl, 'dave@alpha.test'));
   carol = await api.as('carol@alpha.test');
+  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
   bob = await api.as('bob@beta.test');
+  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   tenant = await createTenant(alice, 'knowledge-accepted-work');
   for (const [who, role] of [
     [dave, 'member'],
@@ -177,6 +185,7 @@ beforeAll(async () => {
 }, 180_000);
 afterAll(async () => {
   await su?.end();
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -309,9 +318,18 @@ describe('accepted work to revisit (ADR-0173)', () => {
       all.items.map((i) => i.task.id),
     );
     expect(second.next).toBeNull();
-    await alice.get(`/v1/knowledge/${policy.id}/accepted-work?cursor=nope`, h).expect(400);
-    await alice.get(`/v1/knowledge/${policy.id}/accepted-work?limit=51`, h).expect(400);
-    await alice.get(`/v1/knowledge/${policy.id}/accepted-work?extra=1`, h).expect(400);
+    await migrated
+      .get(alice)!
+      .get(`/v1/knowledge/${policy.id}/accepted-work?cursor=nope`, h)
+      .expect(400);
+    await migrated
+      .get(alice)!
+      .get(`/v1/knowledge/${policy.id}/accepted-work?limit=51`, h)
+      .expect(400);
+    await migrated
+      .get(alice)!
+      .get(`/v1/knowledge/${policy.id}/accepted-work?extra=1`, h)
+      .expect(400);
   });
 
   it('a restricted successor hides the row and its count from a member and an auditor', async () => {
@@ -335,11 +353,11 @@ describe('accepted work to revisit (ADR-0173)', () => {
   });
 
   it('another tenant, a non-member and an unknown id find nothing', async () => {
-    await bob.get(`/v1/knowledge/${rate.id}/accepted-work`, bh).expect(404);
-    const r = await bob.get(`/v1/knowledge/${rate.id}/accepted-work`, h);
+    await migrated.get(bob)!.get(`/v1/knowledge/${rate.id}/accepted-work`, bh).expect(404);
+    const r = await migrated.get(bob)!.get(`/v1/knowledge/${rate.id}/accepted-work`, h);
     expect([403, 404]).toContain(r.status);
     expect(JSON.stringify(r.body)).not.toContain(taskA);
-    await alice.get(`/v1/knowledge/${randomUUID()}/accepted-work`, h).expect(404);
-    await alice.get(`/v1/knowledge/not-a-uuid/accepted-work`, h).expect(400);
+    await migrated.get(alice)!.get(`/v1/knowledge/${randomUUID()}/accepted-work`, h).expect(404);
+    await migrated.get(alice)!.get(`/v1/knowledge/not-a-uuid/accepted-work`, h).expect(400);
   });
 });

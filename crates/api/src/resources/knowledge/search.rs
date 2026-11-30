@@ -26,7 +26,7 @@ async fn search(app: &App, headers: &HeaderMap, key: &str, raw: &str) -> Result<
         }
     });
     if filters.contains_key("scopeType") {
-        fields::choice(
+        input::choice(
             "scopeType",
             filters.get("scopeType"),
             fields::SCOPES,
@@ -44,10 +44,10 @@ async fn search(app: &App, headers: &HeaderMap, key: &str, raw: &str) -> Result<
         }
     }
     if filters.contains_key("kind") {
-        fields::choice("kind", filters.get("kind"), fields::KINDS, &mut errors);
+        input::choice("kind", filters.get("kind"), fields::KINDS, &mut errors);
     }
     if filters.contains_key("status") {
-        fields::choice(
+        input::choice(
             "status",
             filters.get("status"),
             &["current", "stale", "invalidated", "superseded"],

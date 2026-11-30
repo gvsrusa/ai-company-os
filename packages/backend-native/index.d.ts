@@ -418,4 +418,5 @@ export class NativePrototypeRenderer {
   close(): Promise<void>;
 }
 
+export function acceptanceSummary(json: string, maxBytes: number): string;
 export function searchExcerpt(text: string, query: string, max: number): string;

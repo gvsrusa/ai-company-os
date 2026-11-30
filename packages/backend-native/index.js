@@ -57,6 +57,7 @@ export const {
   NativeCursorCodec,
   can,
   searchExcerpt,
+  acceptanceSummary,
   openVault,
   sealVault,
   rewrapVault,

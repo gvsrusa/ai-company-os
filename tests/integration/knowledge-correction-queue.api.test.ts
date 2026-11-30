@@ -11,7 +11,8 @@ import {
   queueLinkPath,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -29,6 +30,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  *   task sees no provenance (and no hint) when the lineage is restricted; another tenant, nothing.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
+const migrated = new Map<ApiClient, ApiClient>();
 let api: TestApi;
 let su: pg.Client;
 let alice: ApiClient; // owner
@@ -68,7 +71,7 @@ const invalidate = async (id: string, reason: string) => {
 };
 const revisit = async (id: string, who: ApiClient = alice, query = ''): Promise<Revisit> =>
   KnowledgeAcceptedWork.parse(
-    (await who.get(`/v1/knowledge/${id}/accepted-work${query}`, h).expect(200)).body,
+    await compareApiRead(migrated.get(who)!, who, `/v1/knowledge/${id}/accepted-work${query}`, h),
   );
 const shown = (r: Revisit) => {
   const c = r.correction;
@@ -83,7 +86,11 @@ const shown = (r: Revisit) => {
     : { kind: 'invalidated' as const };
 };
 const decide = (who: ApiClient, id: string, body: Record<string, unknown>) =>
-  who.post(`/v1/knowledge/${id}/accepted-work/reviews`, body, h);
+  (who === alice ? alice : migrated.get(who)!).post(
+    `/v1/knowledge/${id}/accepted-work/reviews`,
+    body,
+    h,
+  );
 /** The caller's knowledge-correction items (optionally in one project), all pages. */
 async function queue(who: ApiClient, project?: string, headers = h) {
   const q = new URLSearchParams({ kind: 'knowledge_correction', limit: '100' });
@@ -97,7 +104,7 @@ const itemFor = async (who: ApiClient, knowledgeId: string, project?: string) =>
   (await queue(who, project)).find((i) => i.record.id === knowledgeId);
 const origin = async (who: ApiClient, taskId: string) =>
   TaskKnowledgeOrigin.parse(
-    (await who.get(`/v1/tasks/${taskId}/knowledge-origin`, h).expect(200)).body,
+    await compareApiRead(migrated.get(who)!, who, `/v1/tasks/${taskId}/knowledge-origin`, h),
   );
 
 async function task(title: string, project = p.analyticsProject) {
@@ -166,13 +173,18 @@ async function acceptedReceiving(title: string, versionId: string, project?: str
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue: `knowledge-correction-queue-${randomUUID()}` });
   su = new pg.Client({ connectionString: db.superUrl });
   await su.connect();
   alice = await api.as('alice@alpha.test');
+  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   dave = await api.as('dave@alpha.test');
+  migrated.set(dave, client(native.publicUrl, 'dave@alpha.test'));
   carol = await api.as('carol@alpha.test');
+  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
   bob = await api.as('bob@beta.test');
+  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   tenant = await createTenant(alice, 'knowledge-correction-queue');
   for (const [who, role] of [
     [dave, 'member'],
@@ -206,6 +218,7 @@ beforeAll(async () => {
 }, 180_000);
 afterAll(async () => {
   await su?.end();
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -325,8 +338,8 @@ describe('unreviewed knowledge corrections in My Work (ADR-0181)', () => {
     expect(JSON.stringify(rows[0])).not.toContain('VAT');
     // A task without such an origin, another tenant and a malformed id.
     expect((await origin(alice, await task('Unrelated'))).origin).toBeNull();
-    await bob.get(`/v1/tasks/${followUp}/knowledge-origin`, bh).expect(404);
-    await alice.get(`/v1/tasks/not-a-uuid/knowledge-origin`, h).expect(400);
+    await migrated.get(bob)!.get(`/v1/tasks/${followUp}/knowledge-origin`, bh).expect(404);
+    await migrated.get(alice)!.get(`/v1/tasks/not-a-uuid/knowledge-origin`, h).expect(400);
   });
 
   it('a later head invalidation reopens every row, with a fresh waiting time', async () => {
@@ -369,7 +382,7 @@ describe('unreviewed knowledge corrections in My Work (ADR-0181)', () => {
     expect(await itemFor(alice, terms.id)).toBeUndefined();
     expect((await origin(alice, t)).origin?.knowledge.id).toBe(terms.id);
     await dave.get(`/v1/tasks/${t}`, h).expect(200);
-    const hidden = await dave.get(`/v1/tasks/${t}/knowledge-origin`, h).expect(200);
+    const hidden = await migrated.get(dave)!.get(`/v1/tasks/${t}/knowledge-origin`, h).expect(200);
     expect(hidden.body).toEqual({ taskId: t, origin: null });
     for (const res of [hidden, await dave.get(`/v1/tasks/${t}`, h).expect(200)]) {
       const text = JSON.stringify(res.body);

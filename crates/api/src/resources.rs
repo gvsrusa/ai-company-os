@@ -1,5 +1,6 @@
 pub mod approvals;
 pub mod artifacts;
+pub mod assets;
 pub mod baselines;
 pub mod blueprints;
 pub mod briefs;

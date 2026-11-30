@@ -10,7 +10,8 @@ import {
   TaskDetail,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -24,6 +25,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * rebuild goes through the public API.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
+const migrated = new Map<ApiClient, ApiClient>();
 let api: TestApi;
 let alice: ApiClient; // owner, creates the work
 let dave: ApiClient; // member, reviews it
@@ -47,10 +50,19 @@ const knowledgeIds = (page: SearchPage) =>
   page.items.filter((i) => i.kind === 'knowledge').map((i) => i.id);
 const failures = async (c: ApiClient = alice) =>
   KnowledgeIngestFailureList.parse(
-    (await c.get(`/v1/companies/${p.company}/knowledge/ingest-failures`, h).expect(200)).body,
+    await compareApiRead(
+      migrated.get(c)!,
+      c,
+      `/v1/companies/${p.company}/knowledge/ingest-failures`,
+      h,
+    ),
   ).items;
 const rebuild = (c: ApiClient, failureId: string, headers = h) =>
-  c.post(`/v1/knowledge/ingest-failures/${failureId}/rebuild`, undefined, headers);
+  (c === dave ? dave : migrated.get(c)!).post(
+    `/v1/knowledge/ingest-failures/${failureId}/rebuild`,
+    undefined,
+    headers,
+  );
 
 /** A task in review with its acceptance criteria (state arranged as a finished run leaves it). */
 async function inReview(project: string, title: string, criteria: string[]) {
@@ -113,11 +125,16 @@ const knowledge = (title: string, scopeId: string, classification = 'internal') 
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
+  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   dave = await api.as('dave@alpha.test');
+  migrated.set(dave, client(native.publicUrl, 'dave@alpha.test'));
   carol = await api.as('carol@alpha.test');
+  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
   bob = await api.as('bob@beta.test');
+  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   tenant = await createTenant(alice, 'summary-recovery');
   bobTenant = await createTenant(bob, 'summary-recovery-other');
   for (const [who, role] of [
@@ -136,6 +153,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });

@@ -460,8 +460,8 @@ export class KnowledgeReceiptsService {
           JOIN agents ag ON ag.tenant_id = ar.tenant_id AND ag.id = ar.agent_id
          WHERE ${
            after
-             ? sql`(g.last_us < ${after.us}::bigint
-                    OR (g.last_us = ${after.us}::bigint AND g.run_id < ${after.runId}::uuid))`
+             ? sql`(g.last_us < ${after.us}::numeric
+                    OR (g.last_us = ${after.us}::numeric AND g.run_id < ${after.runId}::uuid))`
              : sql`true`
          }
          ORDER BY g.last_us DESC, g.run_id DESC
@@ -710,8 +710,8 @@ export class KnowledgeReceiptsService {
           LEFT JOIN tasks ft ON ft.tenant_id = ${t}::uuid AND ft.id = rv.follow_up_task_id
          WHERE ${
            after
-             ? sql`(g.acc_us < ${after.us}::bigint
-                    OR (g.acc_us = ${after.us}::bigint AND g.transition_id < ${after.runId}::uuid))`
+             ? sql`(g.acc_us < ${after.us}::numeric
+                    OR (g.acc_us = ${after.us}::numeric AND g.transition_id < ${after.runId}::uuid))`
              : sql`true`
          }
          ORDER BY g.acc_us DESC, g.transition_id DESC

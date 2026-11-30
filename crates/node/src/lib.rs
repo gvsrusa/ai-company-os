@@ -17,6 +17,13 @@ pub mod workspace;
 use napi_derive::napi;
 
 #[napi]
+pub fn acceptance_summary(json: String, max_bytes: u32) -> napi::Result<String> {
+    let input = serde_json::from_str(&json)
+        .map_err(|e| napi::Error::from_reason(format!("Invalid acceptance summary: {e}")))?;
+    Ok(aicos_api_core::summary::body(&input, max_bytes as usize))
+}
+
+#[napi]
 pub fn search_excerpt(text: String, query: String, max: u32) -> String {
     aicos_api_core::search::excerpt(&text, &query, max as usize)
 }

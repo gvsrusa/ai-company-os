@@ -1,5 +1,9 @@
 //! Versioned company knowledge, provenance, visibility and freshness.
 mod fields;
+mod receipts;
+mod recovery;
+mod review_fields;
+mod reviews;
 mod search;
 mod version;
 use super::*;
@@ -14,6 +18,38 @@ use chrono::{DateTime, Utc};
 
 pub fn router() -> Router<App> {
     Router::new()
+        .route(
+            "/v1/knowledge/ingest-failures/{failure_id}/rebuild",
+            post(recovery::rebuild),
+        )
+        .route(
+            "/v1/companies/{company_id}/knowledge/ingest-failures",
+            get(recovery::list),
+        )
+        .route(
+            "/v1/knowledge/{knowledge_id}/accepted-work/reviews",
+            post(reviews::decide),
+        )
+        .route(
+            "/v1/knowledge/{knowledge_id}/accepted-work",
+            get(receipts::accepted),
+        )
+        .route(
+            "/v1/tasks/{task_id}/knowledge-origin",
+            get(receipts::origin),
+        )
+        .route(
+            "/v1/agent-runs/{run_id}/knowledge-changes",
+            get(receipts::changes),
+        )
+        .route(
+            "/v1/agent-runs/{run_id}/knowledge-received",
+            get(receipts::for_run),
+        )
+        .route(
+            "/v1/knowledge/{knowledge_id}/receipts",
+            get(receipts::for_item),
+        )
         .route("/v1/companies/{company_id}/knowledge", post(create))
         .route(
             "/v1/companies/{company_id}/knowledge/search",

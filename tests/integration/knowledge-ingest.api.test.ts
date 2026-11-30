@@ -21,7 +21,8 @@ import {
   tenantSecretPrefix,
 } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -31,6 +32,8 @@ import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
  * tenant isolation of every new route.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
+const migrated = new Map<ApiClient, ApiClient>();
 let api: TestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -87,7 +90,9 @@ const ok = async (r: Promise<{ status: number; body: { id: string } }>, status =
   return res.body.id;
 };
 const graph = async (type: string, id: string, q = '') =>
-  AssetGraph.parse((await alice.get(`/v1/assets/${type}/${id}/graph${q}`, h).expect(200)).body);
+  AssetGraph.parse(
+    await compareApiRead(migrated.get(alice)!, alice, `/v1/assets/${type}/${id}/graph${q}`, h),
+  );
 const search = async (q: string) =>
   KnowledgeSearchResult.parse(
     (await alice.get(`/v1/companies/${p.company}/knowledge/search?${q}`, h).expect(200)).body,
@@ -96,7 +101,12 @@ const item = async (id: string) =>
   KnowledgeItem.parse((await alice.get(`/v1/knowledge/${id}`, h).expect(200)).body);
 const failures = async () =>
   KnowledgeIngestFailureList.parse(
-    (await alice.get(`/v1/companies/${p.company}/knowledge/ingest-failures`, h).expect(200)).body,
+    await compareApiRead(
+      migrated.get(alice)!,
+      alice,
+      `/v1/companies/${p.company}/knowledge/ingest-failures`,
+      h,
+    ),
   ).items;
 /** A compatible change: an extra read-only path. */
 const ordersWithPing = () => {
@@ -166,13 +176,18 @@ beforeAll(async () => {
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
   alice = await api.as('alice@alpha.test');
+  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   carol = await api.as('carol@alpha.test');
+  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
   dave = await api.as('dave@alpha.test');
+  migrated.set(dave, client(native.publicUrl, 'dave@alpha.test'));
   bob = await api.as('bob@beta.test');
+  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   const tenant = await createTenant(alice, 'ingest-tenant');
   for (const [who, role] of [
     [carol, 'auditor'],
@@ -260,6 +275,7 @@ beforeAll(async () => {
   );
 }, 120_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api.close();
   await db.drop();
   await new Promise((r) => github.server?.close(r));
@@ -314,7 +330,8 @@ describe('asset relations (KNW-004)', () => {
       toType: 'interface',
       toId: p.ordersInterface,
     };
-    const first = await dave
+    const first = await migrated
+      .get(dave)!
       .post(`/v1/companies/${p.company}/asset-relations`, body, {
         ...h,
         'Idempotency-Key': 'lineage-1',
@@ -328,41 +345,51 @@ describe('asset relations (KNW-004)', () => {
         'Idempotency-Key': 'lineage-1',
       })
       .expect(201);
-    expect(replay.body.id).toBe(r.id);
-    await dave.post(`/v1/companies/${p.company}/asset-relations`, body, h).expect(409);
+    expect(replay.body).toEqual(first.body);
+    await migrated
+      .get(dave)!
+      .post(`/v1/companies/${p.company}/asset-relations`, body, h)
+      .expect(409);
     // Only lineage can be declared; catalog relations are implied by records.
-    await dave
+    await migrated
+      .get(dave)!
       .post(`/v1/companies/${p.company}/asset-relations`, { ...body, relation: 'consumes' }, h)
       .expect(400);
-    await dave
+    await migrated
+      .get(dave)!
       .post(
         `/v1/companies/${p.company}/asset-relations`,
         { ...body, fromType: 'application', fromId: p.analyticsApp },
         h,
       )
       .expect(400);
-    await dave
+    await migrated
+      .get(dave)!
       .post(
         `/v1/companies/${p.company}/asset-relations`,
         { ...body, toType: 'data_asset', toId: ids.facts },
         h,
       )
       .expect(400);
-    await dave
+    await migrated
+      .get(dave)!
       .post(`/v1/companies/${p.company}/asset-relations`, { ...body, extra: true }, h)
       .expect(400);
     // An asset of another tenant, a missing asset and foreign evidence are not found.
-    await dave
+    await migrated
+      .get(dave)!
       .post(
         `/v1/companies/${p.company}/asset-relations`,
         { ...body, toType: 'data_asset', toId: ids.bobAsset },
         h,
       )
       .expect(404);
-    await dave
+    await migrated
+      .get(dave)!
       .post(`/v1/companies/${p.company}/asset-relations`, { ...body, toId: randomUUID() }, h)
       .expect(404);
-    await dave
+    await migrated
+      .get(dave)!
       .post(
         `/v1/companies/${p.company}/asset-relations`,
         { ...body, toType: 'data_asset', toId: ids.ordersTable, evidenceId: randomUUID() },
@@ -370,7 +397,10 @@ describe('asset relations (KNW-004)', () => {
       )
       .expect(404);
     // Auditors read the graph but cannot declare.
-    await carol.post(`/v1/companies/${p.company}/asset-relations`, body, h).expect(403);
+    await migrated
+      .get(carol)!
+      .post(`/v1/companies/${p.company}/asset-relations`, body, h)
+      .expect(403);
     await carol.get(`/v1/assets/data_asset/${ids.facts}/graph`, h).expect(200);
     const audit = await db.su.query(
       `SELECT count(*)::int AS n FROM audit_events WHERE action = 'asset_relation.declared' AND resource_id = $1`,
@@ -381,7 +411,8 @@ describe('asset relations (KNW-004)', () => {
 
   it('traverses a lineage cycle without looping and bounds depth', async () => {
     const declare = (from: string, to: string) =>
-      alice
+      migrated
+        .get(alice)!
         .post(
           `/v1/companies/${p.company}/asset-relations`,
           {

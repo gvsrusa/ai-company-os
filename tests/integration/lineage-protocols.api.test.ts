@@ -9,7 +9,7 @@ import {
   InvitationCreated,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
@@ -334,11 +334,12 @@ describe('AsyncAPI and JSON Schema event interfaces (LIF-011)', () => {
 describe('environment-specific dependency graphs (LIF-011)', () => {
   const graph = async (q: string) =>
     AssetGraph.parse(
-      (
-        await dave
-          .get(`/v1/assets/interface/${events}/graph?direction=up&depth=1${q}`, h)
-          .expect(200)
-      ).body,
+      await compareApiRead(
+        migrated.get(dave)!,
+        dave,
+        `/v1/assets/interface/${events}/graph?direction=up&depth=1${q}`,
+        h,
+      ),
     );
   const names = (g: ReturnType<typeof AssetGraph.parse>) => g.nodes.map((n) => n.name).sort();
 
