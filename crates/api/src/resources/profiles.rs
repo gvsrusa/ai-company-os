@@ -70,7 +70,7 @@ pub(super) fn snapshot(value: &Value, image: &str) -> Value {
     json!({"runner":runner.runner,"version":version,"timeoutSeconds":timeout,"command":runner.argv.join(" "),"image":image})
 }
 
-async fn view(tx: &mut Tx, repository: &str) -> Result<Value, Problem> {
+pub(super) async fn view(tx: &mut Tx, repository: &str) -> Result<Value, Problem> {
     let row = sqlx::query(r#"SELECT coalesce(p.runner,'node_test') AS runner,
                  coalesce(p.timeout_seconds,120) AS timeout, coalesce(p.version,0) AS version,
                  p.updated_by::text, to_char(p.updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated

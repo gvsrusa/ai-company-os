@@ -20,6 +20,7 @@ use tokio::net::TcpListener;
 struct App {
     service_signing: Arc<resources::service_tokens::Signing>,
     execution: Arc<aicos_temporal::ExecutionService>,
+    work_key: Option<Arc<zeroize::Zeroizing<String>>>,
     renderer: Arc<aicos_render::Renderer>,
     external_db: Arc<aicos_integrations::Connector>,
     outbound: Arc<aicos_outbound::Transport>,
@@ -38,6 +39,17 @@ struct App {
     cursors: Arc<aicos_api_core::CursorCodec>,
     db: PgPool,
     verifier: Arc<auth::Verifier>,
+}
+
+fn work_key() -> Result<Option<zeroize::Zeroizing<String>>> {
+    let key = env::var("WORKER_ENVELOPE_KEY")
+        .ok()
+        .map(zeroize::Zeroizing::new);
+    ensure!(
+        key.as_ref().is_none_or(|k| k.encode_utf16().count() >= 32),
+        "WORKER_ENVELOPE_KEY must be at least 32 characters"
+    );
+    Ok(key)
 }
 
 async fn shutdown() {
@@ -86,13 +98,7 @@ async fn main() -> Result<()> {
         );
         let execution = aicos_temporal::ExecutionService::from_env()?;
         if command == "reconcile-dispatches" {
-            let signing_key = zeroize::Zeroizing::new(
-                env::var("WORKER_ENVELOPE_KEY").context("WORKER_ENVELOPE_KEY is required")?,
-            );
-            ensure!(
-                signing_key.encode_utf16().count() >= 32,
-                "WORKER_ENVELOPE_KEY must be at least 32 characters"
-            );
+            let signing_key = work_key()?.context("WORKER_ENVELOPE_KEY is required")?;
             let dispatcher = resources::dispatch::Dispatcher {
                 db: &db,
                 execution: &execution,
@@ -184,6 +190,7 @@ async fn main() -> Result<()> {
             "OIDC_ISSUER",
         )?)?),
         execution: Arc::new(aicos_temporal::ExecutionService::from_env()?),
+        work_key: work_key()?.map(Arc::new),
         renderer: Arc::new(renderer),
         outbound: Arc::new(aicos_outbound::Transport::with_trust(&trust)?),
         github: resources::connections::github_client(&trust).ok(),
@@ -388,6 +395,18 @@ async fn main() -> Result<()> {
         .merge(resources::lifecycle::router())
         .merge(resources::portfolio::router())
         .merge(resources::capabilities::router())
+        .route(
+            "/v1/tasks/{task_id}/baseline-check",
+            get(resources::baselines::preview),
+        )
+        .route(
+            "/v1/tasks/{task_id}/baseline-checks",
+            axum::routing::post(resources::baselines::submit),
+        )
+        .route(
+            "/v1/tasks/{task_id}/baseline-checks/{check_id}/recover",
+            axum::routing::post(resources::baselines::recover),
+        )
         .merge(resources::readiness::router())
         .merge(resources::approvals::router())
         .merge(resources::incidents::router())

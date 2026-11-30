@@ -23,6 +23,41 @@ impl ExecutionService {
         token: &str,
         timeout: Duration,
     ) -> Result<(), StartFailure> {
+        let queue = if ledger { &self.queue } else { &self.base };
+        let input = RawValue::from_value(&token.to_owned(), &PayloadConverter::default());
+        self.start("agentRun", workflow, queue, input, timeout)
+            .await
+    }
+
+    pub async fn start_baseline(
+        &self,
+        workflow: &str,
+        token: &str,
+        seconds: u32,
+    ) -> Result<(), StartFailure> {
+        let converter = PayloadConverter::default();
+        let mut input = RawValue::from_value(&token.to_owned(), &converter);
+        input
+            .payloads
+            .extend(RawValue::from_value(&seconds, &converter).payloads);
+        self.start(
+            "baselineCheck",
+            workflow,
+            self.planning.as_deref().unwrap_or(&self.queue),
+            input,
+            Duration::from_secs(u64::from(seconds) + 900),
+        )
+        .await
+    }
+
+    async fn start(
+        &self,
+        kind: &str,
+        workflow: &str,
+        queue: &str,
+        input: RawValue,
+        timeout: Duration,
+    ) -> Result<(), StartFailure> {
         let client = tokio::time::timeout(
             Duration::from_secs(10),
             self.client.get_or_try_init(connect),
@@ -30,16 +65,11 @@ impl ExecutionService {
         .await
         .map_err(|_| StartFailure::Unreachable)?
         .map_err(|_| StartFailure::Unreachable)?;
-        let queue = if ledger { &self.queue } else { &self.base };
         let options = WorkflowStartOptions::new(queue, workflow)
             .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
             .execution_timeout(timeout)
             .build();
-        let start = client.start_workflow(
-            UntypedWorkflow::new("agentRun"),
-            RawValue::from_value(&token.to_owned(), &PayloadConverter::default()),
-            options,
-        );
+        let start = client.start_workflow(UntypedWorkflow::new(kind), input, options);
         match tokio::time::timeout(Duration::from_secs(10), start).await {
             Ok(Ok(_)) | Ok(Err(WorkflowStartError::AlreadyStarted { .. })) => Ok(()),
             Ok(Err(WorkflowStartError::Rpc(s)))

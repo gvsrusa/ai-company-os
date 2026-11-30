@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as httpServer, type RequestListener } from 'node:http';
 import { createServer as httpsServer } from 'node:https';
+import { ProviderError, type RepositoryService } from '@aicos/integrations';
 import type { Duplex } from 'node:stream';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -103,4 +104,43 @@ export async function githubTransport(handler: RequestListener) {
     rmSync(dir, { recursive: true, force: true });
     throw e;
   }
+}
+
+export function githubRepositoryTransport(
+  service: (token: string) => Pick<RepositoryService, 'getRepository'>,
+) {
+  return githubTransport(async (req, res) => {
+    const route = /^\/repos\/([^/]+)\/([^/]+)(?:\/git\/ref\/heads\/(.+))?$/.exec(req.url ?? '');
+    const token = /^Bearer (.+)$/i.exec(req.headers.authorization ?? '')?.[1];
+    if (!token || req.method !== 'GET' || !route) {
+      res.writeHead(token ? 404 : 401).end();
+      return;
+    }
+    try {
+      const r = await service(token).getRepository(
+        decodeURIComponent(route[1]!),
+        decodeURIComponent(route[2]!),
+      );
+      if (route[3] && decodeURIComponent(route[3]) !== r.defaultBranch) {
+        res.writeHead(404).end();
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json');
+      res.end(
+        JSON.stringify(
+          route[3]
+            ? { object: { sha: r.headSha } }
+            : {
+                id: Number(r.providerRepoId),
+                owner: { login: r.owner },
+                name: r.name,
+                default_branch: r.defaultBranch,
+                private: r.visibility === 'private',
+              },
+        ),
+      );
+    } catch (err) {
+      res.writeHead(err instanceof ProviderError ? err.status : 503).end();
+    }
+  });
 }

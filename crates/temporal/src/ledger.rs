@@ -41,6 +41,7 @@ impl WorkerState {
 pub struct ExecutionService {
     pub(super) base: String,
     pub(super) queue: String,
+    pub(super) planning: Option<String>,
     pub(super) client: OnceCell<Client>,
     cached: Mutex<Option<(Instant, WorkerState)>>,
 }
@@ -56,7 +57,8 @@ impl ExecutionService {
             queue != base,
             "the spend-ledger task queue must differ from the base task queue"
         );
-        if let Some(planning) = value("TEMPORAL_PLANNING_TASK_QUEUE") {
+        let planning = value("TEMPORAL_PLANNING_TASK_QUEUE");
+        if let Some(planning) = &planning {
             ensure!(
                 planning.trim() != base && planning.trim() != queue,
                 "the native planning queue must differ from the base and spend-ledger queues"
@@ -65,6 +67,7 @@ impl ExecutionService {
         Ok(Self {
             base,
             queue,
+            planning,
             client: OnceCell::new(),
             cached: Mutex::new(None),
         })

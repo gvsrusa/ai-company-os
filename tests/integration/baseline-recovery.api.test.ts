@@ -1,3 +1,5 @@
+import { startNative, stopNative as stopNativeApi } from '../support/native-api.js';
+import { githubRepositoryTransport } from '../support/github-transport.js';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { pino } from 'pino';
@@ -17,6 +19,7 @@ import { tenantSecretPrefix, type RepositoryService } from '@aicos/integrations'
 import { createBaselineActivities } from '../../apps/worker/src/baseline.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import {
+  client,
   createTenant,
   startApi,
   TEST_ENVELOPE_KEY,
@@ -41,7 +44,10 @@ import { git } from '../support/git.js';
  */
 const dockerUp = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0;
 
+let transport: Awaited<ReturnType<typeof githubRepositoryTransport>>;
 let db: TestDatabase;
+let nativeApi: Awaited<ReturnType<typeof startNative>>;
+let nativeAlice: ApiClient;
 let api: TestApi;
 let wdb: Kysely<DB>;
 let alice: ApiClient; // owner
@@ -151,16 +157,22 @@ async function readyTask(repositoryId: string, title: string) {
   return t.body.id as string;
 }
 
-const selection = async (taskId: string, agentId: string, c: ApiClient = alice) =>
+const selection = async (taskId: string, agentId: string, c: ApiClient = nativeAlice) =>
   BaselineCheckSelection.parse(
     (await c.get(`/v1/tasks/${taskId}/baseline-check?agentId=${agentId}`, h).expect(200)).body,
   );
 const request = async (taskId: string, agentId: string) =>
   BaselineCheck.parse(
-    (await alice.post(`/v1/tasks/${taskId}/baseline-checks`, { agentId }, ifm(0)).expect(202)).body,
+    (await nativeAlice.post(`/v1/tasks/${taskId}/baseline-checks`, { agentId }, ifm(0)).expect(202))
+      .body,
   );
-const recover = (taskId: string, checkId: string, agentId: string, c = alice, headers = ifm(0)) =>
-  c.post(`/v1/tasks/${taskId}/baseline-checks/${checkId}/recover`, { agentId }, headers);
+const recover = (
+  taskId: string,
+  checkId: string,
+  agentId: string,
+  c = nativeAlice,
+  headers = ifm(0),
+) => c.post(`/v1/tasks/${taskId}/baseline-checks/${checkId}/recover`, { agentId }, headers);
 const check = async (id: string) =>
   (
     await q<{ status: string; failure_reason: string | null; report: unknown }>(
@@ -216,8 +228,9 @@ const lateComplete = (checkId: string, done: { report: unknown; log: string; log
 beforeAll(async () => {
   db = await createTestDatabase();
   // No worker polls this queue: the worker side runs in-process (see above).
+  const taskQueue = `baseline-recovery-${randomUUID()}`;
   api = await startApi(db, {
-    taskQueue: `baseline-recovery-${randomUUID()}`,
+    taskQueue,
     github: repoFor as never,
   });
   wdb = createDb(pgUrl('aicos_worker', db.name), { max: 4 });
@@ -240,6 +253,16 @@ beforeAll(async () => {
   bh = { 'X-Tenant-Id': await createTenant(bob, 'baseline-recovery-other') };
   const ref = `env:${tenantSecretPrefix(tenant)}RECOVERY_GH_TOKEN`;
   process.env[ref.slice(4)] = 'test-only-repo-token';
+  transport = await githubRepositoryTransport(repoFor);
+  nativeApi = await startNative(db.runtimeUrl, {
+    ...transport.env,
+    WORKER_POOLS_ENABLED: 'true',
+    TEMPORAL_TASK_QUEUE: taskQueue,
+    WORKER_ENVELOPE_KEY: TEST_ENVELOPE_KEY,
+  });
+  nativeAlice = client(nativeApi.publicUrl, 'alice@alpha.test');
+  carol = client(nativeApi.publicUrl, 'carol@alpha.test');
+  bob = client(nativeApi.publicUrl, 'bob@beta.test');
   connection = (
     await alice
       .post(
@@ -266,6 +289,8 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNativeApi(nativeApi?.child);
+  await transport?.close();
   await api?.close();
   await wdb?.destroy();
   await db?.drop();

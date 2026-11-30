@@ -1,4 +1,5 @@
-import { startNative, stopNative as stopNativeApi } from '../support/native-api.js';
+import { githubRepositoryTransport } from '../support/github-transport.js';
+import { compareApiRead, startNative, stopNative as stopNativeApi } from '../support/native-api.js';
 import { startNativeWorkflows } from '../support/native-workflows.js';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -16,7 +17,14 @@ import { tenantSecretPrefix, type RepositoryService } from '@aicos/integrations'
 import { createPoolActivities } from '../../apps/worker/src/pool.js';
 import { createPoolClient } from '../../apps/worker/src/pool-client.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import {
+  client,
+  createTenant,
+  startApi,
+  TEST_ENVELOPE_KEY,
+  type ApiClient,
+  type TestApi,
+} from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { startTestWorker, type TestWorker } from '../support/runtime.js';
 import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
@@ -31,6 +39,7 @@ import { git } from '../support/git.js';
  */
 const dockerUp = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0;
 
+let transport: Awaited<ReturnType<typeof githubRepositoryTransport>>;
 let db: TestDatabase;
 let api: TestApi;
 let nativeApi: Awaited<ReturnType<typeof startNative>>;
@@ -147,15 +156,18 @@ async function readyTask(repositoryId: string, title: string) {
   return t.body.id as string;
 }
 
-const selection = async (taskId: string, agentId: string, c: ApiClient = alice) =>
+const selection = async (taskId: string, agentId: string, c: ApiClient = nativeAlice) =>
   BaselineCheckSelection.parse(
     (await c.get(`/v1/tasks/${taskId}/baseline-check?agentId=${agentId}`, h).expect(200)).body,
   );
 
 async function request(taskId: string, agentId: string, version = 0) {
   return BaselineCheck.parse(
-    (await alice.post(`/v1/tasks/${taskId}/baseline-checks`, { agentId }, ifm(version)).expect(202))
-      .body,
+    (
+      await nativeAlice
+        .post(`/v1/tasks/${taskId}/baseline-checks`, { agentId }, ifm(version))
+        .expect(202)
+    ).body,
   );
 }
 
@@ -196,8 +208,6 @@ async function sideEffects(taskId: string) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  nativeApi = await startNative(db.runtimeUrl);
-  nativeAlice = client(nativeApi.publicUrl, 'alice@alpha.test');
   const planningTaskQueue = taskQueue + '-rust';
   stopNative = await startNativeWorkflows(planningTaskQueue);
   api = await startApi(db, {
@@ -227,6 +237,17 @@ beforeAll(async () => {
   bh = { 'X-Tenant-Id': await createTenant(bob, 'baseline-other') };
   const ref = `env:${tenantSecretPrefix(tenant)}BASELINE_GH_TOKEN`;
   process.env[ref.slice(4)] = 'test-only-repo-token';
+  transport = await githubRepositoryTransport(repoFor);
+  nativeApi = await startNative(db.runtimeUrl, {
+    ...transport.env,
+    WORKER_POOLS_ENABLED: 'true',
+    TEMPORAL_TASK_QUEUE: taskQueue,
+    TEMPORAL_PLANNING_TASK_QUEUE: planningTaskQueue,
+    WORKER_ENVELOPE_KEY: TEST_ENVELOPE_KEY,
+  });
+  nativeAlice = client(nativeApi.publicUrl, 'alice@alpha.test');
+  carol = client(nativeApi.publicUrl, 'carol@alpha.test');
+  bob = client(nativeApi.publicUrl, 'bob@beta.test');
   connection = (
     await alice
       .post(
@@ -280,6 +301,7 @@ afterAll(async () => {
   await stopNative?.();
   await stopNativeApi(nativeApi?.child);
   await worker?.stop();
+  await transport?.close();
   await api?.close();
   await db?.drop();
   for (const s of standIns.values()) s.remove();
@@ -315,9 +337,9 @@ describe('baseline checks: authorization and refusals (ADR-0118)', () => {
       .post(`/v1/tasks/${taskId}/baseline-checks`, body, { ...bh, 'If-Match': '"0"' })
       .expect(404);
     await bob.get(`/v1/tasks/${taskId}/baseline-check?agentId=${ids.hosted}`, bh).expect(404);
-    await alice.post(`/v1/tasks/${taskId}/baseline-checks`, body, h).expect(428);
+    await nativeAlice.post(`/v1/tasks/${taskId}/baseline-checks`, body, h).expect(428);
     // Stale profile version: the person must have seen the profile the check runs.
-    await alice.post(`/v1/tasks/${taskId}/baseline-checks`, body, ifm(1)).expect(412);
+    await nativeAlice.post(`/v1/tasks/${taskId}/baseline-checks`, body, ifm(1)).expect(412);
     await alice
       .post(`/v1/tasks/${taskId}/baseline-checks`, { agentId: randomUUID() }, ifm(0))
       .expect(404);
@@ -406,6 +428,8 @@ describe.skipIf(!dockerUp)('baseline checks in the real sandbox (ADR-0118)', () 
     const sel = await selection(taskId, ids.hosted!);
     expect(sel).toMatchObject({ current: true, stale: [], headSha: c.commitSha });
     expect(sel.latest?.id).toBe(c.id);
+    const selectionRoute = `/v1/tasks/${taskId}/baseline-check?agentId=${ids.hosted}`;
+    await compareApiRead(nativeAlice, alice, selectionRoute, h);
     // Zero model calls and zero publication attempts; no run, PR, transition or evidence.
     expect(modelCalls).toBe(0);
     expect(new Set(providerCalls)).toEqual(new Set(['getRepository', 'downloadTarball']));
@@ -421,6 +445,23 @@ describe.skipIf(!dockerUp)('baseline checks in the real sandbox (ADR-0118)', () 
       commitSha: c.commitSha,
       execution: 'platform',
     });
+    // Put the UTF-16 slice boundary inside an emoji in this isolated, completed fixture.
+    const edit = db.su;
+    try {
+      await edit.query('BEGIN');
+      await edit.query('SET LOCAL session_replication_role = replica');
+      await edit.query('UPDATE repository_baseline_checks SET log = $1 WHERE id = $2', [
+        '😀' + 'x'.repeat(15_999),
+        c.id,
+      ]);
+      await edit.query('COMMIT');
+    } catch (error) {
+      await edit.query('ROLLBACK');
+      throw error;
+    }
+    const truncated = await compareApiRead(nativeAlice, alice, selectionRoute, h);
+    expect(truncated.latest.log.charCodeAt(0)).toBe(0xde00);
+    expect(truncated.latest.logTruncated).toBe(true);
   });
 
   it('zero tests with exit zero, and missing dependencies, are reported as such', async () => {

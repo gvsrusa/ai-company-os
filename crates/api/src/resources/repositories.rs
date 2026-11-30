@@ -100,10 +100,7 @@ async fn verify_repository(
         secrets::credential(app, &mut ctx, company, reference, "the API").await?
     };
     ctx.tx.commit().await?;
-    let info = match token {
-        Some(token) => github::observe(app.github.as_ref(), owner, name, &token).await?,
-        None => local::observe(app.local_git_root.as_deref(), owner, name).await?,
-    };
+    let info = observe(app, owner, name, token.as_ref().map(|t| t.as_str())).await?;
     let status = if info.as_ref().is_some_and(|info| !info.head.is_empty()) {
         "verified"
     } else {
@@ -135,4 +132,16 @@ async fn verify_repository(
         .await?;
     tx.commit().await?;
     Ok(Entity(serde_json::from_str(&dto).map_err(|_| Problem::Internal)?).into_response())
+}
+
+pub(super) async fn observe(
+    app: &App,
+    owner: &str,
+    name: &str,
+    token: Option<&str>,
+) -> Result<Option<Info>, Problem> {
+    match token {
+        Some(token) => github::observe(app.github.as_ref(), owner, name, token).await,
+        None => local::observe(app.local_git_root.as_deref(), owner, name).await,
+    }
 }
