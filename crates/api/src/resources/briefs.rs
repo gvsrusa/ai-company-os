@@ -1,4 +1,7 @@
+mod concept;
 mod decision;
+mod evidence;
+mod implementation;
 use super::{Tx, change::Change, input, scope, uuid_param, write};
 use crate::{
     App,
@@ -18,6 +21,18 @@ use sqlx::Row;
 
 pub fn router() -> Router<App> {
     Router::new()
+        .route(
+            "/v1/design-briefs/{brief_id}/implementation-reviews",
+            axum::routing::post(implementation::handler),
+        )
+        .route(
+            "/v1/design-briefs/{brief_id}/concepts",
+            axum::routing::post(concept::submit),
+        )
+        .route(
+            "/v1/design-concepts/{concept_id}/render",
+            axum::routing::post(concept::render),
+        )
         .route(
             "/v1/design-briefs/{brief_id}/reviews",
             axum::routing::post(decision::handler),

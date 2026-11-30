@@ -28,6 +28,7 @@ dependencies = [
  "aicos-outbound",
  "aicos-postgres",
  "aicos-push",
+ "aicos-render",
  "aicos-stop-reports",
  "aicos-vault",
  "aicos-workspace",

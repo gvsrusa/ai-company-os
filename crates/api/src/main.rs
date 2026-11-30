@@ -18,6 +18,7 @@ use tokio::net::TcpListener;
 
 #[derive(Clone)]
 struct App {
+    renderer: Arc<aicos_render::Renderer>,
     external_db: Arc<aicos_integrations::Connector>,
     outbound: Arc<aicos_outbound::Transport>,
     github: Option<reqwest::Client>,
@@ -117,7 +118,19 @@ async fn main() -> Result<()> {
         _ => anyhow::bail!("ALLOW_LOOPBACK_INTEGRATION_TARGETS must be true or false"),
     };
     let trust = aicos_outbound::tls::Trust::standalone()?;
+    let renderer = aicos_render::Renderer::new(
+        env::var_os("AICOS_RENDER_NODE")
+            .unwrap_or_else(|| "node".into())
+            .into(),
+        env::var_os("AICOS_PLAYWRIGHT_DRIVER")
+            .unwrap_or_else(|| "apps/api/node_modules/playwright-core/cli.js".into())
+            .into(),
+        env::var_os("AICOS_AXE_SOURCE")
+            .unwrap_or_else(|| "apps/api/node_modules/axe-core/axe.min.js".into())
+            .into(),
+    );
     let state = App {
+        renderer: Arc::new(renderer),
         outbound: Arc::new(aicos_outbound::Transport::with_trust(&trust)?),
         github: resources::connections::github_client(&trust).ok(),
         external_db: Arc::new(aicos_integrations::Connector::with_trust(&trust)?),
@@ -359,6 +372,7 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|_| "4001".into())
         .parse()?;
     let mgmt = TcpListener::bind(("127.0.0.1", mgmt_port)).await?;
+    let renderer = state.renderer.clone();
     let ops = Router::new().fallback(management::serve).with_state(state);
     println!(
         "listening on {}\nmanagement on {}",
@@ -380,6 +394,7 @@ async fn main() -> Result<()> {
                 .await
         }
     )?;
+    renderer.close().await;
     db.close().await;
     Ok(())
 }

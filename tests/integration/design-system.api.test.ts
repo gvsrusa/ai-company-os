@@ -373,11 +373,11 @@ describe('design approval with roles, tokens in renders (DES-002, DES-005)', () 
       ).body;
     // carol is a creative director: she may author too; a member without a design role may not.
     await roles(alice, ids.alice, []);
-    expect((await submit(alice, 'Nope', 403)).detail).toMatch(
+    expect((await submit(systems, 'Nope', 403)).detail).toMatch(
       /product designer or creative director/,
     );
     await roles(alice, ids.alice, ['product_designer']);
-    const ledger = await submit(dave, 'Ledger');
+    const ledger = await submit(designer, 'Ledger');
     const board = await submit(alice, 'Board');
     expect(
       ledger.renders.map((r: { designSystemVersionId: string }) => r.designSystemVersionId),
@@ -490,7 +490,16 @@ describe('implemented-UI review (DES-006, DES-008)', () => {
   };
 
   it('identical HTML deviates 0 and passes; the review links concept → PR → renders', async () => {
-    const r = DesignImplReview.parse(await implReview(dave, page('Ledger')));
+    const route = `/v1/design-briefs/${ids.brief}/implementation-reviews`;
+    const input = { pullRequestId: ids.pr, html: page('Ledger') };
+    const headers = { ...h, 'Idempotency-Key': 'compare-ledger-once' };
+    const [created, replay] = await Promise.all([
+      designer.post(route, input, headers).expect(201),
+      dave.post(route, input, headers).expect(201),
+    ]);
+    expect(created.body).toEqual(replay.body);
+    expect(created.headers.etag).toBe(replay.headers.etag);
+    const r = DesignImplReview.parse(created.body);
     expect(r).toMatchObject({
       status: 'passed',
       deviationScore: 0,
@@ -526,14 +535,40 @@ describe('implemented-UI review (DES-006, DES-008)', () => {
     await carol.get(`/v1/artifacts/${r.htmlArtifactId}`, h).expect(200);
   });
 
+  it('retains a failed comparison and replays it after the renderer recovers', async () => {
+    const unavailable = await startNative(db.runtimeUrl, {
+      AICOS_PLAYWRIGHT_DRIVER: '/nonexistent-aicos-test/cli.js',
+    });
+    const route = `/v1/design-briefs/${ids.brief}/implementation-reviews`;
+    const headers = { ...h, 'Idempotency-Key': 'failed-comparison-retry' };
+    const input = { pullRequestId: ids.pr, html: page('Ledger') };
+    try {
+      const unavailableDesigner = client(unavailable.publicUrl, 'dave@alpha.test');
+      const result = await unavailableDesigner.post(route, input, headers).expect(201);
+      expect(result.body).toMatchObject({
+        status: 'render_failed',
+        deviationScore: null,
+        newBlockingA11y: null,
+        renders: [],
+      });
+      expect(result.body.failureReason).toMatch(
+        /^The implemented page could not be rendered and compared:/,
+      );
+      const replay = await designer.post(route, input, headers).expect(201);
+      expect(replay.body).toEqual(result.body);
+    } finally {
+      await stopNative(unavailable.child);
+    }
+  });
+
   it('refuses a pull request of a task that does not implement the brief', async () => {
-    await implReview(dave, page('Ledger'), ids.otherPr, 409);
-    await implReview(dave, page('Ledger'), randomUUID(), 404);
+    await implReview(designer, page('Ledger'), ids.otherPr, 409);
+    await implReview(designer, page('Ledger'), randomUUID(), 404);
   });
 
   it('a deviation over the threshold blocks acceptance until a creative director approves it', async () => {
     const plain = `<!doctype html><html lang="en"><head><title>Plain</title></head><body><main><h1>Plain</h1><p>Totals.</p></main></body></html>`;
-    const r = DesignImplReview.parse(await implReview(dave, plain));
+    const r = DesignImplReview.parse(await implReview(designer, plain));
     expect(r.status).toBe('re_review_required');
     expect(r.deviationScore!).toBeGreaterThan(0.15);
     const blocked = await accept(409);
@@ -568,7 +603,7 @@ describe('implemented-UI review (DES-006, DES-008)', () => {
   it('a new critical/serious accessibility finding needs re-review; a rejection keeps blocking', async () => {
     const r = DesignImplReview.parse(
       await implReview(
-        dave,
+        designer,
         page('Ledger', '<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw="><input type="text">'),
       ),
     );
@@ -585,7 +620,7 @@ describe('implemented-UI review (DES-006, DES-008)', () => {
     expect(rej.body.status).toBe('deviation_rejected');
     expect((await accept(409)).body.detail).toMatch(/was rejected/);
     // Same head, different HTML: refused (the rejection stands until the pull request moves on).
-    const same = await implReview(dave, page('Ledger'), ids.pr, 409);
+    const same = await implReview(designer, page('Ledger'), ids.pr, 409);
     expect(same.detail).toMatch(/at this pull request head \(ccccccc\) was rejected/);
     // The task can still not be accepted, also not by a direct database write (trigger).
     await db.su.query(`UPDATE tasks SET state = 'accepted' WHERE id = $1`, [ids.task]).then(
@@ -618,10 +653,7 @@ describe('implemented-UI review (DES-006, DES-008)', () => {
       ['get', `/v1/companies/${p.company}/design-systems`],
     ];
     for (const [m, url, body] of cases) {
-      const reader =
-        url.includes('/design-system') || url.includes('/design-implementation-reviews/')
-          ? client(native.publicUrl, 'bob@beta.test')
-          : bob;
+      const reader = client(native.publicUrl, 'bob@beta.test');
       const r = m === 'get' ? await reader.get(url, bobH) : await reader.post(url, body, bobH);
       expect([url, r.status]).toEqual([url, 404]);
     }
@@ -654,7 +686,7 @@ describe('implemented-UI review (DES-006, DES-008)', () => {
     await designer
       .post(`/v1/design-systems/${ids.system}/versions`, { version: '6.0.0', tokens }, h)
       .expect(403);
-    await dave
+    await designer
       .post(
         `/v1/design-briefs/${ids.brief}/implementation-reviews`,
         { pullRequestId: ids.pr, html: page('x') },

@@ -124,7 +124,7 @@ describe('design workflow (DES-001..004, DES-007)', () => {
   });
 
   it('refuses approval of a concept with blocking accessibility findings (DES-004)', async () => {
-    const bad = await carol
+    const bad = await rustCarol
       .post(
         `/v1/design-briefs/${briefId}/concepts`,
         {
@@ -207,6 +207,29 @@ describe('design workflow (DES-001..004, DES-007)', () => {
         h,
       )
       .expect(409);
+  });
+
+  it('both servers finish one pending concept with one pair of screenshots', async () => {
+    const inserted = await db.su.query<{ id: string }>(
+      `INSERT INTO design_concepts (tenant_id,company_id,brief_id,title,rationale,prototype_artifact_id,author_type,author_id)
+       SELECT tenant_id,company_id,brief_id,title,rationale,prototype_artifact_id,author_type,author_id
+       FROM design_concepts WHERE id=$1 RETURNING id`,
+      [conceptA],
+    );
+    const key = inserted.rows[0]!.id;
+    const url = `/v1/design-concepts/${key}/render`;
+    const [left, right] = await Promise.all([
+      rustAlice.post(url, {}, h).expect(200),
+      alice.post(url, {}, h).expect(200),
+    ]);
+    expect(left.body).toEqual(right.body);
+    expect(left.body.renders).toHaveLength(2);
+    expect(left.headers.etag).toEqual(right.headers.etag);
+    const audit = await db.su.query(
+      "SELECT count(*)::int AS n FROM audit_events WHERE resource_id=$1 AND action='design_concept.rendered'",
+      [key],
+    );
+    expect(audit.rows[0].n).toBe(1);
   });
 
   it('serves HTML prototypes as inert text, never as HTML', async () => {

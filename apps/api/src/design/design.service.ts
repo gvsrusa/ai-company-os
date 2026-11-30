@@ -254,6 +254,7 @@ export class DesignService {
         .selectFrom('design_briefs')
         .selectAll()
         .where('id', '=', briefId)
+        .forUpdate()
         .executeTakeFirst();
       if (!b) throw notFound();
       if (b.status === 'approved')
@@ -347,6 +348,14 @@ export class DesignService {
       );
     }
     await withTenantTx(this.db, ctx.scope, async (trx) => {
+      // A second renderer may have finished while this process was taking screenshots.
+      const pending = await trx
+        .selectFrom('design_concepts')
+        .select('render_status')
+        .where('id', '=', conceptId)
+        .forUpdate()
+        .executeTakeFirstOrThrow();
+      if (pending.render_status !== 'pending') return;
       for (const r of results) {
         const art = await trx
           .insertInto('artifacts')
