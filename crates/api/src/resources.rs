@@ -8,6 +8,7 @@ mod change;
 mod collation;
 pub mod connections;
 pub mod design_systems;
+pub mod grants;
 pub mod incidents;
 mod input;
 mod integration_input;

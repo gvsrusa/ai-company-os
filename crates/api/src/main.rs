@@ -366,6 +366,22 @@ async fn main() -> Result<()> {
             "/v1/service-credentials/{credential_id}/revoke",
             axum::routing::post(resources::service_credentials::revoke),
         )
+        .route(
+            "/v1/access-grants",
+            axum::routing::post(resources::grants::request),
+        )
+        .route(
+            "/v1/applications/{application_id}/access-grants",
+            get(resources::grants::list),
+        )
+        .route(
+            "/v1/access-grants/{grant_id}/decision",
+            axum::routing::post(resources::grants::decide),
+        )
+        .route(
+            "/v1/access-grants/{grant_id}/revoke",
+            axum::routing::post(resources::grants::revoke),
+        )
         .merge(resources::releases::router())
         .merge(resources::search::router())
         .merge(resources::review_questions::router())

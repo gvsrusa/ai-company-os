@@ -15,7 +15,8 @@ import {
   VersionDeprecation,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -25,6 +26,8 @@ import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+const migrated = new Map<ApiClient, ApiClient>();
 let alice: ApiClient;
 let carol: ApiClient;
 let dave: ApiClient;
@@ -112,11 +115,16 @@ const refundBody = (overrides: Record<string, unknown> = {}) => ({
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
+  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   carol = await api.as('carol@alpha.test');
+  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
   dave = await api.as('dave@alpha.test');
+  migrated.set(dave, client(native.publicUrl, 'dave@alpha.test'));
   bob = await api.as('bob@beta.test');
+  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   const tenant = await createTenant(alice, 'portfolio-tenant');
   for (const [who, role] of [
     [carol, 'admin'],
@@ -172,7 +180,7 @@ beforeAll(async () => {
   ] as const) {
     const g = AccessGrant.parse(
       await ok(
-        who.post(
+        migrated.get(who)!.post(
           '/v1/access-grants',
           {
             consumerApplicationId: app,
@@ -186,7 +194,8 @@ beforeAll(async () => {
         201,
       ),
     );
-    await alice
+    await migrated
+      .get(alice)!
       .post(
         `/v1/access-grants/${g.id}/decision`,
         { decision: 'approved', reason: 'Read-only', expiresInDays: 30 },
@@ -197,6 +206,7 @@ beforeAll(async () => {
   }
 });
 afterAll(async () => {
+  await stopNative(native?.child);
   await api.close();
   await db.drop();
 });
@@ -343,7 +353,10 @@ describe('duplicate detection and consolidation (CAP-012)', () => {
       },
     ]);
     const billing = (
-      await carol.get(`/v1/applications/${ids.billingApp}/access-grants`, h).expect(200)
+      await migrated
+        .get(carol)!
+        .get(`/v1/applications/${ids.billingApp}/access-grants`, h)
+        .expect(200)
     ).body as { items: { consumerApplicationId: string }[] };
     expect(billing.items.map((g) => g.consumerApplicationId)).toEqual([ids.billingApp]);
   });
@@ -1017,7 +1030,8 @@ describe('multi-stage deprecation (CAP-015)', () => {
     await alice
       .post(`/v1/interface-versions/${v}/retire`, { reason: 'unused' }, ifm(d.lifecycleVersion))
       .expect(200);
-    const g = await dave
+    const g = await migrated
+      .get(dave)!
       .post(
         '/v1/access-grants',
         {

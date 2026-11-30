@@ -22,6 +22,7 @@ let native: Awaited<ReturnType<typeof startNative>>;
 let nativeAnon: ApiClient;
 let nativeAlice: ApiClient;
 let nativeDave: ApiClient;
+let nativeBob: ApiClient;
 let alice: ApiClient; // owner (provider decider)
 let carol: ApiClient; // admin
 let dave: ApiClient; // member (consumer team)
@@ -52,6 +53,7 @@ beforeAll(async () => {
   nativeAnon = client(native.publicUrl);
   nativeAlice = client(native.publicUrl, 'alice@alpha.test');
   nativeDave = client(native.publicUrl, 'dave@alpha.test');
+  nativeBob = client(native.publicUrl, 'bob@beta.test');
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -300,7 +302,7 @@ describe('access grants and service tokens (LIF-007, INT-010, SEC-010)', () => {
   const op = 'GET /orders/{orderId}';
 
   it('only published operations can be requested, and the requester cannot approve', async () => {
-    await dave
+    await nativeDave
       .post(
         '/v1/access-grants',
         {
@@ -313,7 +315,7 @@ describe('access grants and service tokens (LIF-007, INT-010, SEC-010)', () => {
         h,
       )
       .expect(400);
-    await dave
+    await nativeDave
       .post(
         '/v1/access-grants',
         {
@@ -328,7 +330,7 @@ describe('access grants and service tokens (LIF-007, INT-010, SEC-010)', () => {
       .expect(400);
     grant = AccessGrant.parse(
       (
-        await dave
+        await nativeDave
           .post(
             '/v1/access-grants',
             {
@@ -344,7 +346,7 @@ describe('access grants and service tokens (LIF-007, INT-010, SEC-010)', () => {
       ).body,
     );
     expect(grant.status).toBe('requested');
-    await dave
+    await nativeDave
       .post(
         `/v1/access-grants/${grant.id}/decision`,
         { decision: 'approved', reason: 'mine', expiresInDays: 30 },
@@ -353,7 +355,7 @@ describe('access grants and service tokens (LIF-007, INT-010, SEC-010)', () => {
       .expect(403);
     grant = AccessGrant.parse(
       (
-        await alice
+        await nativeAlice
           .post(
             `/v1/access-grants/${grant.id}/decision`,
             { decision: 'approved', reason: 'Read-only lookups', expiresInDays: 30 },
@@ -364,6 +366,38 @@ describe('access grants and service tokens (LIF-007, INT-010, SEC-010)', () => {
     );
     expect(grant.status).toBe('approved');
     expect(grant.expiresAt).toBeTruthy();
+    for (const application of [p.analyticsApp, p.commerceApp]) {
+      const result = await compareApiRead(
+        nativeDave,
+        dave,
+        `/v1/applications/${application}/access-grants`,
+        h,
+      );
+      expect(result.items).toContainEqual(grant);
+    }
+  });
+
+  it('shares request replay and serializes two decisions on the same version', async () => {
+    const body = {
+      consumerApplicationId: p.analyticsApp,
+      interfaceId: p.ordersInterface,
+      environment: 'staging',
+      operations: [op, op],
+      justification: 'Concurrent review',
+    };
+    const headers = { ...h, 'Idempotency-Key': 'grant-review-race' };
+    const created = await nativeDave.post('/v1/access-grants', body, headers).expect(201);
+    const original = await dave.post('/v1/access-grants', body, headers).expect(201);
+    expect(original.body).toEqual(created.body);
+    const path = `/v1/access-grants/${created.body.id}/decision`;
+    const decisions = await Promise.all(
+      [nativeAlice, carol].map((c) =>
+        c.post(path, { decision: 'rejected', reason: 'Reviewed' }, ifm(created.body.version)),
+      ),
+    );
+    expect(decisions.map((r) => r.status).sort()).toEqual([200, 412]);
+    const stale = decisions.find((r) => r.status === 412)!;
+    expect(stale.headers.etag).toBe('"2"');
   });
 
   it('a deployed app exchanges its own credential for a short-lived token scoped to the grant', async () => {
@@ -457,8 +491,8 @@ describe('access grants and service tokens (LIF-007, INT-010, SEC-010)', () => {
   });
 
   it('revocation and expiry stop token issuance immediately', async () => {
-    await dave.post(`/v1/access-grants/${grant.id}/revoke`, { reason: 'no' }, h).expect(403);
-    await alice
+    await nativeDave.post(`/v1/access-grants/${grant.id}/revoke`, { reason: 'no' }, h).expect(403);
+    await nativeAlice
       .post(`/v1/access-grants/${grant.id}/revoke`, { reason: 'Project ended' }, h)
       .expect(200);
     await nativeAnon
@@ -472,8 +506,8 @@ describe('access grants and service tokens (LIF-007, INT-010, SEC-010)', () => {
   });
 
   it('other tenants see nothing', async () => {
-    await bob.get(`/v1/applications/${p.analyticsApp}/access-grants`, h).expect(404);
-    await bob
+    await nativeBob.get(`/v1/applications/${p.analyticsApp}/access-grants`, h).expect(404);
+    await nativeBob
       .post(
         `/v1/access-grants/${grant.id}/decision`,
         { decision: 'approved', reason: 'x', expiresInDays: 1 },

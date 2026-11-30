@@ -9,7 +9,8 @@ import {
   InvitationCreated,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -18,6 +19,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+const migrated = new Map<ApiClient, ApiClient>();
 let alice: ApiClient; // owner (decides grants and proposals)
 let carol: ApiClient; // auditor (read-only)
 let dave: ApiClient; // member
@@ -114,11 +117,16 @@ async function counts() {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
+  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   carol = await api.as('carol@alpha.test');
+  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
   dave = await api.as('dave@alpha.test');
+  migrated.set(dave, client(native.publicUrl, 'dave@alpha.test'));
   bob = await api.as('bob@beta.test');
+  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   const tenant = await createTenant(alice, 'protocols-tenant');
   for (const [who, role] of [
     [carol, 'auditor'],
@@ -150,6 +158,7 @@ beforeAll(async () => {
   ).body.id;
 });
 afterAll(async () => {
+  await stopNative(native?.child);
   await api.close();
   await db.drop();
 });
@@ -279,7 +288,7 @@ describe('AsyncAPI and JSON Schema event interfaces (LIF-011)', () => {
 
   it('grants and dependencies use the protocol’s operations', async () => {
     const ask = (interfaceId: string, operations: string[], who = dave) =>
-      who.post(
+      migrated.get(who)!.post(
         '/v1/access-grants',
         {
           consumerApplicationId: p.analyticsApp,
@@ -297,7 +306,8 @@ describe('AsyncAPI and JSON Schema event interfaces (LIF-011)', () => {
     grant = AccessGrant.parse((await ask(events, [SEND]).expect(201)).body);
     grant = AccessGrant.parse(
       (
-        await alice
+        await migrated
+          .get(alice)!
           .post(
             `/v1/access-grants/${grant.id}/decision`,
             { decision: 'approved', reason: 'Analytics reads order events', expiresInDays: 30 },

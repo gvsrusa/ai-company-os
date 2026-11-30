@@ -210,6 +210,7 @@ export class GrantsService {
         .selectFrom('access_grants')
         .selectAll()
         .where('id', '=', id)
+        .forUpdate()
         .executeTakeFirst();
       if (!g) throw notFound();
       if (g.version !== expected)
