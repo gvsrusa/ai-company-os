@@ -11,7 +11,8 @@ import {
   RequirementSupersedeResult,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runtime.js';
 
@@ -26,6 +27,7 @@ import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runt
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let worker: TestWorker;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -50,7 +52,10 @@ const taskQueue = `test-plan-successor-${randomUUID()}`;
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 type Draft = ReturnType<typeof PlanDraft.parse>;
 const getDraft = async (id: string) =>
-  PlanDraft.parse((await dave.get(`/v1/plan-drafts/${id}`, h).expect(200)).body);
+  PlanDraft.parse(
+    (await client(native.publicUrl, 'dave@alpha.test').get(`/v1/plan-drafts/${id}`, h).expect(200))
+      .body,
+  );
 
 async function requirement(c: ApiClient, th: Record<string, string>, project: string, s: string) {
   return Requirement.parse(
@@ -178,6 +183,7 @@ const mapping = (d: Draft) => Object.fromEntries(d.tasks.map((t) => [t.key, t.re
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, (route) => {
     if (route !== SCRIPTED) throw new Error(`no model for ${route}`);
@@ -258,6 +264,7 @@ beforeAll(async () => {
   foreign = await agree(bob, bh, await requirement(bob, bh, bp.commerceProject, 'Not yours.'));
 }, 180_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await worker?.stop();
   await api?.close();
   await db?.drop();

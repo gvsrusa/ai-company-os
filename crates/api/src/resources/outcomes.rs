@@ -1,6 +1,6 @@
 //! Reconciler observations and owner decisions for fenced runs with an unknown outcome.
 use super::*;
-use crate::tenants::{issue, type_name};
+use crate::tenants::issue;
 use axum::{
     Router,
     extract::Request,
@@ -72,38 +72,7 @@ fn fields(req: &Request) -> Result<(&str, i64, &str), Problem> {
     if run.is_some_and(|s| !valid_dto_uuid(s)) {
         errors.push(issue("runId", "Invalid UUID"));
     }
-    let revision = obj.get("checkRevision");
-    match revision.and_then(Value::as_f64) {
-        None => errors.push(issue(
-            "checkRevision",
-            &format!(
-                "Invalid input: expected number, received {}",
-                type_name(revision)
-            ),
-        )),
-        Some(n) if n.fract() != 0.0 => errors.push(issue(
-            "checkRevision",
-            "Invalid input: expected int, received number",
-        )),
-        Some(n) => {
-            if n.abs() > 9_007_199_254_740_991.0 {
-                errors.push(issue(
-                    "checkRevision",
-                    if n < 0.0 {
-                        "Too small: expected int to be >=-9007199254740991"
-                    } else {
-                        "Too big: expected int to be <=9007199254740991"
-                    },
-                ))
-            }
-            if n <= 0.0 {
-                errors.push(issue(
-                    "checkRevision",
-                    "Too small: expected number to be >0",
-                ))
-            }
-        }
-    }
+    let revision = input::positive_integer(obj.get("checkRevision"), "checkRevision", &mut errors);
     let reason = input::text(obj.get("reason"), "reason", 1, 2000, &mut errors);
     input::check_keys(obj, &["runId", "checkRevision", "reason"], &mut errors);
     if !errors.is_empty() {
@@ -111,7 +80,7 @@ fn fields(req: &Request) -> Result<(&str, i64, &str), Problem> {
     }
     Ok((
         run.ok_or(Problem::Internal)?,
-        revision.and_then(Value::as_f64).ok_or(Problem::Internal)? as i64,
+        revision.ok_or(Problem::Internal)?,
         reason.ok_or(Problem::Internal)?,
     ))
 }

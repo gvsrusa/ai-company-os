@@ -15,7 +15,8 @@ import {
 } from '@aicos/contracts';
 import { PRIVATE_WORKER_VERSION } from '../../apps/worker/src/private-env.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runtime.js';
 
@@ -29,6 +30,7 @@ import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runt
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let worker: TestWorker;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -153,7 +155,10 @@ async function pool(name: string) {
   );
 }
 const confirm = (c: ApiClient, id: string, version: number, from: number, to: number) =>
-  c.post(
+  client(
+    native.publicUrl,
+    c === alice ? 'alice@alpha.test' : c === dave ? 'dave@alpha.test' : 'carol@alpha.test',
+  ).post(
     `/v1/plan-drafts/${id}/objective-confirmations`,
     { fromObjectiveVersion: from, toObjectiveVersion: to },
     ifm(version),
@@ -181,6 +186,7 @@ const handOff = (
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, (route) => {
     if (route !== SCRIPTED) throw new Error(`no model for ${route}`);
@@ -253,6 +259,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await worker?.stop();
   await api?.close();
   await db?.drop();

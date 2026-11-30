@@ -347,3 +347,41 @@ pub(super) fn content_digest(value: &str) -> bool {
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
     })
 }
+
+pub(super) fn positive_integer(
+    revision: Option<&Value>,
+    field: &str,
+    errors: &mut Vec<Value>,
+) -> Option<i64> {
+    match revision.and_then(Value::as_f64) {
+        None => errors.push(issue(
+            field,
+            &format!(
+                "Invalid input: expected number, received {}",
+                type_name(revision)
+            ),
+        )),
+        Some(n) if n.fract() != 0.0 => {
+            errors.push(issue(field, "Invalid input: expected int, received number"))
+        }
+        Some(n) => {
+            if n.abs() > 9_007_199_254_740_991.0 {
+                errors.push(issue(
+                    field,
+                    if n < 0.0 {
+                        "Too small: expected int to be >=-9007199254740991"
+                    } else {
+                        "Too big: expected int to be <=9007199254740991"
+                    },
+                ))
+            }
+            if n <= 0.0 {
+                errors.push(issue(field, "Too small: expected number to be >0"))
+            }
+        }
+    }
+    revision
+        .and_then(Value::as_f64)
+        .filter(|n| n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0)
+        .map(|n| n as i64)
+}

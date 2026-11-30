@@ -13,7 +13,8 @@ import {
 } from '@aicos/contracts';
 import { modelRegistry } from '../../apps/worker/src/models.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runtime.js';
 
@@ -25,6 +26,7 @@ import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runt
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let worker: TestWorker;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -94,6 +96,7 @@ const taskCount = async () =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, (route, ctx) =>
     route === SCRIPTED ? model : registry(route, ctx),
@@ -203,6 +206,7 @@ beforeAll(async () => {
     .id;
 });
 afterAll(async () => {
+  await stopNative(native?.child);
   await worker?.stop();
   await api?.close();
   await db?.drop();
@@ -227,9 +231,15 @@ describe('drafting a plan (generation is a real planning run)', () => {
       ['ui', ['api'], true, null],
     ]);
     // The planner got no tools; the objective arrived as data, not as instructions.
-    const list = PlanDraftList.parse(
-      (await carol.get(`/v1/objectives/${objective.id}/plan-drafts`, h).expect(200)).body,
-    );
+    const path = `/v1/objectives/${objective.id}/plan-drafts`;
+    const auditor = client(native.publicUrl, 'carol@alpha.test');
+    const list = PlanDraftList.parse((await auditor.get(path, h).expect(200)).body);
+    expect(list).toEqual((await carol.get(path, h).expect(200)).body);
+    const detail = await auditor.get(`/v1/plan-drafts/${d.id}`, h).expect(200);
+    expect(detail.body).toEqual(d);
+    await auditor
+      .get(`/v1/plan-drafts/${d.id}`, { ...h, 'If-None-Match': detail.headers.etag })
+      .expect(304);
     expect(list.items[0]).toMatchObject({ id: d.id, taskCount: 3 });
   });
 
@@ -342,7 +352,7 @@ describe('editing and applying', () => {
         ifm(d.version, bh),
       )
       .expect(404);
-    await bob.get(`/v1/plan-drafts/${d.id}`, bh).expect(404);
+    await client(native.publicUrl, 'bob@beta.test').get(`/v1/plan-drafts/${d.id}`, bh).expect(404);
     await alice
       .patch(
         `/v1/plan-drafts/${d.id}`,

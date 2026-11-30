@@ -22,7 +22,8 @@ import { PlanDispatchReconciler } from '../../apps/api/src/planning/plan-dispatc
 import { ENV, LOGGER } from '../../apps/api/src/tokens.js';
 import type { Env } from '../../apps/api/src/config/env.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { pgUrl } from '../support/env.js';
 import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runtime.js';
@@ -36,6 +37,7 @@ import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runt
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let worker: TestWorker;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
@@ -128,10 +130,12 @@ async function missing(planningRunId: string) {
     throw e;
   }
 }
+const reader = (who: ApiClient) =>
+  client(native.publicUrl, who === dave ? 'dave@alpha.test' : 'alice@alpha.test');
 const getDraft = async (id: string, c: ApiClient = alice) =>
-  PlanDraft.parse((await c.get(`/v1/plan-drafts/${id}`, h).expect(200)).body);
+  PlanDraft.parse((await reader(c).get(`/v1/plan-drafts/${id}`, h).expect(200)).body);
 const cancel = (id: string, version: number, c: ApiClient = alice) =>
-  c.post(`/v1/plan-drafts/${id}/cancel`, {}, ifm(version));
+  reader(c).post(`/v1/plan-drafts/${id}/cancel`, {}, ifm(version));
 async function until<T>(f: () => Promise<T>, ok: (v: T) => boolean, what: string) {
   const end = Date.now() + 30_000;
   for (;;) {
@@ -180,6 +184,7 @@ const audits = async (id: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, models);
   alice = await api.as('alice@alpha.test');
@@ -254,6 +259,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   gated.gate.resolve();
   for (const id of started)
     await wf(id)

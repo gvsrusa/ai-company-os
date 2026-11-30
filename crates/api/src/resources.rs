@@ -29,6 +29,7 @@ pub mod objectives;
 pub mod operations;
 pub mod outcomes;
 pub mod people;
+pub mod plans;
 pub mod pool;
 pub mod portfolio;
 pub mod profiles;

@@ -16,7 +16,8 @@ import { createPoolActivities } from '../../apps/worker/src/pool.js';
 import { createPoolClient } from '../../apps/worker/src/pool-client.js';
 import { PRIVATE_WORKER_VERSION } from '../../apps/worker/src/private-env.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { startTestWorker, type TestWorker } from '../support/runtime.js';
 
@@ -31,6 +32,7 @@ import { startTestWorker, type TestWorker } from '../support/runtime.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let worker: TestWorker;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -166,7 +168,10 @@ const draftReq = (agentId: string, who: ApiClient = alice) =>
 const create = async (agentId: string) =>
   PlanDraft.parse((await draftReq(agentId).expect(201)).body);
 const getDraft = async (id: string) =>
-  PlanDraft.parse((await alice.get(`/v1/plan-drafts/${id}`, h).expect(200)).body);
+  PlanDraft.parse(
+    (await client(native.publicUrl, 'alice@alpha.test').get(`/v1/plan-drafts/${id}`, h).expect(200))
+      .body,
+  );
 async function until(id: string, done: (d: ReturnType<typeof PlanDraft.parse>) => boolean) {
   const end = Date.now() + 45_000;
   for (;;) {
@@ -254,6 +259,7 @@ let platformPlanner = '';
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue });
   await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
   worker = await startTestWorker(
@@ -326,6 +332,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   for (const s of stops) await s();
   await worker?.stop();
   await api?.close();
@@ -488,7 +495,9 @@ describe('a planner on a private worker pool drafts a plan there (ADR-0143)', ()
     const d = await create(manualPlanner);
     const job = await leaseNext(poolM.token!);
     const generating = await until(d.id, (x) => x.status === 'generating');
-    await alice.post(`/v1/plan-drafts/${d.id}/cancel`, {}, ifm(generating.version)).expect(200);
+    await client(native.publicUrl, 'alice@alpha.test')
+      .post(`/v1/plan-drafts/${d.id}/cancel`, {}, ifm(generating.version))
+      .expect(200);
     // The draft's open job was cancelled with it: renewal and the late answer are refused.
     await report(poolM.token!, job.jobId, 'renew', { leaseId: job.leaseId }).expect(409);
     await report(poolM.token!, job.jobId, 'result', {

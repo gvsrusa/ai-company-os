@@ -159,6 +159,8 @@ pub enum Problem {
     ArtifactAmbiguous(String, Vec<serde_json::Value>),
     ResourceConflict(&'static str),
     LifecycleConflict(String),
+    PlanConflict(&'static str, String),
+    PlanVersionChanged(String),
     OutcomeKnown(String),
     ContractEvidenceStale(String),
     SlugTaken(&'static str),
@@ -306,6 +308,12 @@ impl Problem {
             Self::OutcomeKnown(detail) => (
                 StatusCode::CONFLICT,
                 "run_outcome_not_unknown",
+                detail.as_str(),
+            ),
+            Self::PlanConflict(code, detail) => (StatusCode::CONFLICT, *code, detail.as_str()),
+            Self::PlanVersionChanged(detail) => (
+                StatusCode::PRECONDITION_FAILED,
+                "precondition_failed",
                 detail.as_str(),
             ),
             Self::LifecycleConflict(detail) => (StatusCode::CONFLICT, "conflict", detail.as_str()),
