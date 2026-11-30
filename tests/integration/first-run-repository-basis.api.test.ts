@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CodingSetup, ExecutionPolicy, InvitationCreated, Task } from '@aicos/contracts';
@@ -14,6 +15,7 @@ import { createTenant, startApi, type ApiClient, type TestApi } from '../support
  * Real PostgreSQL with RLS and Keycloak.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -25,7 +27,13 @@ type Setup = ReturnType<typeof CodingSetup.parse>;
 const stepOf = (s: Setup, key: string) => s.steps.find((x) => x.key === key)!;
 const setup = async (project: string, q: Record<string, string> = {}, who = alice) =>
   CodingSetup.parse(
-    (await who.get(`/v1/projects/${project}/coding-setup`, h).query(q).expect(200)).body,
+    (
+      await who
+        .at(native.publicUrl)
+        .get(`/v1/projects/${project}/coding-setup`, h)
+        .query(q)
+        .expect(200)
+    ).body,
   );
 
 async function companyWith(slug: string) {
@@ -137,6 +145,7 @@ const repoSteps = (s: Setup) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -153,6 +162,7 @@ beforeAll(async () => {
   ids.cody = acme.agent;
 }, 120_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -267,7 +277,10 @@ describe('verified A beside unverified B', () => {
 
   it('another tenant cannot read the checklist', async () => {
     const other = await createTenant(bob, 'first-run-repo-basis-other');
-    await bob.get(`/v1/projects/${ids.shop}/coding-setup`, { 'X-Tenant-Id': other }).expect(404);
+    await bob
+      .at(native.publicUrl)
+      .get(`/v1/projects/${ids.shop}/coding-setup`, { 'X-Tenant-Id': other })
+      .expect(404);
   });
 });
 

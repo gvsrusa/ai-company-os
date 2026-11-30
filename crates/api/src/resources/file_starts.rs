@@ -179,6 +179,32 @@ async fn facts(tx: &mut Tx, run: &str) -> Result<PgRow, Problem> {
         .ok_or(Problem::Missing)
 }
 
+/// The usable files or material refusal shown next to a failed coding attempt.
+pub(super) async fn continuation_summary(tx: &mut Tx, run: &str) -> Result<Value, Problem> {
+    let row = facts(tx, run).await?;
+    let source = resolve(tx, run, row).await?;
+    let refusal = source.refusal.as_ref().and_then(|v| v["code"].as_str());
+    if !source.eligible
+        && !matches!(
+            refusal,
+            Some(
+                "publication_unresolved"
+                    | "artifact_missing"
+                    | "digest_mismatch"
+                    | "too_large"
+                    | "repository_changed"
+            )
+        )
+    {
+        return Ok(Value::Null);
+    }
+    let withheld:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM run_events WHERE run_id=$1::text::uuid AND type='PUBLICATION_WITHHELD')").bind(run).fetch_one(&mut **tx).await?;
+    let pin=source.eligible.then(||json!({"runId":run,"terminalSeq":source.terminal.as_ref().and_then(|v|v.get("seq")),"manifestDigest":source.manifest_digest}));
+    Ok(
+        json!({"runId":run,"eligible":source.eligible,"refusal":source.refusal,"pin":pin,"withheld":withheld,"files":source.files.len(),"deletions":source.files.iter().filter(|v|v["deleted"]==true).count(),"totalBytes":source.total_bytes,"lastTest":source.last_test}),
+    )
+}
+
 pub(super) struct PinnedSource {
     pub(super) terminal_seq: i32,
     pub(super) digest: String,

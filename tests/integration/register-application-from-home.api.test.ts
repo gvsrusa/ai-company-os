@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   Application,
@@ -20,6 +21,7 @@ import { setupLink } from '../../apps/web/src/components/setup-actions.js';
  * refreshed checklist and another application stays possible. Real PostgreSQL and Keycloak.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -37,7 +39,12 @@ const base = () => `/t/${tenant}`;
 
 const resume = async (who: ApiClient, project: string) =>
   FirstDeliverableResume.parse(
-    (await who.get(`/v1/tenants/${tenant}/first-deliverable?project=${project}`).expect(200)).body,
+    (
+      await who
+        .at(native.publicUrl)
+        .get(`/v1/tenants/${tenant}/first-deliverable?project=${project}`)
+        .expect(200)
+    ).body,
   );
 /** Home's link for a project, and the project it names (what the registration page reads). */
 const homeLink = async (who: ApiClient, project: string) => {
@@ -48,7 +55,10 @@ const homeLink = async (who: ApiClient, project: string) => {
 };
 const named = (href: string) => new URL(href, 'http://web.test').searchParams.get('project');
 const setup = async (who: ApiClient, project: string) =>
-  CodingSetup.parse((await who.get(`/v1/projects/${project}/coding-setup`, h).expect(200)).body);
+  CodingSetup.parse(
+    (await who.at(native.publicUrl).get(`/v1/projects/${project}/coding-setup`, h).expect(200))
+      .body,
+  );
 const appStep = async (who: ApiClient, project: string) => {
   const s = (await setup(who, project)).steps.find((x) => x.key === 'application');
   if (!s) throw new Error('no application step');
@@ -85,6 +95,7 @@ const register = (who: ApiClient, project: string, slug: string, status = 201) =
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -134,6 +145,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });

@@ -259,7 +259,12 @@ afterAll(async () => {
 describe('find runnable work after the first deliverable (ADR-0152)', () => {
   it('a blocked page first, then the runnable pair beyond it, found exactly once', async () => {
     const setup = CodingSetup.parse(
-      (await alice.get(`/v1/projects/${ids.project}/coding-setup`, h).expect(200)).body,
+      (
+        await alice
+          .at(native.publicUrl)
+          .get(`/v1/projects/${ids.project}/coding-setup`, h)
+          .expect(200)
+      ).body,
     );
     expect(setup.activation?.taskId).toBe(ids.shipped);
     const before = await sideEffects();

@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -35,6 +36,7 @@ import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
 const dockerUp = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0;
 
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let worker: TestWorker;
 let alice: ApiClient; // owner, creates the work
@@ -74,8 +76,16 @@ const repoFor = (token: string): RepositoryService =>
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const me = async (c: ApiClient) => (await c.get('/v1/me').expect(200)).body.id as string;
 type Setup = ReturnType<typeof CodingSetup.parse>;
-const setup = async (project: string, who = alice, hh = h) =>
-  CodingSetup.parse((await who.get(`/v1/projects/${project}/coding-setup`, hh).expect(200)).body);
+const setup = async (project: string, who = alice, hh = h) => {
+  const path = `/v1/projects/${project}/coding-setup`;
+  const [nativeView, original] = await Promise.all(
+    [who.at(native.publicUrl), who].map(
+      async (client) => (await client.get(path, hh).expect(200)).body,
+    ),
+  );
+  expect(nativeView).toEqual({ ...original, generatedAt: nativeView.generatedAt });
+  return CodingSetup.parse(nativeView);
+};
 const stepOf = (s: Setup, key: string) => s.steps.find((x) => x.key === key)!;
 const detail = async (id: string) =>
   TaskDetail.parse((await alice.get(`/v1/tasks/${id}`, h).expect(200)).body);
@@ -113,6 +123,7 @@ async function codingRun(taskId: string, projectId: string, state = 'succeeded')
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, modelFor, { repoFor });
   alice = await api.as('alice@alpha.test');
@@ -193,6 +204,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await worker?.stop();
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   for (const s of standIns.values()) s.remove();
@@ -392,8 +404,8 @@ describe.skipIf(!dockerUp)('first project deliverable, end to end (ADR-0094)', (
     ]);
     expect(accepted.evidence).toContain(`pull request #${pr.number}`);
     // Another tenant cannot read the progress.
-    await bob.get(`/v1/projects/${proj}/coding-setup`, bh).expect(404);
-    await bob.get(`/v1/projects/${proj}/coding-setup`, h).expect(404);
+    await bob.at(native.publicUrl).get(`/v1/projects/${proj}/coding-setup`, bh).expect(404);
+    await bob.at(native.publicUrl).get(`/v1/projects/${proj}/coding-setup`, h).expect(404);
   }, 400_000);
 });
 

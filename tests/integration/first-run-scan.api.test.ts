@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -18,6 +19,7 @@ import { createTenant, startApi, type ApiClient, type TestApi } from '../support
  * Real PostgreSQL with RLS and Keycloak.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -33,6 +35,7 @@ const setup = async (project: string, query: Record<string, string> = {}, who = 
   CodingSetup.parse(
     (
       await who
+        .at(native.publicUrl)
         .get(`/v1/projects/${project}/coding-setup?${new URLSearchParams(query).toString()}`, h)
         .expect(200)
     ).body,
@@ -171,6 +174,7 @@ const sideEffects = async () =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -217,6 +221,7 @@ beforeAll(async () => {
   await ready(ids.deepRunnable);
 }, 180_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -281,7 +286,9 @@ describe('the only runnable employee is ninth for one task', () => {
     const one = await setup(ids.crowdProject!, { task: ids.crowdTask! });
     const cursor = one.pairing!.cursor!;
     const get = (project: string, q: Record<string, string>, who = alice, hh = h) =>
-      who.get(`/v1/projects/${project}/coding-setup?${new URLSearchParams(q).toString()}`, hh);
+      who
+        .at(native.publicUrl)
+        .get(`/v1/projects/${project}/coding-setup?${new URLSearchParams(q).toString()}`, hh);
     // Another task of the same project, or the unrequested search.
     expect(
       (await get(ids.crowdProject!, { task: ids.crowdOther!, cursor }).expect(400)).body.code,

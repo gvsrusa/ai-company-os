@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { FirstDeliverableResume, InvitationCreated, Project, Task } from '@aicos/contracts';
@@ -12,6 +13,7 @@ import { createTenant, startApi, type ApiClient, type TestApi } from '../support
  * Real PostgreSQL and Keycloak tokens.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner, the founder
 let carol: ApiClient; // auditor
@@ -26,6 +28,7 @@ const resume = async (who = alice, company?: string): Promise<Resume> =>
   FirstDeliverableResume.parse(
     (
       await who
+        .at(native.publicUrl)
         .get(`/v1/tenants/${tenant}/first-deliverable${company ? `?company=${company}` : ''}`, h)
         .expect(200)
     ).body,
@@ -52,6 +55,7 @@ const allProjects = async () =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -72,6 +76,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -104,7 +109,9 @@ describe('First project onboarding from Home (ADR-0171)', () => {
     const after = await resume();
     expect(after.firstProject).toEqual({ companies: [], more: false, chosen: null, created: null });
     expect(after.selected).toMatchObject({ project: { id: p.id }, company: { id: acme } });
-    const s = (await alice.get(`/v1/projects/${p.id}/coding-setup`, h).expect(200)).body as {
+    const s = (
+      await alice.at(native.publicUrl).get(`/v1/projects/${p.id}/coding-setup`, h).expect(200)
+    ).body as {
       steps: unknown[];
     };
     expect(after.selected?.total).toBe(s.steps.length);
@@ -228,20 +235,30 @@ describe('First project onboarding from Home (ADR-0171)', () => {
   it('refuses another tenant’s company and malformed input', async () => {
     const theirs = await company('bobco', 'Bob Co', bob, bh, bh['X-Tenant-Id']);
     const r = await alice
+      .at(native.publicUrl)
       .get(`/v1/tenants/${tenant}/first-deliverable?company=${theirs}`, h)
       .expect(404);
     expect(r.body.code).toBe('not_found');
     await alice
+      .at(native.publicUrl)
       .get(`/v1/tenants/${tenant}/first-deliverable?company=${randomUUID()}`, h)
       .expect(404);
-    await alice.get(`/v1/tenants/${tenant}/first-deliverable?company=nope`, h).expect(400);
+    await alice
+      .at(native.publicUrl)
+      .get(`/v1/tenants/${tenant}/first-deliverable?company=nope`, h)
+      .expect(400);
     // Another tenant's company is not found to the founder, and nothing is created there.
     const res = await first(theirs, 'sneak').expect(404);
     expect(res.body.code).toBe('not_found');
     expect(await projectsIn(theirs)).toBe(0);
     // Bob does not see Alice's companies offered.
     const other = FirstDeliverableResume.parse(
-      (await bob.get(`/v1/tenants/${bh['X-Tenant-Id']}/first-deliverable`, bh).expect(200)).body,
+      (
+        await bob
+          .at(native.publicUrl)
+          .get(`/v1/tenants/${bh['X-Tenant-Id']}/first-deliverable`, bh)
+          .expect(200)
+      ).body,
     );
     expect(other.firstProject.companies).toEqual([{ id: theirs, name: 'Bob Co' }]);
     // onlyIfFirst must be a boolean; the body stays strict.

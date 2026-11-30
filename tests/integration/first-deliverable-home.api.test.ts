@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -20,6 +21,7 @@ import { createTenant, startApi, type ApiClient, type TestApi } from '../support
  * acceptance from before receipts were kept are arranged, as in first-deliverable.api.test.ts.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner, sets up the work
 let carol: ApiClient; // auditor: reads, may start nothing
@@ -37,12 +39,16 @@ const resume = async (who = alice, project?: string): Promise<Resume> =>
   FirstDeliverableResume.parse(
     (
       await who
+        .at(native.publicUrl)
         .get(`/v1/tenants/${tenant}/first-deliverable${project ? `?project=${project}` : ''}`)
         .expect(200)
     ).body,
   );
 const checklist = async (project: string, who = alice) =>
-  CodingSetup.parse((await who.get(`/v1/projects/${project}/coding-setup`, h).expect(200)).body);
+  CodingSetup.parse(
+    (await who.at(native.publicUrl).get(`/v1/projects/${project}/coding-setup`, h).expect(200))
+      .body,
+  );
 /** The step Home names must be the checklist's own next step. */
 const expectSameNext = async (r: Resume, who = alice) => {
   const s = await checklist(r.selected!.project.id, who);
@@ -68,6 +74,7 @@ const started = async () =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -90,6 +97,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -471,24 +479,38 @@ describe('Continue first deliverable from Home (ADR-0138)', () => {
     const other = bh['X-Tenant-Id']!;
     // Bob's own tenant cannot reach Alice's project by id: not found, as if it did not exist.
     const foreign = await bob
+      .at(native.publicUrl)
       .get(`/v1/tenants/${other}/first-deliverable?project=${someProject}`)
       .expect(404);
     expect(foreign.body.code).toBe('not_found');
     expect(
       FirstDeliverableResume.parse(
-        (await bob.get(`/v1/tenants/${other}/first-deliverable`).expect(200)).body,
+        (await bob.at(native.publicUrl).get(`/v1/tenants/${other}/first-deliverable`).expect(200))
+          .body,
       ).candidates,
     ).toEqual([]);
     // Nor read Alice's tenant at all without a membership.
-    const denied = await bob.get(`/v1/tenants/${tenant}/first-deliverable`);
+    const denied = await bob.at(native.publicUrl).get(`/v1/tenants/${tenant}/first-deliverable`);
     expect([403, 404]).toContain(denied.status);
-    await alice.get(`/v1/tenants/${tenant}/first-deliverable?project=${randomUUID()}`).expect(404);
+    await alice
+      .at(native.publicUrl)
+      .get(`/v1/tenants/${tenant}/first-deliverable?project=${randomUUID()}`)
+      .expect(404);
     expect(
-      (await alice.get(`/v1/tenants/${tenant}/first-deliverable?project=nope`).expect(400)).body
-        .code,
+      (
+        await alice
+          .at(native.publicUrl)
+          .get(`/v1/tenants/${tenant}/first-deliverable?project=nope`)
+          .expect(400)
+      ).body.code,
     ).toBe('validation_failed');
     expect(
-      (await alice.get(`/v1/tenants/${tenant}/first-deliverable?other=1`).expect(400)).body.code,
+      (
+        await alice
+          .at(native.publicUrl)
+          .get(`/v1/tenants/${tenant}/first-deliverable?other=1`)
+          .expect(400)
+      ).body.code,
     ).toBe('validation_failed');
   });
 });

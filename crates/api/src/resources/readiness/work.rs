@@ -3,6 +3,7 @@ pub(super) mod blockers;
 pub(super) mod next;
 mod remedy;
 mod scan;
+pub(super) mod setup;
 use super::*;
 use scan::{Candidate, Mode, Pair, Scan};
 
@@ -46,6 +47,14 @@ struct Agent {
     routes: Vec<String>,
 }
 impl Agent {
+    fn from_row(r: &PgRow) -> Result<Self, Problem> {
+        Ok(Self {
+            id: r.try_get("id")?,
+            name: r.try_get("name")?,
+            tools: r.try_get("allowed_tools")?,
+            routes: r.try_get("model_routes")?,
+        })
+    }
     fn view(&self) -> Value {
         json!({"id":self.id,"name":self.name})
     }
@@ -67,7 +76,7 @@ impl Agent {
 }
 async fn employees(tx: &mut Tx, company: &str) -> Result<Vec<Agent>, Problem> {
     sqlx::query("SELECT id::text,name,allowed_tools,model_routes FROM agents WHERE company_id=$1::text::uuid AND status='active' ORDER BY created_at,id")
-        .bind(company).fetch_all(&mut **tx).await?.into_iter().map(|r| Ok(Agent{id:r.try_get("id")?,name:r.try_get("name")?,tools:r.try_get("allowed_tools")?,routes:r.try_get("model_routes")?})).collect()
+        .bind(company).fetch_all(&mut **tx).await?.into_iter().map(|r|Agent::from_row(&r)).collect()
 }
 fn candidates<'a>(
     tasks: &[&'a Task],
@@ -106,10 +115,11 @@ fn add_start(view: &mut Value, pair: &Pair<'_>, role: &str) {
         format!("{} can start a run", remedy::who("run.start"))
     });
 }
-fn parameters(raw: &str, allow_find: bool) -> Result<(Option<String>, bool), Problem> {
-    let fields = query::fields(raw);
-    let mut errors = Vec::new();
-    let token = fields.get("cursor").and_then(|v| {
+fn cursor_token(
+    fields: &serde_json::Map<String, Value>,
+    errors: &mut Vec<Value>,
+) -> Option<String> {
+    fields.get("cursor").and_then(|v| {
         let Some(s) = v.as_str() else {
             errors.push(crate::tenants::issue(
                 "cursor",
@@ -130,7 +140,12 @@ fn parameters(raw: &str, allow_find: bool) -> Result<(Option<String>, bool), Pro
             ));
         }
         Some(s.to_owned())
-    });
+    })
+}
+fn parameters(raw: &str, allow_find: bool) -> Result<(Option<String>, bool), Problem> {
+    let fields = query::fields(raw);
+    let mut errors = Vec::new();
+    let token = cursor_token(&fields, &mut errors);
     let keys: &[&str] = if allow_find {
         &["cursor", "find"]
     } else {

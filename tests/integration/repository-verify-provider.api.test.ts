@@ -53,7 +53,10 @@ const github = (() =>
   }) as unknown as GitHubRepositoryService) satisfies (token: string) => GitHubRepositoryService;
 
 const setup = async (project: string) =>
-  CodingSetup.parse((await alice.get(`/v1/projects/${project}/coding-setup`, h).expect(200)).body);
+  CodingSetup.parse(
+    (await alice.at(native.publicUrl).get(`/v1/projects/${project}/coding-setup`, h).expect(200))
+      .body,
+  );
 const repoRow = async (id: string) =>
   (
     await db.su.query<{

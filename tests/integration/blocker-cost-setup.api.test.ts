@@ -472,7 +472,10 @@ describe('model cost per accepted task (OPS-002)', () => {
 describe('coding setup (RUN-013)', () => {
   let project: string;
   const setup = async (who = alice) =>
-    CodingSetup.parse((await who.get(`/v1/projects/${project}/coding-setup`, h).expect(200)).body);
+    CodingSetup.parse(
+      (await who.at(native.publicUrl).get(`/v1/projects/${project}/coding-setup`, h).expect(200))
+        .body,
+    );
   const states = (s: ReturnType<typeof CodingSetup.parse>) =>
     Object.fromEntries(s.steps.map((x) => [x.key, x.state]));
   const stepOf = (s: ReturnType<typeof CodingSetup.parse>, key: string) =>
@@ -706,8 +709,11 @@ describe('coding setup (RUN-013)', () => {
     expect(forCarol.steps).toHaveLength(11);
     expect(forCarol.steps.every((x) => !x.nextAction || !x.nextAction.permitted)).toBe(true);
     await setup(dave);
-    await bob.get(`/v1/projects/${project}/coding-setup`, bh).expect(404);
-    await bob.get(`/v1/projects/${project}/coding-setup`, h).expect(404);
-    await alice.get(`/v1/projects/${randomUUID()}/coding-setup`, h).expect(404);
+    await bob.at(native.publicUrl).get(`/v1/projects/${project}/coding-setup`, bh).expect(404);
+    await bob.at(native.publicUrl).get(`/v1/projects/${project}/coding-setup`, h).expect(404);
+    await alice
+      .at(native.publicUrl)
+      .get(`/v1/projects/${randomUUID()}/coding-setup`, h)
+      .expect(404);
   });
 });

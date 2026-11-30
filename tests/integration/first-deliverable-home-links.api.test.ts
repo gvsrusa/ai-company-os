@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -21,6 +22,7 @@ import { setupLink } from '../../apps/web/src/components/setup-actions.js';
  * refused. Real PostgreSQL and Keycloak tokens; what only a run produces is arranged.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner, sets up the work
 let carol: ApiClient; // auditor
@@ -35,6 +37,7 @@ const resume = async (who: ApiClient, project?: string) =>
   FirstDeliverableResume.parse(
     (
       await who
+        .at(native.publicUrl)
         .get(`/v1/tenants/${tenant}/first-deliverable${project ? `?project=${project}` : ''}`)
         .expect(200)
     ).body,
@@ -71,6 +74,7 @@ let coder: string;
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -165,6 +169,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });

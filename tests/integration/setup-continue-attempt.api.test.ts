@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -31,6 +32,7 @@ import { fileRevision } from '../../apps/worker/src/workspace-edit.js';
  * - A waiting authorization is kept, with its terms (its own pinned files) shown.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -55,7 +57,10 @@ const inspectOf = (s: Setup) => {
   return x;
 };
 const setup = async (project: string, who = alice) =>
-  CodingSetup.parse((await who.get(`/v1/projects/${project}/coding-setup`, h).expect(200)).body);
+  CodingSetup.parse(
+    (await who.at(native.publicUrl).get(`/v1/projects/${project}/coding-setup`, h).expect(200))
+      .body,
+  );
 const version = async (taskId: string) =>
   (await q<{ version: number }>('SELECT version FROM tasks WHERE id = $1', [taskId]))[0]?.version ??
   -1;
@@ -209,6 +214,7 @@ async function attempt(
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -277,6 +283,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -296,6 +303,7 @@ describe('continue a first deliverable from a withheld attempt (ADR-0175)', () =
     const home = FirstDeliverableResume.parse(
       (
         await alice
+          .at(native.publicUrl)
           .get(`/v1/tenants/${tenant}/first-deliverable?project=${projectId}`, h)
           .expect(200)
       ).body,
@@ -337,7 +345,7 @@ describe('continue a first deliverable from a withheld attempt (ADR-0175)', () =
     expect(audit.nextAction).toMatchObject({ kind: 'retry_task', permitted: false });
     expect(audit.recovery?.continueFrom?.pin).toEqual(chosen);
     await move(t, v, carol).expect(403);
-    await bob.get(`/v1/projects/${projectId}/coding-setup`, bh).expect(404);
+    await bob.at(native.publicUrl).get(`/v1/projects/${projectId}/coding-setup`, bh).expect(404);
     // Reading created nothing; the checklist starts nothing.
     expect(await runsOf(t)).toEqual([a.runId]);
 
@@ -542,7 +550,10 @@ describe('continue a first deliverable from a withheld attempt (ADR-0175)', () =
     expect(s.evidence).toContain('continues from this attempt’s files');
     expect(s.evidence).toContain(`expires ${intent.expiresAt.slice(0, 10)}`);
     // Reading the checklist (and Home) changes nothing: the authorization stays active.
-    await alice.get(`/v1/tenants/${tenant}/first-deliverable?project=${projectId}`, h).expect(200);
+    await alice
+      .at(native.publicUrl)
+      .get(`/v1/tenants/${tenant}/first-deliverable?project=${projectId}`, h)
+      .expect(200);
     const [row] = await q<{ state: string; task_version: number }>(
       'SELECT state, task_version FROM task_run_intents WHERE id = $1',
       [intent.id],

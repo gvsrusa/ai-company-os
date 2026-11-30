@@ -10,6 +10,14 @@ use std::collections::BTreeSet;
 pub fn router() -> Router<App> {
     Router::new()
         .route(
+            "/v1/projects/{project_id}/coding-setup",
+            get(work::setup::handle),
+        )
+        .route(
+            "/v1/tenants/{tenant_id}/first-deliverable",
+            get(work::setup::home::handle),
+        )
+        .route(
             "/v1/projects/{project_id}/runnable-work",
             get(work::runnable),
         )

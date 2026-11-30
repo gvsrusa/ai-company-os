@@ -58,11 +58,18 @@ const next = async (project: string, o: { find?: boolean; cursor?: string } = {}
     ).body,
   );
 const setup = async (project: string) =>
-  CodingSetup.parse((await alice.get(`/v1/projects/${project}/coding-setup`, h).expect(200)).body);
+  CodingSetup.parse(
+    (await alice.at(native.publicUrl).get(`/v1/projects/${project}/coding-setup`, h).expect(200))
+      .body,
+  );
 const home = async (project: string) =>
   FirstDeliverableResume.parse(
-    (await alice.get(`/v1/tenants/${tenant}/first-deliverable?project=${project}`, h).expect(200))
-      .body,
+    (
+      await alice
+        .at(native.publicUrl)
+        .get(`/v1/tenants/${tenant}/first-deliverable?project=${project}`, h)
+        .expect(200)
+    ).body,
   );
 const choose = async (project: string, taskId: string | null, who = alice) => {
   const cur = await next(project);

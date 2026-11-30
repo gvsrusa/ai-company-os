@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CodingSetup, ExecutionPolicy, InvitationCreated, RunIntent, Task } from '@aicos/contracts';
@@ -14,6 +15,7 @@ import { createTenant, startApi, type ApiClient, type TestApi } from '../support
  * activation still waits for a person's acceptance. Real PostgreSQL with RLS and Keycloak.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -27,7 +29,10 @@ const ids: Record<string, string> = {};
 type Setup = ReturnType<typeof CodingSetup.parse>;
 const stepOf = (s: Setup, key: string) => s.steps.find((x) => x.key === key)!;
 const setup = async (project: string, who = alice) =>
-  CodingSetup.parse((await who.get(`/v1/projects/${project}/coding-setup`, h).expect(200)).body);
+  CodingSetup.parse(
+    (await who.at(native.publicUrl).get(`/v1/projects/${project}/coding-setup`, h).expect(200))
+      .body,
+  );
 
 async function projectWithRepo(slug: string) {
   const project = (
@@ -131,6 +136,7 @@ const sideEffects = async () =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -184,6 +190,7 @@ beforeAll(async () => {
   ).body.id as string;
 }, 180_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -257,7 +264,7 @@ describe('the next task action beside a failed first run (ADR-0133)', () => {
     await move(t, v, 'ready', carol).expect(403);
     expect(await sideEffects()).toEqual(before);
     // Another tenant sees nothing.
-    await bob.get(`/v1/projects/${project}/coding-setup`, bh).expect(404);
+    await bob.at(native.publicUrl).get(`/v1/projects/${project}/coding-setup`, bh).expect(404);
 
     // Two stale tabs submit the same move: one transition.
     const [a, b] = await Promise.all([move(t, v), move(t, v)]);

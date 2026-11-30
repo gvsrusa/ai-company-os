@@ -69,6 +69,7 @@ const setup = async (project: string, task?: string) =>
   CodingSetup.parse(
     (
       await alice
+        .at(native.publicUrl)
         .get(`/v1/projects/${project}/coding-setup`, h)
         .query(task ? { task } : {})
         .expect(200)
@@ -219,6 +220,7 @@ describe('a verified local git repository', () => {
 
     // Home and the checklist: verification is done, the run preview names the specific blocker.
     await alice
+      .at(native.publicUrl)
       .get(`/v1/tenants/${tenant}/first-deliverable`, h)
       .query({ project: p.id })
       .expect(200);

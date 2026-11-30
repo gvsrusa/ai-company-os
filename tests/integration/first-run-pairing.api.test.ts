@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -20,6 +21,7 @@ import { createTenant, startApi, type ApiClient, type TestApi } from '../support
  * run, intent or spend reservation; a start re-checks. Real PostgreSQL with RLS and Keycloak.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -34,7 +36,12 @@ const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const stepOf = (s: Setup, key: string) => s.steps.find((x) => x.key === key)!;
 const setup = async (project: string, who = alice, query = '') =>
   CodingSetup.parse(
-    (await who.get(`/v1/projects/${project}/coding-setup${query}`, h).expect(200)).body,
+    (
+      await who
+        .at(native.publicUrl)
+        .get(`/v1/projects/${project}/coding-setup${query}`, h)
+        .expect(200)
+    ).body,
   );
 
 async function companyWith(slug: string, routes: string[]) {
@@ -170,6 +177,7 @@ const sideEffects = async () =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -219,6 +227,7 @@ beforeAll(async () => {
   ]);
 }, 120_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -402,15 +411,30 @@ describe('when nothing can start (ADR-0098)', () => {
       target: { type: 'task', id: last },
     });
     // A task that is not one of this project's open tasks with a repository, or bad input.
-    await alice.get(`/v1/projects/${project}/coding-setup?task=${ids.runnable}`, h).expect(404);
-    await alice.get(`/v1/projects/${project}/coding-setup?task=${randomUUID()}`, h).expect(404);
-    await alice.get(`/v1/projects/${project}/coding-setup?task=nope`, h).expect(400);
-    await alice.get(`/v1/projects/${project}/coding-setup?other=1`, h).expect(400);
+    await alice
+      .at(native.publicUrl)
+      .get(`/v1/projects/${project}/coding-setup?task=${ids.runnable}`, h)
+      .expect(404);
+    await alice
+      .at(native.publicUrl)
+      .get(`/v1/projects/${project}/coding-setup?task=${randomUUID()}`, h)
+      .expect(404);
+    await alice
+      .at(native.publicUrl)
+      .get(`/v1/projects/${project}/coding-setup?task=nope`, h)
+      .expect(400);
+    await alice
+      .at(native.publicUrl)
+      .get(`/v1/projects/${project}/coding-setup?other=1`, h)
+      .expect(400);
   });
 
   it('another tenant gets 404 for the project and for its tasks', async () => {
-    await bob.get(`/v1/projects/${ids.shop}/coding-setup`, bh).expect(404);
-    await bob.get(`/v1/projects/${ids.shop}/coding-setup?task=${ids.runnable}`, bh).expect(404);
-    await bob.get(`/v1/projects/${ids.shop}/coding-setup`, h).expect(404);
+    await bob.at(native.publicUrl).get(`/v1/projects/${ids.shop}/coding-setup`, bh).expect(404);
+    await bob
+      .at(native.publicUrl)
+      .get(`/v1/projects/${ids.shop}/coding-setup?task=${ids.runnable}`, bh)
+      .expect(404);
+    await bob.at(native.publicUrl).get(`/v1/projects/${ids.shop}/coding-setup`, h).expect(404);
   });
 });

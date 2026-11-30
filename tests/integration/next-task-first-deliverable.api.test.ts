@@ -44,7 +44,12 @@ const q = (o: Record<string, string | undefined>) => {
 };
 const setup = async (project: string, o: Record<string, string | undefined> = {}, who = alice) =>
   CodingSetup.parse(
-    (await who.get(`/v1/projects/${project}/coding-setup${q(o)}`, h).expect(200)).body,
+    (
+      await who
+        .at(native.publicUrl)
+        .get(`/v1/projects/${project}/coding-setup${q(o)}`, h)
+        .expect(200)
+    ).body,
   );
 const next = async (project: string, cursor?: string, who = alice) =>
   ProjectNextTask.parse(
@@ -57,8 +62,12 @@ const next = async (project: string, cursor?: string, who = alice) =>
   );
 const home = async (project: string) =>
   FirstDeliverableResume.parse(
-    (await alice.get(`/v1/tenants/${tenant}/first-deliverable?project=${project}`, h).expect(200))
-      .body,
+    (
+      await alice
+        .at(native.publicUrl)
+        .get(`/v1/tenants/${tenant}/first-deliverable?project=${project}`, h)
+        .expect(200)
+    ).body,
   );
 const choose = async (project: string, taskId: string | null, who = alice) => {
   const cur = await next(project);
@@ -306,7 +315,10 @@ describe('the chosen Next task carried through first-deliverable setup (ADR-0187
     const other = await setup(ids.project!, { scan: 'all' });
     expect(other.nextTask).toMatchObject({ followed: false, notFollowed: 'other_work' });
     expect(other.pairing).toMatchObject({ outcome: 'runnable', taskId: ids.login });
-    await alice.get(`/v1/projects/${ids.project}/coding-setup?scan=some`, h).expect(400);
+    await alice
+      .at(native.publicUrl)
+      .get(`/v1/projects/${ids.project}/coding-setup?scan=some`, h)
+      .expect(400);
 
     // A chosen task naming no repository of the project cannot be previewed: the scan runs.
     await choose(ids.project!, ids.post!);
@@ -437,6 +449,7 @@ describe('the chosen Next task carried through first-deliverable setup (ADR-0187
     expect(
       (
         await dave
+          .at(native.publicUrl)
           .get(
             `/v1/projects/${ids.deep}/coding-setup?cursor=${encodeURIComponent(s1.pairing!.cursor!)}`,
             h,

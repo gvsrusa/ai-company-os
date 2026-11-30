@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -19,6 +20,7 @@ import { createTenant, startApi, type ApiClient, type TestApi } from '../support
  * winner keeps its own objective and the loser changes nothing. Real PostgreSQL and Keycloak.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner, the founder
 let carol: ApiClient; // auditor
@@ -33,6 +35,7 @@ const resume = async (who = alice, company?: string) =>
   FirstDeliverableResume.parse(
     (
       await who
+        .at(native.publicUrl)
         .get(`/v1/tenants/${tenant}/first-deliverable${company ? `?company=${company}` : ''}`, h)
         .expect(200)
     ).body,
@@ -66,6 +69,7 @@ const projectsIn = async (companyId: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -87,6 +91,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
