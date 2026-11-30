@@ -1,4 +1,5 @@
 //! JavaScript string handling for JSON protocols that can carry unpaired UTF-16 surrogates.
+pub mod stringify;
 use serde::de::{Deserialize, Deserializer, Visitor};
 use serde_json::value::RawValue;
 use std::fmt;

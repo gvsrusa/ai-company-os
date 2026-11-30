@@ -207,3 +207,17 @@ pub fn strip_model_reasoning(
 ) -> napi::bindgen_prelude::Utf16String {
     aicos_models::response::strip_reasoning(&text).into()
 }
+
+/// Validate stored design tokens using the same grammar as version publication.
+#[napi]
+pub fn design_token_properties(tree: String) -> Result<String> {
+    let tree =
+        serde_json::from_str(&tree).map_err(|_| Error::from_reason("invalid design token JSON"))?;
+    let result = aicos_api_core::design_tokens::flatten(&tree);
+    let errors: Vec<_> = result
+        .errors
+        .into_iter()
+        .map(|(path, message)| serde_json::json!({"path":path,"message":message}))
+        .collect();
+    Ok(serde_json::json!({"tokens":result.properties,"errors":errors}).to_string())
+}

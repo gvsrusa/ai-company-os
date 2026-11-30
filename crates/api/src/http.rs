@@ -13,7 +13,7 @@ use uuid::Uuid;
 pub struct Entity(pub serde_json::Value);
 impl IntoResponse for Entity {
     fn into_response(self) -> Response {
-        JsonBytes(self.0.to_string().into_bytes()).into_response()
+        JsonBytes(aicos_js_json::stringify::ordinary(&self.0).into_bytes()).into_response()
     }
 }
 pub struct JsonBytes(pub Vec<u8>);

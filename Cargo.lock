@@ -24,6 +24,7 @@ dependencies = [
  "aicos-api-core",
  "aicos-authz",
  "aicos-integrations",
+ "aicos-js-json",
  "aicos-outbound",
  "aicos-postgres",
  "aicos-push",
@@ -60,10 +61,13 @@ dependencies = [
 name = "aicos-api-core"
 version = "0.1.0"
 dependencies = [
+ "aicos-js-json",
  "base64 0.22.1",
  "crc32fast",
  "flate2",
+ "regex",
  "ring",
+ "ryu-js",
  "serde_json",
 ]
 
@@ -96,6 +100,7 @@ dependencies = [
 name = "aicos-js-json"
 version = "0.1.0"
 dependencies = [
+ "ryu-js",
  "serde",
  "serde_json",
 ]

@@ -1,3 +1,4 @@
+export function designTokenProperties(tree: string): string;
 export function decodeScreenshot(data: Buffer): { width: number; height: number; rgba: Buffer };
 export function compareScreenshots(
   left: Buffer,

@@ -7,10 +7,12 @@ import {
   MemberList,
   ProjectDesignSystem,
 } from '@aicos/contracts';
+import { designSystemDigest } from '../../apps/api/src/design/tokens.js';
 import { closeRenderer } from '../../apps/api/src/design/renderer.js';
 import { decodePng } from '../../apps/api/src/design/png-diff.js';
+import { startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -20,6 +22,9 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let systems: ApiClient;
+let designer: ApiClient;
 let alice: ApiClient; // owner
 let carol: ApiClient; // member → creative director
 let dave: ApiClient; // member → product designer
@@ -53,6 +58,9 @@ const userId = async (name: string) =>
 beforeAll(async () => {
   db = await createTestDatabase();
   api = await startApi(db);
+  native = await startNative(db.runtimeUrl);
+  systems = client(native.publicUrl, 'alice@alpha.test');
+  designer = client(native.publicUrl, 'dave@alpha.test');
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -74,6 +82,7 @@ beforeAll(async () => {
   bobH = { 'X-Tenant-Id': beta };
 }, 120_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await closeRenderer();
   await api.close();
   await db.drop();
@@ -157,14 +166,26 @@ describe('design roles (DES-002)', () => {
 describe('design systems (DES-005)', () => {
   it('publishes immutable, validated, content-addressed versions', async () => {
     ids.system = (
-      await alice
-        .post(`/v1/companies/${p.company}/design-systems`, { name: 'Acme UI' }, h)
+      await systems
+        .post(
+          `/v1/companies/${p.company}/design-systems`,
+          { name: 'Acme UI' },
+          { ...h, 'Idempotency-Key': 'create-acme-design' },
+        )
         .expect(201)
     ).body.id;
-    await alice
+    const replayCreate = await alice
+      .post(
+        `/v1/companies/${p.company}/design-systems`,
+        { name: ' Acme UI ' },
+        { ...h, 'Idempotency-Key': 'create-acme-design' },
+      )
+      .expect(201);
+    expect(replayCreate.body.id).toBe(ids.system);
+    await systems
       .post(`/v1/companies/${p.company}/design-systems`, { name: 'Acme UI' }, h)
       .expect(409);
-    const v = await alice
+    const v = await systems
       .post(
         `/v1/design-systems/${ids.system}/versions`,
         {
@@ -176,6 +197,11 @@ describe('design systems (DES-005)', () => {
       )
       .expect(201);
     expect(v.body).toMatchObject({ version: '1.0.0', publishedBy: ids.alice, adoptedBy: [] });
+    expect(v.body.digest).toBe(
+      designSystemDigest(tokens, [
+        { name: 'Button', html: '<button>Go</button>', css: 'button{padding:8px}' },
+      ]),
+    );
     expect(v.body.digest).toMatch(/^sha256:[0-9a-f]{64}$/);
     ids.v1 = v.body.id;
     // Replay answers from the record; a re-publish of the same version is refused.
@@ -195,7 +221,7 @@ describe('design systems (DES-005)', () => {
       .post(`/v1/design-systems/${ids.system}/versions`, { version: '1.0.0', tokens }, h)
       .expect(409);
     ids.v2 = (
-      await alice
+      await systems
         .post(
           `/v1/design-systems/${ids.system}/versions`,
           {
@@ -209,6 +235,9 @@ describe('design systems (DES-005)', () => {
         .expect(201)
     ).body.id;
     const list = (await carol.get(`/v1/companies/${p.company}/design-systems`, h).expect(200)).body;
+    expect(
+      (await systems.get(`/v1/companies/${p.company}/design-systems`, h).expect(200)).body,
+    ).toEqual(list);
     expect(list.items).toEqual([
       expect.objectContaining({ id: ids.system, latestVersion: '1.10.0' }),
     ]);
@@ -237,26 +266,30 @@ describe('design systems (DES-005)', () => {
     ['a url() value', { c: { $type: 'color', $value: 'url(https://x.test/a.png)' } }],
     ['an empty tree', {}],
   ])('refuses %s (400)', async (_what, bad) => {
-    const r = await alice
-      .post(`/v1/design-systems/${ids.system}/versions`, { version: '9.9.9', tokens: bad }, h)
-      .expect(400);
+    const url = `/v1/design-systems/${ids.system}/versions`;
+    const input = { version: '9.9.9', tokens: bad };
+    const [r, original] = await Promise.all([
+      systems.post(url, input, h).expect(400),
+      alice.post(url, input, h).expect(400),
+    ]);
     expect(r.body.code).toBe('validation_failed');
+    expect(r.body.errors).toEqual(original.body.errors);
   });
 
   it('projects adopt a version with If-Match; reuse across projects is shown', async () => {
     const before = ProjectDesignSystem.parse(
-      (await dave.get(`/v1/projects/${p.analyticsProject}/design-system`, h).expect(200)).body,
+      (await designer.get(`/v1/projects/${p.analyticsProject}/design-system`, h).expect(200)).body,
     );
     expect(before).toMatchObject({ configured: false, version: 0 });
     const url = `/v1/projects/${p.analyticsProject}/design-system`;
-    await dave.put(url, { designSystemVersionId: ids.v2 }, h).expect(428);
-    await dave.put(url, { designSystemVersionId: ids.v2 }, ifm(1)).expect(412);
-    const a = await dave.put(url, { designSystemVersionId: ids.v2 }, ifm(0)).expect(200);
+    await designer.put(url, { designSystemVersionId: ids.v2 }, h).expect(428);
+    await designer.put(url, { designSystemVersionId: ids.v2 }, ifm(1)).expect(412);
+    const a = await designer.put(url, { designSystemVersionId: ids.v2 }, ifm(0)).expect(200);
     expect(a.body).toMatchObject({ configured: true, semver: '1.10.0', version: 1 });
-    await dave.put(url, { designSystemVersionId: ids.v1 }, ifm(0)).expect(412);
-    const b = await dave.put(url, { designSystemVersionId: ids.v1 }, ifm(1)).expect(200);
+    await designer.put(url, { designSystemVersionId: ids.v1 }, ifm(0)).expect(412);
+    const b = await designer.put(url, { designSystemVersionId: ids.v1 }, ifm(1)).expect(200);
     expect(b.body).toMatchObject({ semver: '1.0.0', version: 2, designSystemId: ids.system });
-    await alice
+    await systems
       .put(
         `/v1/projects/${p.commerceProject}/design-system`,
         { designSystemVersionId: ids.v1 },
@@ -266,6 +299,11 @@ describe('design systems (DES-005)', () => {
     const d = DesignSystemDetail.parse(
       (await carol.get(`/v1/design-systems/${ids.system}`, h).expect(200)).body,
     );
+    const mirror = await systems.get(`/v1/design-systems/${ids.system}`, h).expect(200);
+    expect(mirror.body).toEqual(d);
+    const original = await carol.get(`/v1/design-systems/${ids.system}`, h).expect(200);
+    expect(mirror.headers.etag).toBe(original.headers.etag);
+    expect((await designer.get(url, h).expect(200)).headers.etag).toBe('"2"');
     expect(d.versions.map((v) => v.version)).toEqual(['1.10.0', '1.0.0']);
     expect(d.versions[1]!.adoptedBy.map((x) => x.projectName)).toEqual(['Analytics', 'Commerce']);
     expect(d.versions[0]!.adoptedBy).toEqual([]);
@@ -276,7 +314,7 @@ describe('design systems (DES-005)', () => {
         .expect(201)
     ).body.id;
     const os = (
-      await alice
+      await systems
         .post(`/v1/companies/${other}/design-systems`, { name: 'Globex UI' }, h)
         .expect(201)
     ).body.id;
@@ -285,7 +323,7 @@ describe('design systems (DES-005)', () => {
         .post(`/v1/design-systems/${os}/versions`, { version: '1.0.0', tokens }, h)
         .expect(201)
     ).body.id;
-    await alice.put(url, { designSystemVersionId: ov }, ifm(2)).expect(404);
+    await systems.put(url, { designSystemVersionId: ov }, ifm(2)).expect(404);
   });
 });
 
@@ -566,7 +604,10 @@ describe('implemented-UI review (DES-006, DES-008)', () => {
       ['get', `/v1/companies/${p.company}/design-systems`],
     ];
     for (const [m, url, body] of cases) {
-      const r = m === 'get' ? await bob.get(url, bobH) : await bob.post(url, body, bobH);
+      const reader = url.includes('/design-system')
+        ? client(native.publicUrl, 'bob@beta.test')
+        : bob;
+      const r = m === 'get' ? await reader.get(url, bobH) : await reader.post(url, body, bobH);
       expect([url, r.status]).toEqual([url, 404]);
     }
     await bob
@@ -595,7 +636,7 @@ describe('implemented-UI review (DES-006, DES-008)', () => {
       [tenant, ids.dave],
     );
     await dave.get(`/v1/design-systems/${ids.system}`, h).expect(200);
-    await dave
+    await designer
       .post(`/v1/design-systems/${ids.system}/versions`, { version: '6.0.0', tokens }, h)
       .expect(403);
     await dave
@@ -701,5 +742,72 @@ describe('capability delivery respects the design gate (DES-006)', () => {
       [providerTask],
     );
     expect(receipts.rowCount).toBe(0);
+  });
+});
+
+describe('native design version compatibility', () => {
+  it('keeps numeric token names, historic digests and replay keys compatible', async () => {
+    const system = await systems
+      .post(`/v1/companies/${p.company}/design-systems`, { name: 'Numeric tokens' }, h)
+      .expect(201);
+    const url = `/v1/design-systems/${system.body.id}/versions`;
+    const tree = {
+      '10': { $type: 'dimension', $value: { unit: 'px', value: 0.0001 } },
+      '2': { $type: 'fontWeight', $value: 100, $description: 'Accent 🎨' },
+    };
+    const input = { version: '2.1.0', tokens: tree };
+    const key = { ...h, 'Idempotency-Key': 'numeric-token-publish' };
+    const first = await systems.post(url, input, key).expect(201);
+    expect(first.body.digest).toBe(designSystemDigest(tree, []));
+    const replay = await alice.post(url, { components: [], ...input }, key).expect(201);
+    expect(replay.body).toEqual(first.body);
+    const detail = `/v1/design-systems/${system.body.id}`;
+    const [original, result] = await Promise.all([
+      alice.get(detail, h).expect(200),
+      systems.get(detail, h).expect(200),
+    ]);
+    expect(result.text).toBe(original.text);
+    expect(result.headers.etag).toBe(original.headers.etag);
+    await systems.get(detail, { ...h, 'If-None-Match': original.headers.etag }).expect(304);
+    for (const body of [
+      {},
+      { version: '00.1.0', tokens: [], x: 1 },
+      {
+        version: '1.0.0',
+        tokens: tree,
+        components: [{ name: '-bad', html: '', css: null, extra: true }],
+      },
+      {
+        version: '1.0.0',
+        tokens: tree,
+        components: [
+          { name: 'X', html: 'a', css: '' },
+          { name: 'X', html: 'b', css: '' },
+        ],
+      },
+    ]) {
+      const [native, old] = await Promise.all([
+        systems.post(url, body, h).expect(400),
+        alice.post(url, body, h).expect(400),
+      ]);
+      expect(native.body.errors).toEqual(old.body.errors);
+    }
+    const project = (
+      await alice
+        .post(
+          `/v1/companies/${p.company}/projects`,
+          { name: 'Design trials', slug: 'design-trials' },
+          h,
+        )
+        .expect(201)
+    ).body;
+    const adoption = `/v1/projects/${project.id}/design-system`;
+    const change = { designSystemVersionId: first.body.id };
+    const resultCodes = await Promise.all([
+      systems.put(adoption, change, ifm(0)),
+      alice.put(adoption, change, ifm(0)),
+    ]);
+    expect(resultCodes.map((r) => r.status).sort()).toEqual([200, 412]);
+    expect((await systems.get(adoption, h).expect(200)).body.version).toBe(1);
   });
 });

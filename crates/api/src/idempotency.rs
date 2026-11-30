@@ -33,8 +33,7 @@ impl<'a> PostKey<'a> {
                 json!([{"path":"Idempotency-Key","message":"invalid format"}]),
             ));
         }
-        let mut canonical = body.clone();
-        canonical.sort_all_objects();
+        let canonical = aicos_js_json::stringify::canonical(body);
         let identity = format!(
             "POST {}:{}\n{canonical}",
             tenant.unwrap_or("-"),

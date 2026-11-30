@@ -15,6 +15,7 @@ regex = "1"
 mime = "0.3"
 tokio-util = { version = "0.7", features = ["io"] }
 base64 = "0.22"
+aicos-js-json = { path = "../js-json" }
 aicos-api-core = { path = "../api-core" }
 ring = "0.17"
 aicos-postgres = { path = "../postgres" }

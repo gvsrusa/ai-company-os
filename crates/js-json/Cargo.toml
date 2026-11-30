@@ -7,4 +7,5 @@ publish.workspace = true
 
 [dependencies]
 serde = "1"
-serde_json = { version = "1", features = ["raw_value"] }
+ryu-js = "1"
+serde_json = { version = "1", features = ["raw_value", "float_roundtrip", "preserve_order"] }

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { flattenDesignTokens } from '@aicos/contracts';
+import { designTokenProperties } from '@aicos/backend-native';
+import type { flattenDesignTokens } from '@aicos/contracts';
 import type { CssToken } from './renderer.js';
 
 /**
@@ -8,7 +9,9 @@ import type { CssToken } from './renderer.js';
  * ever reach the renderer.
  */
 export function cssTokens(tree: unknown): CssToken[] {
-  const { tokens, errors } = flattenDesignTokens(tree);
+  const { tokens, errors } = JSON.parse(
+    designTokenProperties(JSON.stringify(tree) ?? 'null'),
+  ) as ReturnType<typeof flattenDesignTokens>;
   if (errors.length)
     throw new Error(`stored design tokens are invalid: ${errors.map((e) => e.path).join(', ')}`);
   return tokens.map((t) => ({ name: t.name, value: t.css }));
