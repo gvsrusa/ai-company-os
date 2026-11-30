@@ -132,6 +132,29 @@ export function workspaceLineDiff(
   context: number,
 ): string;
 
+export function sameReceiptModel(route: string, model: string): boolean;
+export function modelUsageReceipt(
+  fields: {
+    object: string | undefined;
+    id: string | undefined;
+    model: string | undefined;
+    created: number | undefined;
+    prompt: number | undefined;
+    completion: number | undefined;
+  } | null,
+  expected: string,
+):
+  | { kind: 'unusable'; reason: string }
+  | {
+      kind: 'found';
+      record: {
+        id: string;
+        model: string;
+        created: number | null;
+        promptTokens: number;
+        completionTokens: number;
+      };
+    };
 export function parseModelReply(
   provider: 'ollama' | 'openai-compatible',
   body: string,

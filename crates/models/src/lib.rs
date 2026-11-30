@@ -1,5 +1,6 @@
 //! Model provider wire formats. The reservation digest and the HTTP body use these exact bytes.
 pub mod http;
+pub mod receipt;
 pub mod response;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;

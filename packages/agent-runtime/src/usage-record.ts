@@ -1,3 +1,4 @@
+import { modelUsageReceipt, sameReceiptModel } from '@aicos/backend-native';
 import { modelHttp } from './model-http.js';
 import { ModelError } from './model.js';
 import { PROVIDER_RESPONSE_ID } from './openai-compatible.js';
@@ -25,42 +26,30 @@ export type UsageRecordLookup =
   | { kind: 'not_found' }
   | { kind: 'unusable'; reason: string };
 
-const isCount = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0;
+const text = (v: unknown) => (typeof v === 'string' ? v : undefined);
+const number = (v: unknown) => (typeof v === 'number' ? v : undefined);
 
-/** Parses a retrieved `chat.completion` object as evidence for `expectedId`. */
+/** Only the provider's evidence fields cross the native boundary, including for callers with extra non-JSON fields. */
 export function parseUsageRecord(body: unknown, expectedId: string): UsageRecordLookup {
   if (!body || typeof body !== 'object' || Array.isArray(body))
-    return { kind: 'unusable', reason: 'the provider returned something other than a record' };
+    return modelUsageReceipt(null, expectedId);
   const b = body as Record<string, unknown>;
-  if (b.object !== 'chat.completion')
-    return { kind: 'unusable', reason: 'the provider record is not a chat completion' };
-  if (b.id !== expectedId)
-    return { kind: 'unusable', reason: 'the provider record names a different response id' };
-  if (typeof b.model !== 'string' || b.model.length < 1 || b.model.length > 200)
-    return { kind: 'unusable', reason: 'the provider record names no model' };
-  const u = b.usage as Record<string, unknown> | null | undefined;
-  if (!u || !isCount(u.prompt_tokens) || !isCount(u.completion_tokens))
-    return { kind: 'unusable', reason: 'the provider record has no token usage' };
-  return {
-    kind: 'found',
-    record: {
-      id: expectedId,
-      model: b.model,
-      created: isCount(b.created) ? b.created : null,
-      promptTokens: u.prompt_tokens,
-      completionTokens: u.completion_tokens,
+  const usage = b.usage as Record<string, unknown> | null | undefined;
+  return modelUsageReceipt(
+    {
+      object: text(b.object),
+      id: text(b.id),
+      model: text(b.model),
+      created: number(b.created),
+      prompt: number(usage?.prompt_tokens),
+      completion: number(usage?.completion_tokens),
     },
-  };
+    expectedId,
+  );
 }
 
-/**
- * Whether the record's model is the route's model: equal, or a dated snapshot the provider
- * resolved it to (`gpt-4o-mini` → `gpt-4o-mini-2024-07-18`).
- */
-export const sameModel = (routeModel: string, recordModel: string) =>
-  recordModel === routeModel ||
-  (recordModel.startsWith(`${routeModel}-`) &&
-    /^\d{4}(-\d{2}-\d{2})?$/.test(recordModel.slice(routeModel.length + 1)));
+/** The route model itself or its year / date snapshot from the provider. */
+export const sameModel = sameReceiptModel;
 
 /**
  * Reads the stored completion `id` from the endpoint with its credential. Never follows a

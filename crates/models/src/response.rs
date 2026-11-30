@@ -179,7 +179,7 @@ struct Reply<'a> {
 }
 fn count(raw: Option<&RawValue>) -> bool {
     raw.and_then(|v| v.get().parse::<f64>().ok())
-        .is_some_and(|n| n.is_finite() && n >= 0.0 && n.fract() == 0.0)
+        .is_some_and(crate::receipt::count)
 }
 pub fn decode(provider: Provider, json: &str, priced: bool) -> Result<String, Failure> {
     let body: &RawValue = serde_json::from_str(json).map_err(|_| Failure::Malformed)?;

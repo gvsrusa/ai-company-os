@@ -69,6 +69,20 @@ describe('provider usage records (ADR-0083)', () => {
     });
   });
 
+  it('preserves UTF-16 identifiers and validates the stored model length in code units', () => {
+    const id = 'call-\ud800';
+    const model = '😀'.repeat(100);
+    const body = { ...RECEIPT, id, model, created: Infinity };
+    expect(parseUsageRecord(body, id)).toEqual({
+      kind: 'found',
+      record: { id, model, created: null, promptTokens: 13, completionTokens: 18 },
+    });
+    expect(parseUsageRecord({ ...body, model: model + 'x' }, id)).toEqual({
+      kind: 'unusable',
+      reason: 'the provider record names no model',
+    });
+  });
+
   it('refuses a record of another id, without usage, or that is not a completion', () => {
     expect(parseUsageRecord(RECEIPT, 'chatcmpl-other').kind).toBe('unusable');
     expect(parseUsageRecord({ ...RECEIPT, usage: null }, 'chatcmpl-abc123')).toEqual({

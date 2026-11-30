@@ -20,6 +20,8 @@ export const {
   encryptPushPayload,
   serializeModelRequest,
   parseModelReply,
+  modelUsageReceipt,
+  sameReceiptModel,
   stripModelReasoning,
   signWorkEnvelope,
   verifyWorkEnvelope,
