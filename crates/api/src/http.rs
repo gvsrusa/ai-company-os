@@ -131,6 +131,7 @@ pub enum Problem {
     InvalidTenant,
     TenantRequired,
     Forbidden,
+    ForbiddenMessage(String),
     ForbiddenDetail(&'static str),
     Cursor,
     PreconditionRequired,
@@ -290,6 +291,7 @@ impl Problem {
                 "tenant_context_required",
                 "X-Tenant-Id header is required for this route.",
             ),
+            Self::ForbiddenMessage(detail) => (StatusCode::FORBIDDEN, "forbidden", detail.as_str()),
             Self::ForbiddenDetail(detail) => (StatusCode::FORBIDDEN, "forbidden", *detail),
             Self::Forbidden => (
                 StatusCode::FORBIDDEN,

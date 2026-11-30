@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Deployment, InvitationCreated, ReleaseOverviewPage } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -13,6 +14,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+const migrated = new Map<ApiClient, ApiClient>();
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
 let bob: ApiClient; // another tenant
@@ -25,7 +28,12 @@ const dg = (c: string) => `sha256:${c.repeat(64)}`;
 
 const overview = async (query = '', as: ApiClient = alice) =>
   ReleaseOverviewPage.parse(
-    (await as.get(`/v1/companies/${p.company}/release-overview${query}`, h).expect(200)).body,
+    await compareApiRead(
+      migrated.get(as)!,
+      as,
+      `/v1/companies/${p.company}/release-overview${query}`,
+      h,
+    ),
   );
 const deployment = async (id: string) =>
   Deployment.parse((await alice.get(`/v1/deployments/${id}`, h).expect(200)).body);
@@ -73,10 +81,14 @@ const deploy = async (revision: string, digest: string, outcome: 'succeeded' | '
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
+  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   dave = await api.as('dave@alpha.test');
+  migrated.set(dave, client(native.publicUrl, 'dave@alpha.test'));
   bob = await api.as('bob@beta.test');
+  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   const tenant = await createTenant(alice, 'overview-tenant');
   const inv = InvitationCreated.parse(
     (await alice.post(`/v1/tenants/${tenant}/invitations`, { role: 'member' }).expect(201)).body,
@@ -98,6 +110,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -173,15 +186,22 @@ describe('release overview', () => {
     // A cursor from another listing is refused.
     const apps = (await alice.get(`/v1/companies/${p.company}/applications?limit=1`, h).expect(200))
       .body as { nextCursor: string };
-    const r = await alice
+    const r = await migrated
+      .get(alice)!
       .get(
         `/v1/companies/${p.company}/release-overview?cursor=${encodeURIComponent(apps.nextCursor)}`,
         h,
       )
       .expect(400);
     expect(r.body.code).toBe('invalid_cursor');
-    await alice.get(`/v1/companies/${p.company}/release-overview?limit=0`, h).expect(400);
-    await alice.get(`/v1/companies/${p.company}/release-overview?extra=1`, h).expect(400);
+    await migrated
+      .get(alice)!
+      .get(`/v1/companies/${p.company}/release-overview?limit=0`, h)
+      .expect(400);
+    await migrated
+      .get(alice)!
+      .get(`/v1/companies/${p.company}/release-overview?extra=1`, h)
+      .expect(400);
   });
 
   it('lets a member read it', async () => {
@@ -190,11 +210,14 @@ describe('release overview', () => {
   });
 
   it("is 404 for another tenant's company and refused without membership", async () => {
-    const r = await bob.get(`/v1/companies/${p.company}/release-overview`, bh).expect(404);
+    const r = await migrated
+      .get(bob)!
+      .get(`/v1/companies/${p.company}/release-overview`, bh)
+      .expect(404);
     expect(r.body.code).toBe('not_found');
     // Bob naming Alice's tenant is not a member there.
-    const denied = await bob.get(`/v1/companies/${p.company}/release-overview`, h);
+    const denied = await migrated.get(bob)!.get(`/v1/companies/${p.company}/release-overview`, h);
     expect([403, 404]).toContain(denied.status);
-    await alice.get(`/v1/companies/${randomUUID()}/release-overview`, h).expect(404);
+    await migrated.get(alice)!.get(`/v1/companies/${randomUUID()}/release-overview`, h).expect(404);
   });
 });

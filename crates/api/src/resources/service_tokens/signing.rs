@@ -17,6 +17,7 @@ struct Key {
     kid: String,
     jwk: Value,
     private: EncodingKey,
+    public: jsonwebtoken::DecodingKey,
 }
 impl Signing {
     pub fn from_env(oidc_issuer: &str) -> Result<Self> {
@@ -84,8 +85,33 @@ impl Signing {
             kid,
             jwk,
             private: EncodingKey::from_ec_der(&der),
+            public: jsonwebtoken::DecodingKey::from_ec_der(&point),
         });
         self.key.get().ok_or(Problem::Internal)
+    }
+    pub(super) fn is_issuer(&self, claims: &Value) -> bool {
+        claims["iss"].as_str() == Some(self.issuer.as_str())
+    }
+    pub(super) fn verify(&self, token: &str) -> Result<Value, Problem> {
+        let key = self.load()?;
+        let mut validation = jsonwebtoken::Validation::new(Algorithm::ES256);
+        validation.set_required_spec_claims(&["sub", "aud", "exp", "iat", "iss"]);
+        validation.set_issuer(&[&self.issuer]);
+        validation.validate_aud = false; // The build audience must match the signed subject, checked by the caller.
+        validation.validate_nbf = true;
+        validation.leeway = 0;
+        let jwt = jsonwebtoken::decode::<Value>(token, &key.public, &validation)
+            .map_err(|_| Problem::Unauthorized)?;
+        let typ = jwt.header.typ.as_deref().unwrap_or("").to_ascii_lowercase();
+        if !matches!(typ.as_str(), "at+jwt" | "application/at+jwt")
+            || !jwt.claims["iat"].is_number()
+            || !jwt.claims["exp"]
+                .as_f64()
+                .is_some_and(|s| s > chrono::Utc::now().timestamp() as f64)
+        {
+            return Err(Problem::Unauthorized);
+        }
+        Ok(jwt.claims)
     }
     pub(super) fn jwks(&self) -> Result<Value, Problem> {
         Ok(json!({"keys":[self.load()?.jwk]}))

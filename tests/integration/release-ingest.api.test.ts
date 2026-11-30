@@ -219,7 +219,7 @@ describe('builds reported by the application itself', () => {
     const token = await tokenFor('commerce', p.commerceApp);
     const key = `build-${randomUUID()}`;
     const body = buildBody(ids.commerceRepo!, sha('a'), dg('a'));
-    const first = await api.anon
+    const first = await nativeAnon
       .post(`/v1/applications/${p.commerceApp}/builds`, body, {
         ...bearer(token),
         'Idempotency-Key': key,
@@ -245,7 +245,7 @@ describe('builds reported by the application itself', () => {
     expect(Build.parse(again.body).id).toBe(build.id);
     // Keys are per application: another application of the tenant reusing the key is unaffected.
     const analyticsToken = await tokenFor('analytics', p.analyticsApp);
-    await api.anon
+    await nativeAnon
       .post(`/v1/applications/${p.analyticsApp}/builds`, buildBody(ids.analyticsRepo!, sha('b')), {
         ...bearer(analyticsToken),
         'Idempotency-Key': key,
@@ -271,7 +271,7 @@ describe('builds reported by the application itself', () => {
 
   it("an application token cannot record another application's build (403)", async () => {
     const token = await tokenFor('commerce', p.commerceApp);
-    await api.anon
+    await nativeAnon
       .post(
         `/v1/applications/${p.analyticsApp}/builds`,
         buildBody(ids.analyticsRepo!, sha('c')),
@@ -280,14 +280,14 @@ describe('builds reported by the application itself', () => {
       .expect(403);
     // Its own application, but a repository of another application: not found for the token
     // (no existence oracle), the same as a repository that does not exist.
-    const foreignRepo = await api.anon
+    const foreignRepo = await nativeAnon
       .post(
         `/v1/applications/${p.commerceApp}/builds`,
         buildBody(ids.analyticsRepo!, sha('c')),
         bearer(token),
       )
       .expect(404);
-    const missingRepo = await api.anon
+    const missingRepo = await nativeAnon
       .post(
         `/v1/applications/${p.commerceApp}/builds`,
         buildBody(randomUUID(), sha('c')),
@@ -296,7 +296,7 @@ describe('builds reported by the application itself', () => {
       .expect(404);
     expect(foreignRepo.body.code).toBe(missingRepo.body.code);
     // Reported as a person would be ('manual') is refused for an application.
-    await api.anon
+    await nativeAnon
       .post(
         `/v1/applications/${p.commerceApp}/builds`,
         { ...buildBody(ids.commerceRepo!, sha('c')), source: 'manual' },
@@ -307,7 +307,7 @@ describe('builds reported by the application itself', () => {
 
   it('another tenant is 404, whether named in the header or by its ids', async () => {
     const token = await tokenFor('commerce', p.commerceApp);
-    await api.anon
+    await nativeAnon
       .post(
         `/v1/applications/${p.commerceApp}/builds`,
         buildBody(ids.commerceRepo!, sha('d')),
@@ -316,14 +316,14 @@ describe('builds reported by the application itself', () => {
       .expect(404);
     const other = await tokenFor('other', bp.commerceApp);
     // bob's application's token in alice's tenant: the tenant does not match the credential.
-    await api.anon
+    await nativeAnon
       .post(
         `/v1/applications/${bp.commerceApp}/builds`,
         buildBody(ids.otherRepo!, sha('d')),
         bearer(other, h),
       )
       .expect(404);
-    await api.anon
+    await nativeAnon
       .post(
         `/v1/applications/${bp.commerceApp}/builds`,
         buildBody(ids.otherRepo!, sha('d')),
@@ -343,7 +343,7 @@ describe('builds reported by the application itself', () => {
     };
     const sub = `application:${p.commerceApp}`;
     // A well-formed token signed by our key is accepted (the probes below differ in one claim).
-    await api.anon
+    await nativeAnon
       .post(path, body(), bearer(await forge(claims, `builds:${p.commerceApp}`, sub, '5m')))
       .expect(201);
     // Expired.
@@ -353,16 +353,16 @@ describe('builds reported by the application itself', () => {
       sub,
       Math.floor(Date.now() / 1000) - 60,
     );
-    await api.anon.post(path, body(), bearer(expired)).expect(401);
+    await nativeAnon.post(path, body(), bearer(expired)).expect(401);
     // Wrong audience: an interface audience, or a build audience that is not the subject.
-    await api.anon
+    await nativeAnon
       .post(path, body(), bearer(await forge(claims, `interface:${p.ordersInterface}`, sub, '5m')))
       .expect(401);
-    await api.anon
+    await nativeAnon
       .post(path, body(), bearer(await forge(claims, `builds:${p.analyticsApp}`, sub, '5m')))
       .expect(401);
     // A credential of another application named in the claims.
-    await api.anon
+    await nativeAnon
       .post(
         path,
         body(),
@@ -386,10 +386,10 @@ describe('builds reported by the application itself', () => {
       .setIssuedAt()
       .setExpirationTime('5m')
       .sign(stranger);
-    await api.anon.post(path, body(), bearer(foreign)).expect(401);
+    await nativeAnon.post(path, body(), bearer(foreign)).expect(401);
     // A token without the builds.write scope.
     const reportOnly = await tokenFor('commerce', p.commerceApp, 'deployments.report');
-    await api.anon.post(path, body(), bearer(reportOnly)).expect(403);
+    await nativeAnon.post(path, body(), bearer(reportOnly)).expect(403);
     // A build token is not accepted on routes that do not take one.
     const token = await tokenFor('commerce', p.commerceApp);
     await api.anon.get(path, bearer(token)).expect(401);
@@ -413,7 +413,7 @@ describe('builds reported by the application itself', () => {
     const live = await tokenFor('spare', p.commerceApp);
     await api.anon.post(path, body(), bearer(live)).expect(201);
     await alice.post(`/v1/service-credentials/${spare.id}/revoke`, {}, h).expect(200);
-    await api.anon.post(path, body(), bearer(live)).expect(401);
+    await nativeAnon.post(path, body(), bearer(live)).expect(401);
     await exchange(spare, `builds:${p.commerceApp}`).expect(401);
   });
 
@@ -440,7 +440,7 @@ describe('builds reported by the application itself', () => {
 
 describe('deployment outcomes reported by the application itself', () => {
   const report = (token: string, id: string, version: number, outcome = 'succeeded') =>
-    api.anon.post(
+    nativeAnon.post(
       `/v1/deployments/${id}/report`,
       { outcome, environmentUrl: 'https://staging.acme.example' },
       { ...bearer(token), 'If-Match': `"${version}"` },

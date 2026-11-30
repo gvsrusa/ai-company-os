@@ -1,4 +1,5 @@
 //! Public OAuth client credential exchange for build and interface audiences.
+pub(super) mod caller;
 mod signing;
 use super::{input, sha256};
 use crate::{

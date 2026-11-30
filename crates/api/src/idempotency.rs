@@ -6,7 +6,7 @@ use sqlx::{Postgres, Row, Transaction};
 
 pub struct PostKey<'a> {
     user: String,
-    key: Option<&'a str>,
+    key: Option<std::borrow::Cow<'a, str>>,
     path: &'a str,
     hash: String,
 }
@@ -43,16 +43,29 @@ impl<'a> PostKey<'a> {
             hex::encode(ring::digest::digest(&ring::digest::SHA256, identity.as_bytes()).as_ref());
         Ok(Self {
             user: user.to_owned(),
-            key,
+            key: key.map(std::borrow::Cow::Borrowed),
             path,
             hash,
         })
+    }
+    pub fn for_service(mut self, application: &str) -> Self {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        if let Some(raw) = self.key.as_deref() {
+            let digest = ring::digest::digest(
+                &ring::digest::SHA256,
+                format!("application:{application}\n{raw}").as_bytes(),
+            );
+            self.key = Some(format!("svc.{}", URL_SAFE_NO_PAD.encode(digest.as_ref())).into());
+        }
+        self
     }
     pub async fn replay(
         &self,
         tx: &mut Transaction<'_, Postgres>,
     ) -> Result<Option<(StatusCode, Value)>, Problem> {
-        let Some(key) = self.key else { return Ok(None) };
+        let Some(key) = self.key.as_deref() else {
+            return Ok(None);
+        };
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
             .bind(format!("idem:{}:{key}", self.user))
             .execute(&mut **tx)
@@ -88,7 +101,7 @@ impl<'a> PostKey<'a> {
         status: StatusCode,
         result: &Value,
     ) -> Result<(), Problem> {
-        if let Some(key) = self.key {
+        if let Some(key) = self.key.as_deref() {
             sqlx::query("INSERT INTO idempotency_keys (user_id,key,method,path,request_hash,status_code,response_body)
                     VALUES ($1::text::uuid,$2,'POST',$3,$4,$5,$6::text::jsonb)")
                 .bind(&self.user).bind(key).bind(self.path).bind(&self.hash).bind(i32::from(status.as_u16())).bind(result.to_string()).execute(&mut **tx).await?;

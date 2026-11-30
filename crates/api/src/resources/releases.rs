@@ -1,5 +1,10 @@
 //! Tenant-scoped build, CI history and deployment inspection.
+mod build_input;
+mod outcome;
+mod overview;
+mod record;
 use super::*;
+use super::{change::Change, service_tokens::caller::Caller};
 use crate::tenants::issue;
 use axum::{Router, routing::MethodRouter};
 
@@ -15,16 +20,32 @@ enum View {
 }
 pub fn router() -> Router<App> {
     Router::new()
+        .route(
+            "/v1/deployments/{deployment_id}/live-release",
+            axum::routing::get(overview::live),
+        )
+        .route(
+            "/v1/companies/{company_id}/release-overview",
+            axum::routing::get(overview::overview),
+        )
         .route("/v1/builds/{build_id}", read(View::Build))
         .route(
             "/v1/applications/{application_id}/builds",
-            read(View::Builds),
+            read(View::Builds).post(record::handle),
         )
         .route(
             "/v1/applications/{application_id}/ci-history",
             read(View::History),
         )
         .route("/v1/deployments/{deployment_id}", read(View::Deployment))
+        .route(
+            "/v1/deployments/{deployment_id}/report",
+            axum::routing::post(outcome::report),
+        )
+        .route(
+            "/v1/deployments/{deployment_id}/abandon",
+            axum::routing::post(outcome::abandon),
+        )
         .route(
             "/v1/applications/{application_id}/deployments",
             read(View::Deployments),
@@ -146,4 +167,35 @@ async fn fetch(
     } else {
         Entity(body).into_response()
     })
+}
+
+async fn audit(
+    tx: &mut Tx,
+    change: &Change<'_>,
+    service: Option<&Caller>,
+    action: &str,
+    event: &str,
+    mut metadata: Value,
+) -> Result<(), Problem> {
+    if let Some(c) = service {
+        metadata["viaApplicationId"] = json!(c.application);
+        metadata["viaCredentialId"] = json!(c.credential);
+        metadata["viaClientId"] = json!(c.client);
+    }
+    let mut payload = metadata.clone();
+    payload["id"] = json!(change.key);
+    change
+        .record_as(
+            tx,
+            if service.is_some() {
+                "service"
+            } else {
+                "human"
+            },
+            action,
+            event,
+            metadata,
+            payload,
+        )
+        .await
 }

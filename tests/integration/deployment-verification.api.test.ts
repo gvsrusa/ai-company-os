@@ -10,7 +10,8 @@ import {
   SignalIntake,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -21,6 +22,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let rustAlice: ApiClient;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
 let carol: ApiClient; // auditor
@@ -40,7 +43,7 @@ const verification = async (id: string, as: ApiClient = alice) =>
   );
 const cell = async (environment: 'staging' | 'production') => {
   const page = ReleaseOverviewPage.parse(
-    (await alice.get(`/v1/companies/${p.company}/release-overview`, h).expect(200)).body,
+    await compareApiRead(rustAlice, alice, `/v1/companies/${p.company}/release-overview`, h),
   );
   const live = page.items.find((i) => i.applicationId === p.commerceApp)![environment].lastSuccess;
   if (live.status !== 'known') throw new Error('no live deployment');
@@ -134,6 +137,8 @@ const link = (id: string, body: Record<string, unknown>, as: ApiClient = dave) =
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -167,6 +172,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });

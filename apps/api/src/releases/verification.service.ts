@@ -64,7 +64,8 @@ function latestUncorrected(checks: CheckRow[]): CheckRow | undefined {
     .sort(
       (a, b) =>
         b.observed_at.getTime() - a.observed_at.getTime() ||
-        b.created_at.getTime() - a.created_at.getTime(),
+        b.created_at.getTime() - a.created_at.getTime() ||
+        b.id.localeCompare(a.id),
     )[0];
 }
 

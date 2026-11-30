@@ -36,6 +36,8 @@ let db: TestDatabase;
 let api: TestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let rustAlice: ApiClient;
+let rustDave: ApiClient;
+let rustCarol: ApiClient;
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin
 let dave: ApiClient; // member
@@ -128,7 +130,7 @@ const report = async (id: string, outcome: 'succeeded' | 'failed', extra = {}) =
   const cur = await getDeployment(id);
   return Deployment.parse(
     (
-      await alice
+      await rustAlice
         .post(`/v1/deployments/${id}/report`, { outcome, ...extra }, ifm(cur.version))
         .expect(200)
     ).body,
@@ -269,6 +271,8 @@ beforeAll(async () => {
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
   rustAlice = client(native.publicUrl, 'alice@alpha.test');
+  rustDave = client(native.publicUrl, 'dave@alpha.test');
+  rustCarol = client(native.publicUrl, 'carol@alpha.test');
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
@@ -434,7 +438,8 @@ describe('builds (LIF-009)', () => {
     };
     const key = { ...h, 'Idempotency-Key': `build-${randomUUID()}` };
     const first = Build.parse(
-      (await alice.post(`/v1/applications/${p.commerceApp}/builds`, body, key).expect(201)).body,
+      (await rustAlice.post(`/v1/applications/${p.commerceApp}/builds`, body, key).expect(201))
+        .body,
     );
     const replay = await alice.post(`/v1/applications/${p.commerceApp}/builds`, body, key);
     expect(replay.status).toBe(201);
@@ -448,23 +453,23 @@ describe('builds (LIF-009)', () => {
     ids.buildA = first.id;
     ids.artifactA = first.artifacts[0]!.id;
     // Same external id again: a conflict, not a second build.
-    await alice.post(`/v1/applications/${p.commerceApp}/builds`, body, h).expect(409);
+    await rustAlice.post(`/v1/applications/${p.commerceApp}/builds`, body, h).expect(409);
     // Only a succeeded build has artifacts; a repository of another application is refused.
-    await alice
+    await rustAlice
       .post(
         `/v1/applications/${p.commerceApp}/builds`,
         { ...body, externalId: 'x-1', status: 'failed' },
         h,
       )
       .expect(400);
-    await alice
+    await rustAlice
       .post(
         `/v1/applications/${p.commerceApp}/builds`,
         { ...body, externalId: 'x-2', repositoryId: ids.analyticsRepo },
         h,
       )
       .expect(409);
-    await alice
+    await rustAlice
       .post(`/v1/applications/${p.commerceApp}/builds`, { ...body, extra: true }, h)
       .expect(400);
     // KNW-004: application produces the artifact, built from the repository.
@@ -740,7 +745,7 @@ describe('production promotion (OPS-003)', () => {
     expect(github.deployments).toHaveLength(before);
     // Once the lookup works, the same deployment proceeds.
     expect(Deployment.parse((await promote(d.id, dave)).body).status).toBe('in_progress');
-    await carol
+    await rustCarol
       .post(
         `/v1/deployments/${d.id}/abandon`,
         { reason: 'test cleanup' },
@@ -783,18 +788,20 @@ describe('production promotion (OPS-003)', () => {
     const blocked = await promote(next.id, dave, 409);
     expect(blocked.body.detail).toMatch(/is in progress/);
     const cur = await getDeployment(ids.devStuck!);
-    await dave
+    await rustDave
       .post(
         `/v1/deployments/${ids.devStuck}/abandon`,
         { reason: 'pipeline lost' },
         ifm(cur.version),
       )
       .expect(403);
-    await carol.post(`/v1/deployments/${ids.devStuck}/abandon`, {}, ifm(cur.version)).expect(400);
+    await rustCarol
+      .post(`/v1/deployments/${ids.devStuck}/abandon`, {}, ifm(cur.version))
+      .expect(400);
     const statusesBefore = [...github.statuses.values()].flat().length;
     const abandoned = Deployment.parse(
       (
-        await carol
+        await rustCarol
           .post(
             `/v1/deployments/${ids.devStuck}/abandon`,
             { reason: 'pipeline lost the job' },
@@ -813,7 +820,7 @@ describe('production promotion (OPS-003)', () => {
       [ids.devStuck],
     );
     expect(audit.rows).toEqual([{ reason: 'pipeline lost the job' }]);
-    await carol
+    await rustCarol
       .post(`/v1/deployments/${ids.devStuck}/abandon`, { reason: 'again' }, ifm(abandoned.version))
       .expect(409);
     // The environment is free again.

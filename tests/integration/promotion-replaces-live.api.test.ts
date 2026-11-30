@@ -12,7 +12,8 @@ import {
 import { canonicalJson } from '@aicos/domain';
 import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -24,6 +25,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+const migrated = new Map<ApiClient, ApiClient>();
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin
 let bob: ApiClient; // owner of another tenant
@@ -69,7 +72,7 @@ const getApproval = async (id: string) =>
   ApprovalRequest.parse((await alice.get(`/v1/approval-requests/${id}`, h).expect(200)).body);
 const liveRelease = async (id: string) =>
   DeploymentLiveRelease.parse(
-    (await alice.get(`/v1/deployments/${id}/live-release`, h).expect(200)).body,
+    await compareApiRead(migrated.get(alice)!, alice, `/v1/deployments/${id}/live-release`, h),
   );
 /** Records a succeeded build of the revision with one artifact. */
 const recordBuild = async (revision: string, digest: string, app = p.commerceApp) => {
@@ -225,12 +228,16 @@ beforeAll(async () => {
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
   alice = await api.as('alice@alpha.test');
+  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   carol = await api.as('carol@alpha.test');
+  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
   bob = await api.as('bob@beta.test');
+  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   const tenant = await createTenant(alice, 'promotion-replaces');
   const inv = InvitationCreated.parse(
     (await alice.post(`/v1/tenants/${tenant}/invitations`, { role: 'admin' }).expect(201)).body,
@@ -284,6 +291,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   github.server?.close();
@@ -471,9 +479,9 @@ describe('a production approval is bound to the release it replaces (ADR-0084)',
   });
 
   it('hides the live release from another tenant and from non-members (404)', async () => {
-    await bob.get(`/v1/deployments/${ids.B}/live-release`, bh).expect(404);
-    await bob.get(`/v1/deployments/${ids.B}/live-release`, h).expect(404);
-    await alice.get(`/v1/deployments/${randomUUID()}/live-release`, h).expect(404);
+    await migrated.get(bob)!.get(`/v1/deployments/${ids.B}/live-release`, bh).expect(404);
+    await migrated.get(bob)!.get(`/v1/deployments/${ids.B}/live-release`, h).expect(404);
+    await migrated.get(alice)!.get(`/v1/deployments/${randomUUID()}/live-release`, h).expect(404);
   });
 });
 
