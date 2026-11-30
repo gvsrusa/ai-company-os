@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { FileWriteSearchPage, RunEventList, Task } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -15,6 +16,9 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+const migrated = new Map<ApiClient, ApiClient>();
+
 let alice: ApiClient;
 let bob: ApiClient;
 let p: Portfolio;
@@ -31,8 +35,14 @@ const h = () => ({ 'X-Tenant-Id': tenant });
 const sha = (b: string) => `sha256:${createHash('sha256').update(b).digest('hex')}`;
 const url = (o: Record<string, string | number>) =>
   `/v1/tenants/${tenant}/file-search?${new URLSearchParams(Object.entries(o).map(([k, v]) => [k, String(v)]))}`;
-const find = async (o: Record<string, string | number>, c: ApiClient = alice) =>
-  FileWriteSearchPage.parse((await c.get(url(o), h()).expect(200)).body);
+const find = async (o: Record<string, string | number>, c: ApiClient = alice) => {
+  const [result, original] = await Promise.all(
+    [migrated.get(c)!, c].map((api) => api.get(url(o), h()).expect(200)),
+  );
+  expect(result.body).toEqual(original.body);
+  expect(result.headers.etag).toBe(original.headers.etag);
+  return FileWriteSearchPage.parse(result.body);
+};
 const rowsOf = (page: FileWriteSearchPage) =>
   page.items.map((i) => [i.runId, i.path, i.latest.tool, i.latest.seq]);
 
@@ -121,13 +131,16 @@ async function task(title: string, repositoryId: string) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     github: () => {
       throw new Error('GitHub must not be called by a search');
     },
   });
   alice = await api.as('alice@alpha.test');
+  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   bob = await api.as('bob@beta.test');
+  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   tenant = await createTenant(alice, 'file-search-deletes');
   bobTenant = await createTenant(bob, 'file-search-deletes-other');
   ids.alice = (await alice.get('/v1/me').expect(200)).body.id as string;
@@ -193,6 +206,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });

@@ -7,7 +7,8 @@ import {
   SignalIntake,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -20,6 +21,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+const migrated = new Map<ApiClient, ApiClient>();
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
 let bob: ApiClient; // owner of another tenant
@@ -31,10 +34,19 @@ const ids: Record<string, string> = {};
 
 type Page = ReturnType<typeof SearchPage.parse>;
 const h = () => ({ 'X-Tenant-Id': tenant });
+const url = (q: Record<string, string>, t: string) =>
+  `/v1/tenants/${t}/signal-search?${new URLSearchParams(q)}`;
 const find = (c: ApiClient, q: Record<string, string>, t = tenant) =>
-  c.get(`/v1/tenants/${t}/signal-search?${new URLSearchParams(q)}`);
-const ok = async (c: ApiClient, q: Record<string, string>, t = tenant) =>
-  SearchPage.parse((await find(c, q, t).expect(200)).body);
+  migrated.get(c)!.get(url(q, t));
+const ok = async (c: ApiClient, q: Record<string, string>, t = tenant) => {
+  const [result, original] = await Promise.all([
+    find(c, q, t).expect(200),
+    c.get(url(q, t)).expect(200),
+  ]);
+  expect(result.body).toEqual(original.body);
+  expect(result.headers.etag).toBe(original.headers.etag);
+  return SearchPage.parse(result.body);
+};
 /** Every page of one search, following its cursor. */
 async function all(q: Record<string, string>, c: ApiClient = alice): Promise<Page['items']> {
   const out: Page['items'] = [];
@@ -88,10 +100,14 @@ async function stored(s: {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
+  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   carol = await api.as('carol@alpha.test');
+  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
   bob = await api.as('bob@beta.test');
+  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   tenant = await createTenant(alice, 'signal-search');
   bobTenant = await createTenant(bob, 'signal-search-other');
   const inv = InvitationCreated.parse(
@@ -197,6 +213,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });

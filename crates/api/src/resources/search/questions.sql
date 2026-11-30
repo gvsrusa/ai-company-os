@@ -12,7 +12,7 @@ WITH matches AS (
    AND ($5::text IS NULL OR (q.created_at,q.id)<($5::text::timestamptz,$6::text::uuid))
  ORDER BY q.created_at DESC,q.id DESC LIMIT $7
 )
-SELECT m.id::text,m.created_at::text AS cursor_ts,
+SELECT json_build_object('ts',m.created_at::text,'id',m.id)::text AS pos,
  CASE WHEN m.in_question THEN m.question ELSE m.answer END AS matched_text,
  json_build_object('questionId',m.id,'taskId',m.task_id,'taskTitle',m.task_title,'projectId',m.project_id,
    'projectName',m.project_name,'companyId',m.company_id,'companyName',m.company_name,

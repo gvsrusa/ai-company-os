@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { FileWriteSearchPage, InvitationCreated, Task } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -14,6 +15,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+const migrated = new Map<ApiClient, ApiClient>();
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
 let bob: ApiClient; // owner of another tenant
@@ -28,8 +31,14 @@ const h = () => ({ 'X-Tenant-Id': tenant });
 const sha = (b: string) => `sha256:${createHash('sha256').update(b).digest('hex')}`;
 const url = (o: Record<string, string | number>) =>
   `/v1/tenants/${tenant}/file-search?${new URLSearchParams(Object.entries(o).map(([k, v]) => [k, String(v)]))}`;
-const find = async (o: Record<string, string | number>, c: ApiClient = alice) =>
-  FileWriteSearchPage.parse((await c.get(url(o), h()).expect(200)).body);
+const find = async (o: Record<string, string | number>, c: ApiClient = alice) => {
+  const [result, original] = await Promise.all(
+    [migrated.get(c)!, c].map((api) => api.get(url(o), h()).expect(200)),
+  );
+  expect(result.body).toEqual(original.body);
+  expect(result.headers.etag).toBe(original.headers.etag);
+  return FileWriteSearchPage.parse(result.body);
+};
 const rowsOf = (page: FileWriteSearchPage) => page.items.map((i) => [i.runId, i.path, i.match]);
 
 async function run(
@@ -118,14 +127,18 @@ async function task(title: string, project: string, repositoryId?: string) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     github: () => {
       throw new Error('GitHub must not be called by a search');
     },
   });
   alice = await api.as('alice@alpha.test');
+  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   carol = await api.as('carol@alpha.test');
+  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
   bob = await api.as('bob@beta.test');
+  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   tenant = await createTenant(alice, 'file-search');
   bobTenant = await createTenant(bob, 'file-search-other');
   const inv = InvitationCreated.parse(
@@ -204,6 +217,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -304,43 +318,71 @@ describe('files written finder (ADR-0157)', () => {
     expect(first).not.toBeNull();
     const c = first ?? '';
     // Another scope, text or reader cannot continue it.
-    await alice.get(url({ q: 'rounding.ts', cursor: c, repositoryId: ids.shop! }), h()).expect(400);
-    await alice
+    await migrated
+      .get(alice)!
+      .get(url({ q: 'rounding.ts', cursor: c, repositoryId: ids.shop! }), h())
+      .expect(400);
+    await migrated
+      .get(alice)!
       .get(url({ q: 'rounding.ts', cursor: c, projectId: p.commerceProject }), h())
       .expect(400);
-    await alice.get(url({ q: 'ounding.ts', cursor: c }), h()).expect(400);
-    await carol.get(url({ q: 'rounding.ts', cursor: c }), h()).expect(400);
-    await alice.get(url({ q: 'rounding.ts', cursor: `${c}x` }), h()).expect(400);
+    await migrated
+      .get(alice)!
+      .get(url({ q: 'ounding.ts', cursor: c }), h())
+      .expect(400);
+    await migrated
+      .get(carol)!
+      .get(url({ q: 'rounding.ts', cursor: c }), h())
+      .expect(400);
+    await migrated
+      .get(alice)!
+      .get(url({ q: 'rounding.ts', cursor: `${c}x` }), h())
+      .expect(400);
   });
 
   it('validates input and refuses scopes the reader cannot see', async () => {
-    await alice.get(url({ q: 'r' }), h()).expect(400);
-    await alice.get(`/v1/tenants/${tenant}/file-search`, h()).expect(400);
-    await alice
+    await migrated
+      .get(alice)!
+      .get(url({ q: 'r' }), h())
+      .expect(400);
+    await migrated.get(alice)!.get(`/v1/tenants/${tenant}/file-search`, h()).expect(400);
+    await migrated
+      .get(alice)!
       .get(url({ q: 'rounding.ts', projectId: p.commerceProject, repositoryId: ids.shop! }), h())
       .expect(400);
-    await alice.get(url({ q: 'rounding.ts', kind: 'run' }), h()).expect(400);
-    await alice.get(url({ q: 'rounding.ts', projectId: randomUUID() }), h()).expect(404);
-    await alice.get(url({ q: 'rounding.ts', repositoryId: randomUUID() }), h()).expect(404);
+    await migrated
+      .get(alice)!
+      .get(url({ q: 'rounding.ts', kind: 'run' }), h())
+      .expect(400);
+    await migrated
+      .get(alice)!
+      .get(url({ q: 'rounding.ts', projectId: randomUUID() }), h())
+      .expect(404);
+    await migrated
+      .get(alice)!
+      .get(url({ q: 'rounding.ts', repositoryId: randomUUID() }), h())
+      .expect(404);
   });
 
   it('an auditor finds runs; another tenant sees nothing of this one', async () => {
     expect((await find({ q: P }, carol)).items).toHaveLength(2);
     const other = FileWriteSearchPage.parse(
       (
-        await bob
+        await migrated
+          .get(bob)!
           .get(`/v1/tenants/${bobTenant}/file-search?q=rounding.ts`, { 'X-Tenant-Id': bobTenant })
           .expect(200)
       ).body,
     );
     expect(other.items).toEqual([]);
     // Bob cannot scope his search to this tenant's repository.
-    await bob
+    await migrated
+      .get(bob)!
       .get(`/v1/tenants/${bobTenant}/file-search?q=rounding.ts&repositoryId=${ids.shop}`, {
         'X-Tenant-Id': bobTenant,
       })
       .expect(404);
-    const r = await bob.get(`/v1/tenants/${tenant}/file-search?q=rounding.ts`, h());
+    const r = await migrated.get(bob)!.get(`/v1/tenants/${tenant}/file-search?q=rounding.ts`, h());
     expect([403, 404]).toContain(r.status);
     expect(r.body.items).toBeUndefined();
   });

@@ -1,132 +1,49 @@
-use super::*;
-use crate::tenants::issue;
-use axum::{Router, routing::get};
+mod filters;
+mod rows;
 
-pub fn router() -> Router<App> {
-    Router::new()
-        .route(
-            "/v1/projects/{project_id}/requirement-search",
-            get(requirements),
-        )
-        .route(
-            "/v1/tenants/{tenant_id}/review-question-search",
-            get(questions),
-        )
-}
-struct Filters {
-    q: String,
-    project: Option<String>,
-    status: Option<String>,
-    cursor: Option<String>,
-    limit: usize,
-}
+use super::*;
+use crate::http::parsed_uuid;
+use axum::{Router, routing::MethodRouter};
+use filters::Filters;
+
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Requirements,
     Questions,
+    Signals,
+    Files,
 }
-impl Filters {
-    fn parse(raw: &str, kind: Kind) -> Result<Self, Problem> {
-        let fields = query::fields(raw);
-        let mut errors = Vec::new();
-        let questions = kind == Kind::Questions;
-        let text = |key: &str| fields.get(key).and_then(Value::as_str);
-        let q = text("q").unwrap_or("").trim_matches(input::js_whitespace);
-        if fields.contains_key("q") && text("q").is_none() {
-            errors.push(issue("q", "Invalid input: expected string, received array"));
-        } else if questions && !fields.contains_key("q") {
-            errors.push(issue(
-                "q",
-                "Invalid input: expected string, received undefined",
-            ));
-        } else if questions && q.chars().count() < 2 {
-            errors.push(issue(
-                "q",
-                "Too small: expected string to have >=2 characters",
-            ));
-        } else if q.chars().count() > 200 {
-            errors.push(issue(
-                "q",
-                "Too big: expected string to have <=200 characters",
-            ));
-        }
-        let project = text("projectId");
-        if questions && fields.contains_key("projectId") {
-            match project {
-                None => errors.push(issue(
-                    "projectId",
-                    "Invalid input: expected string, received array",
-                )),
-                Some(s) if !valid_dto_uuid(s) => errors.push(issue("projectId", "Invalid UUID")),
-                _ => {}
-            }
-        }
-        let choices: &[&str] = if questions {
-            &["open", "answered", "withdrawn", "ended"]
-        } else {
-            &["draft", "agreed", "superseded"]
-        };
-        let status = text("status");
-        if fields.contains_key("status") && !status.is_some_and(|v| choices.contains(&v)) {
-            let options = choices
-                .iter()
-                .map(|s| json!(s).to_string())
-                .collect::<Vec<_>>()
-                .join("|");
-            errors.push(issue(
-                "status",
-                &format!("Invalid option: expected one of {options}"),
-            ));
-        }
-        let cursor = text("cursor");
-        if fields.contains_key("cursor") {
-            match cursor {
-                None => errors.push(issue(
-                    "cursor",
-                    "Invalid input: expected string, received array",
-                )),
-                Some("") => errors.push(issue(
-                    "cursor",
-                    "Too small: expected string to have >=1 characters",
-                )),
-                Some(s) if s.chars().count() > 512 => errors.push(issue(
-                    "cursor",
-                    "Too big: expected string to have <=512 characters",
-                )),
-                _ => {}
-            }
-        }
-        let limit = query::integer(
-            &fields,
-            "limit",
-            20,
-            1,
-            Some(if questions { 25 } else { 50 }),
-            &mut errors,
-        );
-        let keys: &[&str] = if questions {
-            &["q", "projectId", "status", "cursor", "limit"]
-        } else {
-            &["q", "status", "cursor", "limit"]
-        };
-        input::check_keys(&fields, keys, &mut errors);
-        if !errors.is_empty() {
-            return Err(input::invalid(errors));
-        }
-        Ok(Self {
-            q: q.into(),
-            project: project.map(Into::into),
-            status: status.map(Into::into),
-            cursor: cursor.map(Into::into),
-            limit: limit as usize,
-        })
-    }
-    fn escaped(&self) -> String {
-        self.q
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_")
-    }
+pub fn router() -> Router<App> {
+    Router::new()
+        .route(
+            "/v1/projects/{project_id}/requirement-search",
+            read(Kind::Requirements),
+        )
+        .route(
+            "/v1/tenants/{tenant_id}/review-question-search",
+            read(Kind::Questions),
+        )
+        .route("/v1/tenants/{tenant_id}/signal-search", read(Kind::Signals))
+        .route("/v1/tenants/{tenant_id}/file-search", read(Kind::Files))
+}
+fn read(kind: Kind) -> MethodRouter<App> {
+    axum::routing::get(
+        move |State(app): State<App>,
+              Extension(id): Extension<RequestId>,
+              Path(key): Path<String>,
+              RawQuery(raw): RawQuery,
+              headers: HeaderMap| async move {
+            page(
+                &app,
+                &headers,
+                &key,
+                raw.as_deref().unwrap_or_default(),
+                kind,
+            )
+            .await
+            .unwrap_or_else(|p| p.response(&id))
+        },
+    )
 }
 async fn visible(ctx: &mut TenantScope, project: &str) -> Result<(), Problem> {
     sqlx::query("SELECT 1 FROM projects WHERE id=$1::text::uuid")
@@ -136,40 +53,18 @@ async fn visible(ctx: &mut TenantScope, project: &str) -> Result<(), Problem> {
         .ok_or(Problem::Missing)?;
     Ok(())
 }
-async fn questions(
-    State(app): State<App>,
-    Extension(id): Extension<RequestId>,
-    Path(tenant): Path<String>,
-    RawQuery(raw): RawQuery,
-    headers: HeaderMap,
-) -> Response {
-    page(
-        &app,
-        &headers,
-        &tenant,
-        raw.as_deref().unwrap_or_default(),
-        Kind::Questions,
-    )
-    .await
-    .unwrap_or_else(|p| p.response(&id))
+fn cursor_error(e: sqlx::Error) -> Problem {
+    match e.as_database_error().and_then(|d| d.code()).as_deref() {
+        Some("22007" | "22008") => Problem::Cursor,
+        _ => e.into(),
+    }
 }
-async fn requirements(
-    State(app): State<App>,
-    Extension(id): Extension<RequestId>,
-    Path(project): Path<String>,
-    RawQuery(raw): RawQuery,
-    headers: HeaderMap,
-) -> Response {
-    page(
-        &app,
-        &headers,
-        &project,
-        raw.as_deref().unwrap_or_default(),
-        Kind::Requirements,
-    )
-    .await
-    .unwrap_or_else(|p| p.response(&id))
+fn escaped(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
 }
+
 async fn page(
     app: &App,
     headers: &HeaderMap,
@@ -177,25 +72,29 @@ async fn page(
     raw: &str,
     kind: Kind,
 ) -> Result<Response, Problem> {
+    let access = if kind == Kind::Files {
+        "run.read"
+    } else {
+        "project.read"
+    };
     let mut ctx = scope(
         app,
         headers,
-        (kind == Kind::Questions).then_some(key),
-        "project.read",
+        (kind != Kind::Requirements).then_some(key),
+        access,
     )
     .await?;
-    let project = if kind == Kind::Requirements {
-        Some(uuid_param("projectId", key)?)
-    } else {
-        None
-    };
+    let mut project = None;
+    if kind == Kind::Requirements {
+        project = Some(uuid_param("projectId", key)?);
+    }
     let f = Filters::parse(raw, kind)?;
-    let scope = match &project {
-        Some(p) => format!(
+    let scope = match kind {
+        Kind::Requirements => format!(
             "requirement-search:{}",
-            json!([ctx.tenant, p, f.status, f.q.to_lowercase()])
+            json!([ctx.tenant, project, f.status, f.q.to_lowercase()])
         ),
-        None => format!(
+        Kind::Questions => format!(
             "review-question-search:{}",
             json!([
                 ctx.tenant,
@@ -205,6 +104,30 @@ async fn page(
                 f.status
             ])
         ),
+        Kind::Signals => format!(
+            "signal-search:{}",
+            json!([
+                ctx.tenant,
+                ctx.user,
+                f.q.to_lowercase(),
+                f.company,
+                f.status,
+                f.severity
+            ])
+        ),
+        Kind::Files => {
+            let mut parts = vec![
+                json!(ctx.tenant),
+                json!(ctx.user),
+                json!(f.q),
+                json!(f.project),
+                json!(f.repository),
+            ];
+            if let Some(last) = &f.last {
+                parts.push(json!(last));
+            }
+            format!("file-search:{}", json!(parts))
+        }
     };
     let token: Option<Value> = f
         .cursor
@@ -219,84 +142,19 @@ async fn page(
     sqlx::query("SET LOCAL statement_timeout='2s'")
         .execute(&mut *ctx.tx)
         .await?;
-    let rows = match &project {
-        Some(p) => {
-            let after = token
-                .as_ref()
-                .map(|v| {
-                    let tier = v["tier"]
-                        .as_i64()
-                        .filter(|n| (0..=3).contains(n))
-                        .ok_or(Problem::Cursor)?;
-                    let seq = v["seq"]
-                        .as_i64()
-                        .filter(|n| *n >= 1)
-                        .ok_or(Problem::Cursor)?;
-                    if v["v"] != 1 {
-                        return Err(Problem::Cursor);
-                    }
-                    Ok((tier as i32, seq))
-                })
-                .transpose()?;
-            visible(&mut ctx, p).await?;
-            let lower = f.q.to_ascii_lowercase();
-            let n = lower.strip_prefix("req-").unwrap_or(&lower);
-            let seq = if (1..=9).contains(&n.len())
-                && !n.starts_with('0')
-                && n.bytes().all(|b| b.is_ascii_digit())
-            {
-                n.parse::<i32>().ok()
-            } else {
-                None
-            };
-            let escaped = f.escaped();
-            sqlx::query(include_str!("search/requirements.sql"))
-                .bind(p)
-                .bind(&f.q)
-                .bind(&f.status)
-                .bind(seq)
-                .bind(format!("{escaped}%"))
-                .bind(format!("%{escaped}%"))
-                .bind(after.map(|v| v.0))
-                .bind(after.map(|v| v.1))
-                .bind(f.limit as i64 + 1)
-                .fetch_all(&mut *ctx.tx)
-                .await?
+    let rows = match kind {
+        Kind::Requirements => {
+            rows::requirements(
+                &mut ctx,
+                project.as_deref().ok_or(Problem::Internal)?,
+                &f,
+                token.as_ref(),
+            )
+            .await?
         }
-        None => {
-            let after: Option<Position> = token
-                .map(|v| serde_json::from_value(v).map_err(|_| Problem::Cursor))
-                .transpose()?;
-            if after
-                .as_ref()
-                .is_some_and(|p| crate::http::parsed_uuid(&p.id).is_none())
-            {
-                return Err(Problem::Cursor);
-            }
-            if let Some(p) = &f.project {
-                visible(&mut ctx, p).await?;
-            }
-            sqlx::query(include_str!("search/questions.sql"))
-                .bind(&ctx.tenant)
-                .bind(format!("%{}%", f.escaped()))
-                .bind(&f.project)
-                .bind(&f.status)
-                .bind(after.as_ref().map(|p| &p.ts))
-                .bind(after.as_ref().map(|p| &p.id))
-                .bind(f.limit as i64 + 1)
-                .fetch_all(&mut *ctx.tx)
-                .await
-                .map_err(|e| {
-                    if e.as_database_error()
-                        .and_then(|d| d.code())
-                        .is_some_and(|c| c.starts_with("2200") || c == "22007" || c == "22008")
-                    {
-                        Problem::Cursor
-                    } else {
-                        e.into()
-                    }
-                })?
-        }
+        Kind::Questions => rows::questions(&mut ctx, &f, token.as_ref()).await?,
+        Kind::Signals => rows::signals(&mut ctx, &f, token.as_ref()).await?,
+        Kind::Files => rows::files(&mut ctx, &f, token.as_ref()).await?,
     };
     let mut items = Vec::new();
     for row in rows.iter().take(f.limit) {
@@ -312,12 +170,8 @@ async fn page(
         items.push(dto);
     }
     let next = if rows.len() > f.limit {
-        let last = &rows[f.limit - 1];
-        let pos = if kind == Kind::Questions {
-            json!({"ts":last.try_get::<&str,_>("cursor_ts")?,"id":last.try_get::<&str,_>("id")?})
-        } else {
-            json!({"v":1,"tier":last.try_get::<i32,_>("tier")?,"seq":last.try_get::<i32,_>("seq")?})
-        };
+        let pos: Value = serde_json::from_str(rows[f.limit - 1].try_get("pos")?)
+            .map_err(|_| Problem::Internal)?;
         Some(app.cursors.seal(&scope, &pos.to_string()))
     } else {
         None

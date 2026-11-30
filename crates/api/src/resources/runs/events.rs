@@ -4,7 +4,7 @@ use crate::http::Problem;
 use serde_json::{Value, json};
 use sqlx::{Row, postgres::PgRow};
 
-pub(super) const PAGE_SIZE: i64 = 500;
+pub(in crate::resources) const PAGE_SIZE: i64 = 500;
 
 pub(super) fn page_query(raw: &str) -> Result<(i64, i64), Problem> {
     let fields = fields(raw);

@@ -1,6 +1,7 @@
 //! Tenant-scoped run inspector reads.
 mod brief;
 mod events;
+pub(super) use events::PAGE_SIZE;
 mod evidence;
 mod files;
 mod leases;
