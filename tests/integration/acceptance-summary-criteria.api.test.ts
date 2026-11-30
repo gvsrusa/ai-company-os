@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -22,6 +23,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * pull requests are arranged directly, every acceptance goes through the public API.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner, creates the work
 let dave: ApiClient; // member, reviews it
@@ -51,6 +53,7 @@ async function reviewed(title: string, criteria: string[] = CRITERIA, descriptio
     ).body,
   );
   await alice
+    .at(native.publicUrl)
     .post(`/v1/tasks/${t.id}/transitions`, { to: 'ready', reason: 'go' }, ifm(t.version))
     .expect(200);
   const run = AgentRun.parse(
@@ -98,11 +101,13 @@ async function pullRequest(taskId: string, runId: string, number: number) {
   return r.rows[0]!.id;
 }
 const accept = (taskId: string, version: number, body: Record<string, unknown>) =>
-  dave.post(
-    `/v1/tasks/${taskId}/transitions`,
-    { to: 'accepted', reason: 'Totals match the ledger', ...body },
-    ifm(version),
-  );
+  dave
+    .at(native.publicUrl)
+    .post(
+      `/v1/tasks/${taskId}/transitions`,
+      { to: 'accepted', reason: 'Totals match the ledger', ...body },
+      ifm(version),
+    );
 const supported = (position: number, evidenceIds: string[], criteria = CRITERIA) => ({
   position,
   criterion: criteria[position],
@@ -150,7 +155,9 @@ const criterion = (lines: string[], n: number) => {
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { taskQueue: `test-summary-criteria-${randomUUID()}` });
+  const taskQueue = `test-summary-criteria-${randomUUID()}`;
+  native = await startNative(db.runtimeUrl, { TEMPORAL_TASK_QUEUE: taskQueue });
+  api = await startApi(db, { taskQueue });
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
   tenant = await createTenant(alice, 'summary-criteria');
@@ -191,6 +198,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });

@@ -68,6 +68,7 @@ const detail = async (id: string) =>
 async function ready(id: string) {
   const v = (await detail(id)).task.version;
   await alice
+    .at(native.publicUrl)
     .post(`/v1/tasks/${id}/transitions`, { to: 'ready', reason: 'go' }, ifm(v))
     .expect(200);
 }
@@ -119,15 +120,17 @@ const rework = (
   who = dave,
   headers = ifm(version),
 ) =>
-  who.post(
-    `/v1/tasks/${taskId}/transitions`,
-    { to: 'ready', reason: 'Totals are wrong for partial refunds', ...body },
-    headers,
-  );
+  who
+    .at(native.publicUrl)
+    .post(
+      `/v1/tasks/${taskId}/transitions`,
+      { to: 'ready', reason: 'Totals are wrong for partial refunds', ...body },
+      headers,
+    );
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
+  native = await startNative(db.runtimeUrl, { TEMPORAL_TASK_QUEUE: taskQueue });
   api = await startApi(db, { taskQueue });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -285,6 +288,7 @@ describe('reviewer feedback carried into rework (ADR-0056)', () => {
     const t = await task('Not a rework');
     const other = await reviewed('Some run');
     const r = await alice
+      .at(native.publicUrl)
       .post(
         `/v1/tasks/${t.id}/transitions`,
         { to: 'ready', reason: 'go', reviewedRunId: other.run.id },
@@ -333,11 +337,13 @@ describe('run intents: one employee handoff authorized in advance (ADR-0056)', (
     );
   const accept = async (taskId: string, status?: number, who = dave) => {
     const v = (await detail(taskId)).task.version;
-    const r = who.post(
-      `/v1/tasks/${taskId}/transitions`,
-      { to: 'accepted', reason: 'meets the criteria' },
-      ifm(v),
-    );
+    const r = who
+      .at(native.publicUrl)
+      .post(
+        `/v1/tasks/${taskId}/transitions`,
+        { to: 'accepted', reason: 'meets the criteria' },
+        ifm(v),
+      );
     return status ? r.expect(status) : r;
   };
   const runsOf = async (taskId: string) =>

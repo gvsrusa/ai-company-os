@@ -369,7 +369,7 @@ async fn one(
             tasks::Ready {
                 actor: &actor,
                 reason: &format!("ready: execution authorized from plan draft {draft}"),
-                link: ("draftId", draft),
+                link: Some(("draftId", draft)),
             },
         )
         .await?;

@@ -157,6 +157,7 @@ const accept = async (t: { id: string; version: number }) => {
   return TaskTransitionResult.parse(
     (
       await alice
+        .at(native.publicUrl)
         .post(
           `/v1/tasks/${t.id}/transitions`,
           { to: 'accepted', reason: 'verified' },

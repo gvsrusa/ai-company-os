@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -22,6 +23,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * (ADR-0160); everything else goes through the public API as real Keycloak users under RLS.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let su: pg.Client;
 let alice: ApiClient; // owner: creates tasks and corrects knowledge (the "second session")
@@ -120,6 +122,7 @@ async function acceptAs(
 ) {
   const at = await version(taskId);
   return who
+    .at(native.publicUrl)
     .post(
       `/v1/tasks/${taskId}/transitions`,
       { to: 'accepted', reason: 'Totals match the ledger', noEvidenceCited: true, ...body },
@@ -150,7 +153,9 @@ const nothingWritten = { transitions: 0, receipts: 0, events: 0, state: 'in_revi
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { taskQueue: `review-knowledge-omitted-${randomUUID()}` });
+  const taskQueue = `review-knowledge-omitted-${randomUUID()}`;
+  native = await startNative(db.runtimeUrl, { TEMPORAL_TASK_QUEUE: taskQueue });
+  api = await startApi(db, { taskQueue });
   su = new pg.Client({ connectionString: db.superUrl });
   await su.connect();
   alice = await api.as('alice@alpha.test');
@@ -211,6 +216,7 @@ beforeAll(async () => {
 }, 180_000);
 afterAll(async () => {
   await su?.end();
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -354,6 +360,7 @@ describe('an acceptance that omits reviewedKnowledge counts as acknowledging no 
     await acceptAs(bob, t, legacy(run), 404, bh);
     await acceptAs(carol, t, legacy(run), 403);
     await dave
+      .at(native.publicUrl)
       .post(
         `/v1/tasks/${t}/transitions`,
         { to: 'accepted', reason: 'ok', noEvidenceCited: true, ...legacy(run) },
@@ -362,6 +369,7 @@ describe('an acceptance that omits reviewedKnowledge counts as acknowledging no 
       .expect(412);
     // Sending work back is no acceptance: no knowledge comparison.
     await dave
+      .at(native.publicUrl)
       .post(
         `/v1/tasks/${t}/transitions`,
         { to: 'ready', reason: 'Needs another pass', ...legacy(run) },
@@ -390,6 +398,7 @@ describe('an acceptance that omits reviewedKnowledge counts as acknowledging no 
         );
         const at = await version(t);
         const pending = dave
+          .at(native.publicUrl)
           .post(
             `/v1/tasks/${t}/transitions`,
             { to: 'accepted', reason: 'Totals match', noEvidenceCited: true, ...legacy(run) },
@@ -427,11 +436,13 @@ describe('an acceptance that omits reviewedKnowledge counts as acknowledging no 
       const cur = await get(v.id);
       const at = await version(t);
       const [acc, fix] = await Promise.all([
-        dave.post(
-          `/v1/tasks/${t}/transitions`,
-          { to: 'accepted', reason: 'Totals match', noEvidenceCited: true, ...legacy(run) },
-          { ...h, 'If-Match': `"${at}"` },
-        ),
+        dave
+          .at(native.publicUrl)
+          .post(
+            `/v1/tasks/${t}/transitions`,
+            { to: 'accepted', reason: 'Totals match', noEvidenceCited: true, ...legacy(run) },
+            { ...h, 'If-Match': `"${at}"` },
+          ),
         alice.patch(
           `/v1/knowledge/${v.id}`,
           { body: 'Floating.' },

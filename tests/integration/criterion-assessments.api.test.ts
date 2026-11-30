@@ -62,6 +62,7 @@ async function reviewed(title: string) {
     ).body,
   );
   await alice
+    .at(native.publicUrl)
     .post(`/v1/tasks/${t.id}/transitions`, { to: 'ready', reason: 'go' }, ifm(t.version))
     .expect(200);
   const run = AgentRun.parse(
@@ -115,11 +116,13 @@ const accept = (
   body: Record<string, unknown>,
   who: ApiClient = dave,
 ) =>
-  who.post(
-    `/v1/tasks/${taskId}/transitions`,
-    { to: 'accepted', reason: 'Totals match the ledger', ...body },
-    ifm(version),
-  );
+  who
+    .at(native.publicUrl)
+    .post(
+      `/v1/tasks/${taskId}/transitions`,
+      { to: 'accepted', reason: 'Totals match the ledger', ...body },
+      ifm(version),
+    );
 const supported = (position: number, evidenceIds: string[]) => ({
   position,
   criterion: CRITERIA[position],
@@ -171,9 +174,10 @@ const untouched = (taskId: string, runId: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
+  const taskQueue = `test-criteria-${randomUUID()}`;
+  native = await startNative(db.runtimeUrl, { TEMPORAL_TASK_QUEUE: taskQueue });
   nativeAlice = client(native.publicUrl, 'alice@alpha.test');
-  api = await startApi(db, { taskQueue: `test-criteria-${randomUUID()}` });
+  api = await startApi(db, { taskQueue });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -400,6 +404,7 @@ describe('rejections leave the transition, receipt and quality sample unwritten 
     }
     // Assessments only belong to an acceptance.
     const rework = await dave
+      .at(native.publicUrl)
       .post(
         `/v1/tasks/${t.id}/transitions`,
         { to: 'ready', reason: 'again', criterionAssessments: [unassessed(0)] },

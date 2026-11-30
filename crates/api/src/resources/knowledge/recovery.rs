@@ -134,7 +134,7 @@ async fn restore(
     ctx.tx.commit().await?;
     Ok(Entity(json!({"failureId":failure,"outcome":outcome,"recovery":status})).into_response())
 }
-fn summary_title(s: &str) -> String {
+pub(super) fn summary_title(s: &str) -> String {
     if s.encode_utf16().count() <= 300 {
         return s.into();
     }

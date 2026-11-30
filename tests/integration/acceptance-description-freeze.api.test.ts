@@ -101,6 +101,7 @@ async function accept(t: { id: string; version: number; ev: string }, title: str
   }
   try {
     await dave
+      .at(native.publicUrl)
       .post(
         `/v1/tasks/${t.id}/transitions`,
         {
@@ -150,8 +151,9 @@ const records = async (taskId: string) => ({
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
-  api = await startApi(db, { taskQueue: `test-description-freeze-${randomUUID()}` });
+  const taskQueue = `test-description-freeze-${randomUUID()}`;
+  native = await startNative(db.runtimeUrl, { TEMPORAL_TASK_QUEUE: taskQueue });
+  api = await startApi(db, { taskQueue });
   alice = await api.as('alice@alpha.test');
   migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   dave = await api.as('dave@alpha.test');

@@ -1,5 +1,6 @@
 //! Versioned company knowledge, provenance, visibility and freshness.
 mod fields;
+pub(super) mod ingest;
 mod receipts;
 mod recovery;
 mod review_fields;

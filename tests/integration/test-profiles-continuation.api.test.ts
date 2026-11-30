@@ -168,6 +168,7 @@ async function codingTask(repositoryId: string, title: string) {
     )
     .expect(201);
   await alice
+    .at(native.publicUrl)
     .post(`/v1/tasks/${t.body.id}/transitions`, { to: 'ready', reason: 'go' }, ifm(1))
     .expect(200);
   return t.body.id as string;
@@ -213,7 +214,7 @@ const prOf = async (runId: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
+  native = await startNative(db.runtimeUrl, { TEMPORAL_TASK_QUEUE: taskQueue });
   api = await startApi(db, { taskQueue });
   await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
   worker = await startTestWorker(db, taskQueue, modelFor, { repoFor });
@@ -570,6 +571,7 @@ describe.skipIf(!dockerUp)('rework continues from the reviewed pull request (ADR
   ) => {
     const v = expected ?? (await detail(taskId)).task.version;
     return who
+      .at(native.publicUrl)
       .post(
         `/v1/tasks/${taskId}/transitions`,
         {
@@ -599,6 +601,7 @@ describe.skipIf(!dockerUp)('rework continues from the reviewed pull request (ADR
     await sendBack(a.taskId, { pullRequestId: randomUUID(), headSha: a.pr.head_sha }, 404);
     // Other tenant: the task itself is not found.
     await bob
+      .at(native.publicUrl)
       .post(
         `/v1/tasks/${a.taskId}/transitions`,
         { to: 'ready', reason: 'x', continueFrom: pin },
@@ -618,6 +621,7 @@ describe.skipIf(!dockerUp)('rework continues from the reviewed pull request (ADR
     const otherReady = await codingTask(other.id, 'Not reviewed');
     const v = (await detail(otherReady)).task.version;
     const wrong = await alice
+      .at(native.publicUrl)
       .post(
         `/v1/tasks/${otherReady}/transitions`,
         { to: 'blocked', reason: 'wait', continueFrom: pin },

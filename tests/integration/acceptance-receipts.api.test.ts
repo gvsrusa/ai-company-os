@@ -62,6 +62,7 @@ const detail = async (id: string) => {
 async function reviewed(title: string) {
   const t = await task(title);
   await alice
+    .at(native.publicUrl)
     .post(`/v1/tasks/${t.id}/transitions`, { to: 'ready', reason: 'go' }, ifm(t.version))
     .expect(200);
   const run = AgentRun.parse(
@@ -117,11 +118,13 @@ const accept = (
   who = dave,
   headers = ifm(version),
 ) =>
-  who.post(
-    `/v1/tasks/${taskId}/transitions`,
-    { to: 'accepted', reason: 'Totals match the ledger', ...body },
-    headers,
-  );
+  who
+    .at(native.publicUrl)
+    .post(
+      `/v1/tasks/${taskId}/transitions`,
+      { to: 'accepted', reason: 'Totals match the ledger', ...body },
+      headers,
+    );
 const receipts = async (taskId: string) =>
   (
     await db.su.query<Record<string, unknown>>(
@@ -132,9 +135,10 @@ const receipts = async (taskId: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
+  const taskQueue = `test-receipts-${randomUUID()}`;
+  native = await startNative(db.runtimeUrl, { TEMPORAL_TASK_QUEUE: taskQueue });
   nativeAlice = client(native.publicUrl, 'alice@alpha.test');
-  api = await startApi(db, { taskQueue: `test-receipts-${randomUUID()}` });
+  api = await startApi(db, { taskQueue });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -285,6 +289,7 @@ describe('acceptance receipts (ADR-0073)', () => {
     }).expect(400);
     expect(r.body.errors).toEqual([expect.objectContaining({ path: 'noEvidenceCited' })]);
     const rw = await dave
+      .at(native.publicUrl)
       .post(
         `/v1/tasks/${c.task.id}/transitions`,
         { to: 'ready', reason: 'fix it', noEvidenceCited: true },

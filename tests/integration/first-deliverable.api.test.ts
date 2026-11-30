@@ -123,7 +123,7 @@ async function codingRun(taskId: string, projectId: string, state = 'succeeded')
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
+  native = await startNative(db.runtimeUrl, { TEMPORAL_TASK_QUEUE: taskQueue });
   api = await startApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, modelFor, { repoFor });
   alice = await api.as('alice@alpha.test');
@@ -244,6 +244,7 @@ describe.skipIf(!dockerUp)('first project deliverable, end to end (ADR-0094)', (
       ).body,
     );
     await alice
+      .at(native.publicUrl)
       .post(`/v1/tasks/${work.id}/transitions`, { to: 'ready', reason: 'go' }, ifm(1))
       .expect(200);
     let s = await setup(proj);
@@ -308,6 +309,7 @@ describe.skipIf(!dockerUp)('first project deliverable, end to end (ADR-0094)', (
     // Dave requests changes on run 1.
     let v = (await detail(work.id)).task.version;
     await dave
+      .at(native.publicUrl)
       .post(
         `/v1/tasks/${work.id}/transitions`,
         { to: 'ready', reason: 'Write NOTE.md as asked', reviewedRunId: run1.id },
@@ -365,9 +367,11 @@ describe.skipIf(!dockerUp)('first project deliverable, end to end (ADR-0094)', (
     // Alice (the creator) cannot accept; Dave accepts run 2 and its pull request.
     v = (await detail(work.id)).task.version;
     await alice
+      .at(native.publicUrl)
       .post(`/v1/tasks/${work.id}/transitions`, { to: 'accepted', reason: 'ok' }, ifm(v))
       .expect(403);
     await dave
+      .at(native.publicUrl)
       .post(
         `/v1/tasks/${work.id}/transitions`,
         {

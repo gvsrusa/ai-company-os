@@ -1,23 +1,4 @@
-, history AS (
-    SELECT r.*,row_number() OVER (PARTITION BY r.knowledge_item_id ORDER BY r.event_seq,r.position) AS entry,
-        row_number() OVER (PARTITION BY r.knowledge_item_id ORDER BY r.received_at DESC,r.event_seq DESC) AS recent
-    FROM knowledge_receipts r JOIN corrections c ON c.id=r.knowledge_item_id
-    WHERE r.tenant_id=$1::text::uuid AND r.run_id=$2::text::uuid
-), totals AS (
-    SELECT knowledge_item_id,count(*) AS n,min(received_at) AS first_at,max(received_at) AS last_at
-    FROM history GROUP BY knowledge_item_id ORDER BY last_at DESC,knowledge_item_id LIMIT 50
-), retrievals AS (
-    SELECT r.knowledge_item_id,json_agg(json_build_object('eventSeq',r.event_seq,'position',r.position,
-        'receivedAt',to_char(r.received_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'place',p.place)
-        ORDER BY r.event_seq,r.position) AS entries,count(*) AS n
-    FROM history r JOIN totals t USING (knowledge_item_id) JOIN places p ON p.seq=r.event_seq
-    WHERE r.entry<=20 GROUP BY r.knowledge_item_id
-), identities AS (
-    SELECT id::text||CASE WHEN status='invalidated' THEN ':invalidated'
-        ELSE ':superseded:'||head_id::text||':'||CASE WHEN head_status='invalidated' THEN '1' ELSE '0' END END AS identity FROM corrections
-), keys AS (
-    SELECT DISTINCT left(encode(sha256(convert_to('aicos.run-knowledge-correction.v1:'||identity,'UTF8')),'hex'),16) AS key FROM identities
-), descriptions AS (
+, descriptions AS (
     SELECT c.*, t.first_at,t.last_at,t.n,h.item_status,h.age_days,h.expired,coalesce(r.entries,'[]') AS entries,coalesce(r.n,0) AS retrieved,
         to_char(c.successor_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS successor_iso,
         to_char(c.head_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS head_iso

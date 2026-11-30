@@ -7,7 +7,12 @@ macro_rules! run_query {
     };
 }
 const RUN: &str = run_query!("run_receipts.sql");
-const CHANGES: &str = run_query!("corrections.sql", "changes.sql");
+const CHANGES: &str = run_query!(
+    "corrections.sql",
+    "change_retrievals.sql",
+    "correction_keys.sql",
+    "changes.sql"
+);
 const ITEM: &str = concat!(
     "WITH RECURSIVE wanted AS (SELECT $2::text::uuid AS id),",
     include_str!("lineage.sql"),

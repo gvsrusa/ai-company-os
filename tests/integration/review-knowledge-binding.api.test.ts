@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -25,6 +26,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * "no specific run"; and the negative paths (other tenant, wrong role, wrong run, not an acceptance).
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let su: pg.Client;
 let alice: ApiClient; // owner: creates tasks and corrects knowledge (the "second session")
@@ -123,6 +125,7 @@ async function acceptAs(
 ) {
   const at = await version(taskId);
   return who
+    .at(native.publicUrl)
     .post(
       `/v1/tasks/${taskId}/transitions`,
       { to: 'accepted', reason: 'Totals match the ledger', noEvidenceCited: true, ...body },
@@ -153,7 +156,9 @@ const nothingWritten = { transitions: 0, receipts: 0, events: 0, state: 'in_revi
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { taskQueue: `review-knowledge-binding-${randomUUID()}` });
+  const taskQueue = `review-knowledge-binding-${randomUUID()}`;
+  native = await startNative(db.runtimeUrl, { TEMPORAL_TASK_QUEUE: taskQueue });
+  api = await startApi(db, { taskQueue });
   su = new pg.Client({ connectionString: db.superUrl });
   await su.connect();
   alice = await api.as('alice@alpha.test');
@@ -193,6 +198,7 @@ beforeAll(async () => {
 }, 180_000);
 afterAll(async () => {
   await su?.end();
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -305,6 +311,7 @@ describe('accepting rechecks the reviewed run’s corrected knowledge (ADR-0186)
       );
       const at = await version(t);
       const pending = dave
+        .at(native.publicUrl)
         .post(
           `/v1/tasks/${t}/transitions`,
           { to: 'accepted', reason: 'Totals match', noEvidenceCited: true, ...bound(run, opened) },
@@ -447,6 +454,7 @@ describe('accepting rechecks the reviewed run’s corrected knowledge (ADR-0186)
     );
     // Only an acceptance names reviewed knowledge.
     await dave
+      .at(native.publicUrl)
       .post(
         `/v1/tasks/${t}/transitions`,
         {
@@ -464,6 +472,7 @@ describe('accepting rechecks the reviewed run’s corrected knowledge (ADR-0186)
     await bob.get(`/v1/agent-runs/${run}/knowledge-changes`, bh).expect(404);
     // A stale task version is still 412.
     await dave
+      .at(native.publicUrl)
       .post(
         `/v1/tasks/${t}/transitions`,
         {

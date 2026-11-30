@@ -1,4 +1,5 @@
 mod detail;
+mod transition;
 pub(super) use detail::run_view;
 mod edit;
 pub(super) use edit::attach_for_plan;
@@ -22,6 +23,7 @@ pub(super) use start::{ProviderHead, Ready, mark_ready, released, settle, start_
 
 pub fn router() -> Router<App> {
     Router::new()
+        .route("/v1/tasks/{task_id}/transitions", post(transition::handle))
         .route(
             "/v1/projects/{project_id}/tasks",
             post(create).get(list::handler),

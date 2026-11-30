@@ -65,7 +65,9 @@ const version = async (taskId: string) =>
   (await q<{ version: number }>('SELECT version FROM tasks WHERE id = $1', [taskId]))[0]?.version ??
   -1;
 const move = (taskId: string, v: number, who = alice) =>
-  who.post(`/v1/tasks/${taskId}/transitions`, { to: 'ready', reason: 'continue' }, ifm(v));
+  who
+    .at(native.publicUrl)
+    .post(`/v1/tasks/${taskId}/transitions`, { to: 'ready', reason: 'continue' }, ifm(v));
 const start = (
   taskId: string,
   startFrom: { runId: string; terminalSeq: number; manifestDigest: string },
@@ -214,7 +216,7 @@ async function attempt(
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
+  native = await startNative(db.runtimeUrl, { TEMPORAL_TASK_QUEUE: taskQueue });
   api = await startApi(db, { taskQueue });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');

@@ -481,6 +481,7 @@ describe('implemented-UI review (DES-006, DES-008)', () => {
     };
     // Dave reviews: alice created the task, and with others here may not accept it (ADR-0061).
     return dave
+      .at(native.publicUrl)
       .post(
         `/v1/tasks/${ids.task}/transitions`,
         { to: 'accepted', reason: 'done' },

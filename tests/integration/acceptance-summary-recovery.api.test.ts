@@ -92,6 +92,7 @@ async function evidence(taskId: string, uri: string) {
 /** Dave accepts, citing `ev` as support for the first criterion; the second stays unassessed. */
 const accept = (t: { id: string; version: number }, ev: string, criteria: string[]) =>
   dave
+    .at(native.publicUrl)
     .post(
       `/v1/tasks/${t.id}/transitions`,
       {

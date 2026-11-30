@@ -228,6 +228,7 @@ describe('who may search and when', () => {
     const closed = await task('Retired idea');
     const target = await task('Something else');
     await alice
+      .at(native.publicUrl)
       .post(
         `/v1/tasks/${closed.id}/transitions`,
         { to: 'cancelled', reason: 'dropped' },

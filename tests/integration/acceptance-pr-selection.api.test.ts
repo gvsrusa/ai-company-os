@@ -90,6 +90,7 @@ async function reviewed(title: string, s = a) {
     ).body,
   );
   await s.who
+    .at(native.publicUrl)
     .post(`/v1/tasks/${t.id}/transitions`, { to: 'ready', reason: 'go' }, ifm(s, t.version))
     .expect(200);
   const startRun = async () => {
@@ -154,11 +155,13 @@ async function seen(taskId: string, prId: string, s = a) {
   };
 }
 const accept = (taskId: string, version: number, body: Record<string, unknown>, who = dave) =>
-  who.post(
-    `/v1/tasks/${taskId}/transitions`,
-    { to: 'accepted', reason: 'Totals match the ledger', noEvidenceCited: true, ...body },
-    ifm(a, version),
-  );
+  who
+    .at(native.publicUrl)
+    .post(
+      `/v1/tasks/${taskId}/transitions`,
+      { to: 'accepted', reason: 'Totals match the ledger', noEvidenceCited: true, ...body },
+      ifm(a, version),
+    );
 const receipts = async (taskId: string) =>
   (
     await db.su.query<Record<string, unknown>>(
@@ -179,8 +182,9 @@ async function nothingAccepted(taskId: string) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
-  api = await startApi(db, { taskQueue: `test-pr-selection-${randomUUID()}` });
+  const taskQueue = `test-pr-selection-${randomUUID()}`;
+  native = await startNative(db.runtimeUrl, { TEMPORAL_TASK_QUEUE: taskQueue });
+  api = await startApi(db, { taskQueue });
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
   bob = await api.as('bob@beta.test');
@@ -341,6 +345,7 @@ describe('acceptance names the pull request observation it reviewed (ADR-0080)',
     }).expect(400);
     expect(both.body.code).toBe('validation_failed');
     await dave
+      .at(native.publicUrl)
       .post(
         `/v1/tasks/${t.id}/transitions`,
         { to: 'ready', reason: 'fix it', noPullRequestReviewed: true },
@@ -348,6 +353,7 @@ describe('acceptance names the pull request observation it reviewed (ADR-0080)',
       )
       .expect(400);
     await dave
+      .at(native.publicUrl)
       .post(
         `/v1/tasks/${t.id}/transitions`,
         { to: 'ready', reason: 'fix it', reviewedPullRequest: shown },
@@ -417,6 +423,7 @@ describe('acceptance names the pull request observation it reviewed (ADR-0080)',
     ]);
     // And the other tenant cannot accept this task with this task's own pull request.
     await bob
+      .at(native.publicUrl)
       .post(
         `/v1/tasks/${t.id}/transitions`,
         {

@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Agent, AgentRun, InvitationCreated, Task, TaskDetail } from '@aicos/contracts';
@@ -12,6 +13,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * directly. Every review decision goes through the public API.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner, creates the work
 let dave: ApiClient; // member, reviews it
@@ -91,6 +93,7 @@ async function reviewed(title: string, routes: (string | null)[]) {
     ).body,
   );
   await alice
+    .at(native.publicUrl)
     .post(`/v1/tasks/${t.id}/transitions`, { to: 'ready', reason: 'go' }, ifm(t.version))
     .expect(200);
   const run = AgentRun.parse(
@@ -122,6 +125,7 @@ const decide = async (
   headers?: Record<string, string>,
 ) =>
   who
+    .at(native.publicUrl)
     .post(
       `/v1/tasks/${taskId}/transitions`,
       { to, reason: to === 'accepted' ? 'good' : 'needs more work', ...body },
@@ -147,7 +151,9 @@ const audited = async (taskId: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { taskQueue: `test-quality-${randomUUID()}` });
+  const taskQueue = `test-quality-${randomUUID()}`;
+  native = await startNative(db.runtimeUrl, { TEMPORAL_TASK_QUEUE: taskQueue });
+  api = await startApi(db, { taskQueue });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -186,6 +192,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
