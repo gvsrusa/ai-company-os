@@ -90,6 +90,7 @@ start() { # $1 = image
     -e CI=1 -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 -e "TMPDIR=$SHARED_TMP" \
     -e AICOS_MIGRATOR_BIN=/usr/local/bin/aicos-migrate \
     -e AICOS_WORKFLOW_WORKER_BIN=/usr/local/bin/aicos-workflow-worker \
+    -e AICOS_PLAN_RECONCILER_BIN=/usr/local/bin/aicos-reconcile-plans \
     -e AICOS_WORKFLOW_REPLAY_BIN=/usr/local/bin/aicos-workflow-replay \
     -e AICOS_API_BIN=/usr/local/bin/aicos-api \
     -e AICOS_NODE_BINDING=/usr/local/lib/libaicos_node.so \
@@ -105,6 +106,7 @@ start() { # $1 = image
   git archive "$REVISION" | docker exec -i "$NAME" sh -c 'mkdir -p /work && tar -x -C /work'
   docker cp "$BUILDER:/work/target/release/aicos-migrate" - | docker cp - "$NAME:/usr/local/bin/"
   docker cp "$BUILDER:/work/target/release/aicos-workflow-worker" - | docker cp - "$NAME:/usr/local/bin/"
+  docker cp "$BUILDER:/work/target/release/aicos-reconcile-plans" - | docker cp - "$NAME:/usr/local/bin/"
   docker cp "$BUILDER:/work/target/release/aicos-workflow-replay" - | docker cp - "$NAME:/usr/local/bin/"
   docker cp "$BUILDER:/work/target/release/aicos-api" - | docker cp - "$NAME:/usr/local/bin/"
   docker cp "$BUILDER:/work/target/release/libaicos_node.so" - | docker cp - "$NAME:/usr/local/lib/"

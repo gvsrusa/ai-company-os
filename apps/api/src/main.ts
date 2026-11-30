@@ -4,7 +4,7 @@ import { createMgmtServer } from './health/mgmt-server.js';
 import { ReconciliationScheduler } from './operations/reconciliation.scheduler.js';
 import { TrackerSyncScheduler } from './trackers/tracker-sync.scheduler.js';
 import { PushSender } from './notifications/push.sender.js';
-import { PlanDraftReconciler } from './planning/plan-draft.reconciler.js';
+import { PlanDraftReconciler, runNativePlanReconcile } from './planning/plan-draft.reconciler.js';
 import { PlanDispatchReconciler } from './planning/plan-dispatch.reconciler.js';
 import { RunDispatchReconciler } from './runtime/run-dispatch.reconciler.js';
 import { RunCancelReconciler } from './runtime/run-cancel.reconciler.js';
@@ -37,7 +37,22 @@ if (!trackerSync) deps.log.warn('tracker sync scheduler disabled (TRACKER_SYNC_S
 // Browser push sender (ADR-0058): leased claims, safe in every API process.
 const pushSender = env.PUSH_SENDER === 'true' ? app.get(PushSender).start(env.PUSH_POLL_MS) : null;
 // Stranded plan drafts (ADR-0062): leased claims, safe in every API process.
-const planReconciler = app.get(PlanDraftReconciler).start(60_000);
+const planDrafts = app.get(PlanDraftReconciler);
+const negotiation =
+  new URL(env.DATABASE_URL).searchParams.getAll('sslnegotiation').at(-1) ??
+  process.env.PGSSLNEGOTIATION;
+const planReconciler = planDrafts.start(
+  60_000,
+  negotiation === 'direct'
+    ? () => planDrafts.runOnce()
+    : () =>
+        runNativePlanReconcile(
+          env.DATABASE_URL,
+          env.TEMPORAL_ADDRESS,
+          env.TEMPORAL_NAMESPACE,
+          deps.log,
+        ),
+);
 // Committed runs whose hand-off never finished (ADR-0065): leased claims, safe in every process.
 const dispatchReconciler = app.get(RunDispatchReconciler).start(30_000);
 // Cancellations not yet delivered to their workflow (ADR-0092): leased claims, every process.

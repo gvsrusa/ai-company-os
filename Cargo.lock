@@ -228,9 +228,13 @@ dependencies = [
 name = "aicos-workflows"
 version = "0.1.0"
 dependencies = [
+ "aicos-postgres",
  "anyhow",
+ "prost",
  "prost-reflect",
+ "serde",
  "serde_json",
+ "sqlx",
  "temporalio-client",
  "temporalio-common",
  "temporalio-macros",
@@ -239,6 +243,7 @@ dependencies = [
  "temporalio-workflow",
  "tokio",
  "url",
+ "uuid",
 ]
 
 [[package]]

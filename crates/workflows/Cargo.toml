@@ -6,6 +6,11 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+aicos-postgres = { path = "../postgres" }
+sqlx.workspace = true
+serde = {version="1",features=["derive"]}
+uuid = {version="1",features=["v4"]}
+prost = "0.14"
 prost-reflect = { version = "0.16", features = ["serde"] }
 serde_json = "1"
 url = "2"

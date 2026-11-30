@@ -1,4 +1,5 @@
 //! Workflows whose activities are served by the existing planning and baseline activity workers.
+pub mod connection;
 use std::time::Duration;
 use temporalio_common::{RetryPolicy, data_converters::MultiArgs2, error::ActivityExecutionError};
 use temporalio_macros::{activity_definitions, workflow, workflow_methods};

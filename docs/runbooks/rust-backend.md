@@ -78,6 +78,8 @@ Catalog search in Rust and the existing worker use the same parameterized SQL un
 
 The native catalog serves department, product and application lists, product details, application dependency graphs, interface histories, and published contracts with their evidence IDs. Its cross-runtime tests use a populated portfolio, verify project-scoped pagination, and compare conditional GETs using identical headers.
 
+The API invokes `aicos-reconcile-plans` for each stranded plan-draft reconciliation pass. Set `AICOS_PLAN_RECONCILER_BIN` to the installed executable. Source checkouts can build and run it with Cargo. The command uses the API's runtime database role, Temporal namespace and TLS settings. Its JSON output counts claimed, failed, skipped and inconclusive drafts. Each failure writes its audit and outbox event in the same transaction under the original claim. A missing namespace leaves the draft eligible for another check when the lease expires. Deployments with direct PostgreSQL TLS negotiation use the existing in-process reconciler.
+
 ## Temporal workflow compatibility
 
 The Rust workflow worker serves `planDraft` and `baselineCheck`. The activities still run in the existing worker. Four histories recorded on a real Temporal server with the TypeScript workflows cover each workflow's success and failure paths. Run the offline comparison with:

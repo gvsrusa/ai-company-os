@@ -13,7 +13,10 @@ import {
   PlanDraftLaunchView,
   Project,
 } from '@aicos/contracts';
-import { PlanDraftReconciler } from '../../apps/api/src/planning/plan-draft.reconciler.js';
+import {
+  PlanDraftReconciler,
+  runNativePlanReconcile,
+} from '../../apps/api/src/planning/plan-draft.reconciler.js';
 import { LOGGER } from '../../apps/api/src/tokens.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
@@ -98,7 +101,8 @@ async function usage(m: string) {
   );
   return u.items.find((i) => i.projectId === p.commerceProject)!;
 }
-const reconciler = () => api.app.get(PlanDraftReconciler);
+const nativePass = (namespace = api.deps.env.TEMPORAL_NAMESPACE) =>
+  runNativePlanReconcile(db.runtimeUrl, api.deps.env.TEMPORAL_ADDRESS, namespace);
 /** A reconciler whose Temporal lookup is replaced (unavailable, or racing a completion). */
 const reconcilerWith = (describe: () => Promise<unknown>) =>
   new PlanDraftReconciler(
@@ -283,7 +287,7 @@ describe('stranded plan drafts get a definitive outcome', () => {
   it('a crash between generating and the workflow start fails the draft after its deadline', async () => {
     const early = await stranded(base, 600);
     const late = await stranded(base);
-    expect(await reconciler().runOnce()).toMatchObject({ claimed: 1, failed: 1 });
+    expect(await nativePass()).toMatchObject({ claimed: 1, failed: 1 });
     const d = await getDraft(late.id);
     expect(d).toMatchObject({ status: 'failed', usageMeasured: true });
     expect(d.failureReason).toMatch(/never started/);
@@ -309,7 +313,7 @@ describe('stranded plan drafts get a definitive outcome', () => {
               dispatch_deadline = now() - interval '1 minute' WHERE id = '${d0.id}';
        COMMIT;`,
     );
-    expect(await reconciler().runOnce()).toMatchObject({ claimed: 1, failed: 1 });
+    expect(await nativePass()).toMatchObject({ claimed: 1, failed: 1 });
     const d = await getDraft(d0.id);
     expect(d).toMatchObject({ status: 'failed', usageMeasured: false });
     expect(d.failureReason).toMatch(/ended \(completed\).*usage is unknown/);
@@ -330,6 +334,48 @@ describe('stranded plan drafts get a definitive outcome', () => {
     expect(await getDraft(s.id)).toMatchObject({ status: 'ready', failureReason: null });
   });
 
+  it('a superseded claim cannot fail the draft or append a failure audit', async () => {
+    const s = await stranded(base);
+    const racing = reconcilerWith(async () => {
+      await db.su.query(
+        'UPDATE plan_drafts SET reconcile_claim_token = gen_random_uuid() WHERE id = $1',
+        [s.id],
+      );
+      throw new WorkflowNotFoundError('not found', `plan-draft-${s.planning_run_id}`, undefined);
+    });
+    expect(await racing.runOnce()).toEqual({ claimed: 1, failed: 0, skipped: 1, inconclusive: 0 });
+    expect((await getDraft(s.id)).status).toBe('generating');
+    expect(
+      (
+        await db.su.query(
+          "SELECT 1 FROM audit_events WHERE resource_id=$1 AND action='plan_draft.failed'",
+          [s.id],
+        )
+      ).rowCount,
+    ).toBe(0);
+    await db.su.query(
+      "UPDATE plan_drafts SET status='failed',failure_reason='test cleanup' WHERE id=$1",
+      [s.id],
+    );
+  });
+
+  it('a missing Temporal namespace leaves the outcome and spend unknown', async () => {
+    const s = await stranded(base);
+    const before = await getDraft(s.id);
+    expect(await nativePass(`missing-${randomUUID()}`)).toEqual({
+      claimed: 1,
+      failed: 0,
+      skipped: 0,
+      inconclusive: 1,
+    });
+    expect(await getDraft(s.id)).toEqual(before);
+    await db.su.query(
+      "UPDATE plan_drafts SET reconcile_claimed_until=now()-interval '1 second' WHERE id=$1",
+      [s.id],
+    );
+    expect(await nativePass()).toMatchObject({ claimed: 1, failed: 1 });
+  });
+
   it('a failed draft stays final', async () => {
     const s = await stranded(base);
     await db.su.query(
@@ -338,7 +384,7 @@ describe('stranded plan drafts get a definitive outcome', () => {
       [s.id],
     );
     const before = await getDraft(s.id);
-    expect(await reconciler().runOnce()).toMatchObject({ claimed: 0 });
+    expect(await nativePass()).toMatchObject({ claimed: 0 });
     expect(await getDraft(s.id)).toEqual(before);
     // Nor can anyone revive it.
     await expect(
@@ -356,13 +402,13 @@ describe('stranded plan drafts get a definitive outcome', () => {
     const after = await getDraft(s.id);
     // The lease is not a change of the draft: same status and version.
     expect(after).toEqual(before);
-    expect(await reconciler().runOnce()).toMatchObject({ claimed: 0 });
+    expect(await nativePass()).toMatchObject({ claimed: 0 });
     // Once the lease lapses, a later pass (Temporal back) gives it its outcome.
     await db.su.query(
       `UPDATE plan_drafts SET reconcile_claimed_until = now() - interval '1 second' WHERE id = $1`,
       [s.id],
     );
-    expect(await reconciler().runOnce()).toMatchObject({ claimed: 1, failed: 1 });
+    expect(await nativePass()).toMatchObject({ claimed: 1, failed: 1 });
     expect((await getDraft(s.id)).status).toBe('failed');
   });
 });

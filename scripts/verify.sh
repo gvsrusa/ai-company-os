@@ -18,6 +18,7 @@ step 'Build packages and typecheck all workspaces'
 cargo build --locked --workspace
 export AICOS_MIGRATOR_BIN="$PWD/target/debug/aicos-migrate"
 export AICOS_WORKFLOW_WORKER_BIN="$PWD/target/debug/aicos-workflow-worker"
+export AICOS_PLAN_RECONCILER_BIN="$PWD/target/debug/aicos-reconcile-plans"
 export AICOS_WORKFLOW_REPLAY_BIN="$PWD/target/debug/aicos-workflow-replay"
 export AICOS_API_BIN="$PWD/target/debug/aicos-api"
 export AICOS_SANDBOX_BIN="$PWD/target/debug/aicos-sandbox"

@@ -1,3 +1,6 @@
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely } from 'kysely';
@@ -16,6 +19,43 @@ export interface PlanReconcilePass {
   inconclusive: number;
   /** Finished meanwhile (late completion) or the claim was taken over: nothing changed. */
   skipped: number;
+}
+
+const execute = promisify(execFile);
+const manifest = fileURLToPath(new URL('../../../../Cargo.toml', import.meta.url));
+
+/** Execute one leased batch, using the same database and workflow namespace as the API. */
+export async function runNativePlanReconcile(
+  databaseUrl: string,
+  temporalAddress: string,
+  temporalNamespace: string,
+  log?: Logger,
+): Promise<PlanReconcilePass> {
+  const binary = process.env.AICOS_PLAN_RECONCILER_BIN;
+  const { stdout, stderr } = await execute(
+    binary || 'cargo',
+    binary
+      ? []
+      : [
+          'run',
+          '--locked',
+          '--quiet',
+          '--manifest-path',
+          manifest,
+          '--bin',
+          'aicos-reconcile-plans',
+        ],
+    {
+      env: {
+        ...process.env,
+        DATABASE_URL: databaseUrl,
+        TEMPORAL_ADDRESS: temporalAddress,
+        TEMPORAL_NAMESPACE: temporalNamespace,
+      },
+    },
+  );
+  if (stderr.trim()) log?.warn({ detail: stderr.trim() }, 'plan draft reconciliation diagnostics');
+  return JSON.parse(stdout) as PlanReconcilePass;
 }
 
 const BATCH = 20;
@@ -99,6 +139,8 @@ export class PlanDraftReconciler {
           updated_by: scope.userId,
         })
         .where('id', '=', d.id)
+        .where('reconcile_claim_token', '=', c.claim_token)
+        .where('planning_run_id', '=', d.planning_run_id)
         .where('status', '=', 'generating')
         .executeTakeFirst();
       if (Number(r.numUpdatedRows) === 0) return 'skipped';
@@ -144,14 +186,14 @@ export class PlanDraftReconciler {
     return pass;
   }
 
-  start(intervalMs: number): { stop(): Promise<void> } {
+  start(intervalMs: number, runPass = () => this.runOnce()): { stop(): Promise<void> } {
     let stopped = false;
     let wake: (() => void) | null = null;
     const loop = (async () => {
       while (!stopped) {
         let full = false;
         try {
-          const p = await this.runOnce();
+          const p = await runPass();
           full = p.claimed >= BATCH;
           if (p.claimed) this.log.info(p, 'plan draft reconciler pass');
         } catch (e) {
