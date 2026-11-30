@@ -6,6 +6,7 @@ pub mod outbound;
 pub mod push;
 pub mod readonly;
 pub mod receipt;
+pub mod routing;
 pub mod runner;
 pub mod stop_reports;
 pub mod workspace;

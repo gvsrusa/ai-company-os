@@ -132,6 +132,31 @@ export function workspaceLineDiff(
   context: number,
 ): string;
 
+export const ROUTE_MIN_SAMPLES: 5;
+export const ROUTE_NEUTRAL_REVIEW_RATE: 0.5;
+export interface ObservedRouteStats {
+  route: string;
+  samples: number;
+  successRate: number;
+  p50LatencyMs: number | null;
+  meanCostMicros: number;
+  reviewSamples?: number;
+  reviewAcceptRate?: number;
+}
+export function orderModelRoutes(
+  routes: readonly string[],
+  observed: boolean,
+  stats: readonly ObservedRouteStats[],
+): string[];
+export function nextModelFallback(
+  routes: readonly string[],
+  index: number,
+  allowed: readonly string[],
+): { fallback: true; index: number; route: string } | { fallback: false; reason: string };
+export function routeReviewRate(
+  samples: number | undefined,
+  acceptance: number | undefined,
+): number;
 export function sameReceiptModel(route: string, model: string): boolean;
 export function modelUsageReceipt(
   fields: {

@@ -68,6 +68,21 @@ describe('route ordering (RUN-009)', () => {
     ).toEqual(['c:m', 'b:m', 'a:m']);
     expect(orderRoutes(routes, 'observed', [])).toEqual(routes);
   });
+  it('deduplicates routes and uses the latest observation for the same name', () => {
+    const name = 'route-\ud800';
+    expect(
+      orderRoutes([name, 'idle', 'b', name], 'observed', [
+        stat(name),
+        stat('b', { successRate: 0.5 }),
+        stat(name, { successRate: 0 }),
+      ]),
+    ).toEqual(['b', 'idle', name]);
+    expect(nextFallback(['b', name], 0, [])).toEqual({
+      fallback: false,
+      reason: `the next route ${name} is not allowed by the execution policy`,
+    });
+  });
+
   it('keeps the configured order on ties', () => {
     expect(
       orderRoutes(

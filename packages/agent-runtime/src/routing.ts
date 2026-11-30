@@ -1,3 +1,12 @@
+import {
+  orderModelRoutes,
+  nextModelFallback,
+  routeReviewRate,
+  ROUTE_MIN_SAMPLES,
+  ROUTE_NEUTRAL_REVIEW_RATE,
+  type ObservedRouteStats,
+} from '@aicos/backend-native';
+
 /**
  * Model routing (PRD RUN-008, RUN-009, NFR-010; ADR-0034).
  *
@@ -8,42 +17,16 @@
  */
 export type RoutingMode = 'ordered' | 'observed';
 
-export const MIN_SAMPLES = 5;
+export const MIN_SAMPLES = ROUTE_MIN_SAMPLES;
 export const STATS_WINDOW = 50;
 
-export interface RouteStats {
-  route: string;
-  samples: number;
-  /** 0..1 over all sampled calls. */
-  successRate: number;
-  /** Median latency of successful calls; null when none succeeded. */
-  p50LatencyMs: number | null;
-  /** Mean cost per call in micro-dollars. */
-  meanCostMicros: number;
-  /** Reviewed runs of this route (accepted or sent back), last STATS_WINDOW; absent = none. */
-  reviewSamples?: number;
-  /** Accepted / reviewed, 0..1. */
-  reviewAcceptRate?: number;
-}
+export type RouteStats = ObservedRouteStats;
 
 /** Without enough reviews a route is neither rewarded nor punished: a neutral 0.5. */
-export const NEUTRAL_REVIEW_RATE = 0.5;
+export const NEUTRAL_REVIEW_RATE = ROUTE_NEUTRAL_REVIEW_RATE;
 
 export function effectiveReviewRate(s: RouteStats): number {
-  return (s.reviewSamples ?? 0) >= MIN_SAMPLES
-    ? (s.reviewAcceptRate ?? NEUTRAL_REVIEW_RATE)
-    : NEUTRAL_REVIEW_RATE;
-}
-
-function compare(a: RouteStats, b: RouteStats): number {
-  const ra = effectiveReviewRate(a);
-  const rb = effectiveReviewRate(b);
-  if (ra !== rb) return rb - ra;
-  if (a.successRate !== b.successRate) return b.successRate - a.successRate;
-  const la = a.p50LatencyMs ?? Number.POSITIVE_INFINITY;
-  const lb = b.p50LatencyMs ?? Number.POSITIVE_INFINITY;
-  if (la !== lb) return la < lb ? -1 : 1;
-  return a.meanCostMicros - b.meanCostMicros;
+  return routeReviewRate(s.reviewSamples, s.reviewAcceptRate);
 }
 
 /**
@@ -56,16 +39,7 @@ export function orderRoutes(
   mode: RoutingMode,
   stats: readonly RouteStats[],
 ): string[] {
-  const configured = [...new Set(routes)];
-  if (mode === 'ordered') return configured;
-  const byRoute = new Map(stats.map((s) => [s.route, s]));
-  const measured = configured
-    .map((r) => byRoute.get(r))
-    .filter((s): s is RouteStats => s !== undefined && s.samples >= MIN_SAMPLES);
-  const ranked = [...measured].sort(compare).map((s) => s.route);
-  const isMeasured = new Set(ranked);
-  let next = 0;
-  return configured.map((r) => (isMeasured.has(r) ? (ranked[next++] ?? r) : r));
+  return orderModelRoutes(routes, mode === 'observed', mode === 'ordered' ? [] : stats);
 }
 
 export type FallbackDecision =
@@ -80,12 +54,5 @@ export function nextFallback(
   index: number,
   allowed: readonly string[],
 ): FallbackDecision {
-  const next = routes[index + 1];
-  if (next === undefined) return { fallback: false, reason: 'no further route is configured' };
-  if (!allowed.includes(next))
-    return {
-      fallback: false,
-      reason: `the next route ${next} is not allowed by the execution policy`,
-    };
-  return { fallback: true, index: index + 1, route: next };
+  return nextModelFallback(routes, index, allowed);
 }

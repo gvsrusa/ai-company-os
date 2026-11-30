@@ -2,6 +2,7 @@
 pub mod http;
 pub mod receipt;
 pub mod response;
+pub mod routing;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
