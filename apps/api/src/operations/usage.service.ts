@@ -404,6 +404,7 @@ export class UsageService {
         .selectFrom('projects')
         .select(['id', 'company_id'])
         .where('id', '=', projectId)
+        .forUpdate()
         .executeTakeFirst();
       if (!project) throw notFound();
       const cur = await trx

@@ -10,8 +10,9 @@ import {
   OperationsSummary,
   ReconciliationResult,
 } from '@aicos/contracts';
+import { startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runtime.js';
 
@@ -21,6 +22,8 @@ import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runt
  * model is the TEST-ONLY scripted adapter so that usage attribution is exact; everything else is
  * the production code path.
  */
+let native: Awaited<ReturnType<typeof startNative>>;
+let rustAlice: ApiClient;
 let db: TestDatabase;
 let api: TestApi;
 let worker: TestWorker;
@@ -64,6 +67,8 @@ const taskState = async (id: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, () => model);
   alice = await api.as('alice@alpha.test');
@@ -91,6 +96,7 @@ beforeAll(async () => {
     .expect(201);
 }, 60_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await worker.stop();
   await api.close();
   await db.drop();
@@ -388,7 +394,7 @@ describe('M6 acceptance: breaking change and missing capability across two teams
     expect((await approvals(alice)).filter((a) => a.kind !== 'task_review')).toEqual([]);
 
     const audit = AuditEventPage.parse(
-      (await alice.get(`/v1/tenants/${tenant}/audit-events?limit=100`).expect(200)).body,
+      (await rustAlice.get(`/v1/tenants/${tenant}/audit-events?limit=100`).expect(200)).body,
     );
     const actions = audit.items.map((e) => e.action);
     for (const a of [
@@ -430,11 +436,19 @@ describe('M6 acceptance: breaking change and missing capability across two teams
   it('7. operations data stays inside the tenant and the audit trail is restricted', async () => {
     await bob.get(`/v1/tenants/${tenant}/approvals`).expect(404);
     await bob.get(`/v1/tenants/${tenant}/operations`).expect(404);
-    await bob.get(`/v1/tenants/${tenant}/audit-events`).expect(404);
-    await dave.get(`/v1/tenants/${tenant}/audit-events`).expect(403);
-    const page = AuditEventPage.parse(
-      (await alice.get(`/v1/tenants/${tenant}/audit-events?limit=2`).expect(200)).body,
+    await client(native.publicUrl, 'bob@beta.test')
+      .get(`/v1/tenants/${tenant}/audit-events`)
+      .expect(404);
+    await client(native.publicUrl, 'dave@alpha.test')
+      .get(`/v1/tenants/${tenant}/audit-events`)
+      .expect(403);
+    const path = `/v1/tenants/${tenant}/audit-events?limit=2`;
+    const [reference, result] = await Promise.all(
+      [alice, rustAlice].map((user) => user.get(path).expect(200)),
     );
+    expect(result.text).toBe(reference.text);
+    expect(result.headers.etag).toBe(reference.headers.etag);
+    const page = AuditEventPage.parse(result.body);
     expect(page.nextCursor).not.toBeNull();
     const next = AuditEventPage.parse(
       (

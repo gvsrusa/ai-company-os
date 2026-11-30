@@ -11,9 +11,10 @@ import {
   SpendReconciliationPreview,
   Task,
 } from '@aicos/contracts';
+import { startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { pgUrl } from '../support/env.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -28,6 +29,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * Tariff of the `stored` route: 0 per 1k prompt tokens, 1000 micro-dollars per 1k completion
  * tokens; a hold is 4096 and a retained answer of 10 completion tokens costs 10.
  */
+let native: Awaited<ReturnType<typeof startNative>>;
+let rustAlice: ApiClient;
 let db: TestDatabase;
 let api: TestApi;
 let alice: ApiClient; // owner
@@ -188,19 +191,29 @@ function receipt() {
   return rid;
 }
 
-const delivery = async (projectId: string, month = cur, who = alice) =>
-  DeliveryCost.parse(
-    (await who.get(`/v1/tenants/${tenant}/delivery-cost?month=${month}&projectId=${projectId}`))
-      .body,
+const delivery = async (projectId: string, month = cur, who = alice) => {
+  const path = `/v1/tenants/${tenant}/delivery-cost?month=${month}&projectId=${projectId}`;
+  const nativeUser = who === alice ? rustAlice : client(native.publicUrl, 'dave@alpha.test');
+  const [reference, result] = await Promise.all(
+    [who, nativeUser].map((user) => user.get(path).expect(200)),
   );
+  expect({ ...result.body, generatedAt: null }).toEqual({ ...reference.body, generatedAt: null });
+  return DeliveryCost.parse(result.body);
+};
 const holdPath = (projectId: string, reservationId: string) =>
   `/v1/projects/${projectId}/spend-limit/holds/${reservationId}/reconciliation`;
 const reconcile = (projectId: string, reservationId: string, rid: string) =>
   alice.post(holdPath(projectId, reservationId), { providerResponseId: rid }, h);
-const outstanding = async (projectId: string, query = '', who = alice) =>
-  OutstandingHoldPage.parse(
-    (await who.get(`/v1/projects/${projectId}/spend-limit/holds?${query}`, h).expect(200)).body,
+const outstanding = async (projectId: string, query = '', who = alice) => {
+  const path = `/v1/projects/${projectId}/spend-limit/holds?${query}`;
+  const nativeUser = who === alice ? rustAlice : client(native.publicUrl, 'dave@alpha.test');
+  const [reference, result] = await Promise.all(
+    [who, nativeUser].map((user) => user.get(path, h).expect(200)),
   );
+  expect(result.text).toBe(reference.text);
+  expect(result.headers.etag).toBe(reference.headers.etag);
+  return OutstandingHoldPage.parse(result.body);
+};
 const heads = async (projectId: string) =>
   Object.fromEntries(
     (
@@ -258,6 +271,8 @@ const lateWorkerSettle = (runId: string, reservationId: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -334,6 +349,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   standIn?.close();
   await db?.drop();
@@ -604,8 +620,12 @@ describe('reconciled charges in cost per accepted task', () => {
     const pr = await project('cost-access');
     const d = await delivery(pr, cur, dave);
     expect(d.drillDown?.projectId).toBe(pr);
-    await bob.get(`/v1/tenants/${tenant}/delivery-cost?projectId=${pr}`).expect(404);
-    await bob.get(`/v1/tenants/${bh['X-Tenant-Id']}/delivery-cost?projectId=${pr}`).expect(404);
+    await client(native.publicUrl, 'bob@beta.test')
+      .get(`/v1/tenants/${tenant}/delivery-cost?projectId=${pr}`)
+      .expect(404);
+    await client(native.publicUrl, 'bob@beta.test')
+      .get(`/v1/tenants/${bh['X-Tenant-Id']}/delivery-cost?projectId=${pr}`)
+      .expect(404);
   });
 });
 
@@ -699,7 +719,7 @@ describe('outstanding holds of earlier months', () => {
       onlyHeld.items.every((x) => x.state === 'held' && x.receipt === 'call_in_progress'),
     ).toBe(true);
     // A cursor belongs to its listing: not to another filter or project.
-    const bad = await alice
+    const bad = await rustAlice
       .get(
         `/v1/projects/${pr}/spend-limit/holds?month=${prev}&cursor=${encodeURIComponent(first.nextCursor!)}`,
         h,
@@ -707,7 +727,7 @@ describe('outstanding holds of earlier months', () => {
       .expect(400);
     expect(bad.body.code).toBe('invalid_cursor');
     const other = await project('holds-other');
-    await alice
+    await rustAlice
       .get(
         `/v1/projects/${other}/spend-limit/holds?cursor=${encodeURIComponent(first.nextCursor!)}&limit=25`,
         h,
@@ -754,11 +774,28 @@ describe('outstanding holds of earlier months', () => {
     expect((await outstanding(pr, '', dave)).items).toHaveLength(4);
     await dave.get(holdPath(pr, ok), h).expect(403);
     await dave.post(holdPath(pr, ok), { providerResponseId: rid }, h).expect(403);
-    await bob.get(`/v1/projects/${pr}/spend-limit/holds`, bh).expect(404);
-    await bob.get(`/v1/projects/${pr}/spend-limit/holds`, h).expect(404);
-    for (const q of ['month=2026-13', 'limit=0', 'limit=101', 'state=settled', 'extra=1'])
-      await alice.get(`/v1/projects/${pr}/spend-limit/holds?${q}`, h).expect(400);
-    await alice.get(`/v1/projects/${pr}/spend-limit/holds?cursor=garbage`, h).expect(400);
+    await client(native.publicUrl, 'bob@beta.test')
+      .get(`/v1/projects/${pr}/spend-limit/holds`, bh)
+      .expect(404);
+    await client(native.publicUrl, 'bob@beta.test')
+      .get(`/v1/projects/${pr}/spend-limit/holds`, h)
+      .expect(404);
+    for (const q of [
+      'month=2026-13',
+      'limit=0',
+      'limit=101',
+      'state=settled',
+      'extra=1',
+      'month=a&month=b&state=no&cursor=&limit=101&extra=1',
+    ]) {
+      const [a, b] = await Promise.all(
+        [alice, rustAlice].map((who) =>
+          who.get(`/v1/projects/${pr}/spend-limit/holds?${q}`, h).expect(400),
+        ),
+      );
+      expect(b.body.errors).toEqual(a.body.errors);
+    }
+    await rustAlice.get(`/v1/projects/${pr}/spend-limit/holds?cursor=garbage`, h).expect(400);
     await alice.get(`/v1/projects/${randomUUID()}/spend-limit/holds`, h).expect(404);
 
     // The worker settles the listed hold before the founder opens it.

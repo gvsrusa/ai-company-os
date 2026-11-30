@@ -7,8 +7,9 @@ import {
   Task,
   WorkQueuePage,
 } from '@aicos/contracts';
+import { startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -17,6 +18,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * states only an agent run reaches (in review, failed) and runs with exact cost figures and
  * creation times are arranged directly, since the read models only read those records.
  */
+let native: Awaited<ReturnType<typeof startNative>>;
+let rustAlice: ApiClient;
 let db: TestDatabase;
 let api: TestApi;
 let alice: ApiClient; // owner
@@ -36,7 +39,7 @@ const ifm = (v: number | string, base = h) => ({ ...base, 'If-Match': `"${v}"` }
 const me = async (c: ApiClient) => (await c.get('/v1/me').expect(200)).body.id as string;
 const queue = async (who: ApiClient, query = '') =>
   WorkQueuePage.parse((await who.get(`/v1/tenants/${tenant}/work-queue${query}`).expect(200)).body);
-const usage = async (month: string, who = alice) =>
+const usage = async (month: string, who = rustAlice) =>
   MonthlyUsage.parse(
     (await who.get(`/v1/tenants/${tenant}/usage?month=${month}`).expect(200)).body,
   );
@@ -89,6 +92,8 @@ async function run(
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -238,6 +243,7 @@ beforeAll(async () => {
   await run(gt, globexProject, globex, { by: ids.alice, at: '2026-10-05T08:00:00Z', usage: c(40) });
 });
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -373,6 +379,10 @@ describe('work queue (ADR-0051)', () => {
 describe('monthly spend by project (ADR-0051)', () => {
   it('sums recorded cost per project for the UTC calendar month and counts missing costs apart', async () => {
     const u = await usage('2026-10');
+    expect({ ...u, generatedAt: null }).toEqual({
+      ...(await usage('2026-10', alice)),
+      generatedAt: null,
+    });
     expect(u).toMatchObject({
       month: '2026-10',
       periodStart: '2026-10-01T00:00:00.000Z',
@@ -422,10 +432,10 @@ describe('monthly spend by project (ADR-0051)', () => {
     expect(old.items.every((i) => i.runs === 0 && i.costMicros === 0)).toBe(true);
     expect(old.items).toHaveLength(3);
     for (const bad of ['2026-13', '2026-1', 'october', '2026-10-01'])
-      await alice.get(`/v1/tenants/${tenant}/usage?month=${bad}`).expect(400);
+      await rustAlice.get(`/v1/tenants/${tenant}/usage?month=${bad}`).expect(400);
     // The current month is month-to-date.
     const now = MonthlyUsage.parse(
-      (await alice.get(`/v1/tenants/${tenant}/usage`).expect(200)).body,
+      (await rustAlice.get(`/v1/tenants/${tenant}/usage`).expect(200)).body,
     );
     expect(now.inProgress).toBe(true);
   });
@@ -449,8 +459,12 @@ describe('monthly spend by project (ADR-0051)', () => {
 
   it('owners and admins set, change and clear a target with If-Match; each change is audited', async () => {
     const path = `/v1/projects/${p.commerceProject}/spend-target`;
-    await alice.put(path, { monthlyTargetMicros: 2_000_000 }, h).expect(428);
-    const created = await alice.put(path, { monthlyTargetMicros: 2_000_000 }, ifm(0)).expect(200);
+    await rustAlice.put(path, { monthlyTargetMicros: 2_000_000 }, h).expect(428);
+    const attempts = await Promise.all(
+      [alice, rustAlice].map((who) => who.put(path, { monthlyTargetMicros: 2_000_000 }, ifm(0))),
+    );
+    expect(attempts.map((r) => r.status).sort()).toEqual([200, 412]);
+    const created = attempts.find((r) => r.status === 200)!;
     expect(created.headers.etag).toBe('"1"');
     expect(ProjectSpendTarget.parse(created.body)).toMatchObject({
       projectId: p.commerceProject,
@@ -462,10 +476,10 @@ describe('monthly spend by project (ADR-0051)', () => {
     // Stale: "0" after it exists, and an old version later.
     const stale = await alice.put(path, { monthlyTargetMicros: 1 }, ifm(0)).expect(412);
     expect(stale.body.code).toBe('precondition_failed');
-    const cleared = await alice.put(path, { monthlyTargetMicros: null }, ifm(1)).expect(200);
+    const cleared = await rustAlice.put(path, { monthlyTargetMicros: null }, ifm(1)).expect(200);
     expect(cleared.body).toMatchObject({ monthlyTargetMicros: null, version: 2 });
-    await alice.put(path, { monthlyTargetMicros: 3_000_000 }, ifm(1)).expect(412);
-    await alice.put(path, { monthlyTargetMicros: 3_000_000 }, ifm(2)).expect(200);
+    await rustAlice.put(path, { monthlyTargetMicros: 3_000_000 }, ifm(1)).expect(412);
+    await rustAlice.put(path, { monthlyTargetMicros: 3_000_000 }, ifm(2)).expect(200);
     const u = await usage('2026-10');
     expect(u.items.find((i) => i.projectId === p.commerceProject)).toMatchObject({
       monthlyTargetMicros: 3_000_000,
@@ -487,11 +501,18 @@ describe('monthly spend by project (ADR-0051)', () => {
     for (const body of [
       { monthlyTargetMicros: -1 },
       { monthlyTargetMicros: 1.5 },
+      { monthlyTargetMicros: -1.5 },
+      { monthlyTargetMicros: 2 ** 53 },
       { monthlyTargetMicros: '100' },
       { monthlyTargetMicros: 1, note: 'x' },
       {},
-    ])
-      await alice.put(path, body, ifm(0)).expect(400);
+    ]) {
+      const [a, b] = await Promise.all(
+        [alice, rustAlice].map((who) => who.put(path, body, ifm(0)).expect(400)),
+      );
+      expect(b.body.errors).toBeDefined();
+      expect(b.body.errors).toEqual(a.body.errors);
+    }
   });
 
   it('members and auditors cannot set targets (403); other tenants get 404', async () => {

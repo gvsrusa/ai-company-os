@@ -14,6 +14,7 @@ pub mod merge_mode;
 pub mod merge_policy;
 pub mod notifications;
 pub mod objectives;
+pub mod operations;
 pub mod people;
 pub mod pool;
 pub mod profiles;

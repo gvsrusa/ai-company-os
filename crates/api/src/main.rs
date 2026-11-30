@@ -309,6 +309,7 @@ async fn main() -> Result<()> {
             get(resources::baselines::detail),
         )
         .merge(resources::objectives::router())
+        .merge(resources::operations::router())
         .merge(resources::task_dependencies::router())
         .merge(resources::task_coordinator::router())
         .merge(resources::project_insights::router())
