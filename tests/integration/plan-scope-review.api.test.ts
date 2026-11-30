@@ -437,7 +437,7 @@ describe('a reviewed plan kept when its objective changes (ADR-0148)', () => {
     // Human edits: a description, a left-out task and a rearranged dependency.
     const edited = PlanDraft.parse(
       (
-        await alice
+        await client(native.publicUrl, 'alice@alpha.test')
           .patch(
             `/v1/plan-drafts/${d0.id}`,
             {
@@ -453,7 +453,7 @@ describe('a reviewed plan kept when its objective changes (ADR-0148)', () => {
     );
     const o2 = await patchObjective(objective.id, { title: 'Ship order history with export' });
     // Apply is refused, naming the review, and creates nothing.
-    const a = await alice
+    const a = await client(native.publicUrl, 'alice@alpha.test')
       .post(`/v1/plan-drafts/${d0.id}/apply`, {}, ifm(edited.version))
       .expect(409);
     expect(a.body.code).toBe('plan_objective_changed');
@@ -473,7 +473,7 @@ describe('a reviewed plan kept when its objective changes (ADR-0148)', () => {
     // The plan is edited from another tab: the confirmation of the old version is refused.
     const tab = PlanDraft.parse(
       (
-        await dave
+        await client(native.publicUrl, 'dave@alpha.test')
           .patch(
             `/v1/plan-drafts/${d0.id}`,
             { tasks: [{ key: 'schema', title: 'Design the order tables' }] },
@@ -551,7 +551,11 @@ describe('a reviewed plan kept when its objective changes (ADR-0148)', () => {
 
     // Apply creates the preserved selection exactly once.
     const applied = PlanDraft.parse(
-      (await alice.post(`/v1/plan-drafts/${d0.id}/apply`, {}, ifm(ok.version)).expect(200)).body,
+      (
+        await client(native.publicUrl, 'alice@alpha.test')
+          .post(`/v1/plan-drafts/${d0.id}/apply`, {}, ifm(ok.version))
+          .expect(200)
+      ).body,
     );
     expect(applied.status).toBe('applied');
     expect(await proposedTasks(d0.id)).toBe(2);
@@ -563,7 +567,9 @@ describe('a reviewed plan kept when its objective changes (ADR-0148)', () => {
       { title: 'Build the orders API', description: 'Edited by Alice: cursor pagination.' },
       { title: 'Design the order tables', description: '' },
     ]);
-    await alice.post(`/v1/plan-drafts/${d0.id}/apply`, {}, ifm(ok.version)).expect(200);
+    await client(native.publicUrl, 'alice@alpha.test')
+      .post(`/v1/plan-drafts/${d0.id}/apply`, {}, ifm(ok.version))
+      .expect(200);
     expect(await proposedTasks(d0.id)).toBe(2);
   });
 
@@ -604,7 +610,9 @@ describe('a reviewed plan kept when its objective changes (ADR-0148)', () => {
           .expect(200)
       ).body,
     );
-    const a = await alice.post(`/v1/plan-drafts/${d.id}/apply`, {}, ifm(ok.version)).expect(409);
+    const a = await client(native.publicUrl, 'alice@alpha.test')
+      .post(`/v1/plan-drafts/${d.id}/apply`, {}, ifm(ok.version))
+      .expect(409);
     expect(a.body.code).toBe('plan_requirement_unavailable');
     expect(await proposedTasks(d.id)).toBe(0);
   });
@@ -625,8 +633,11 @@ describe('a reviewed plan kept when its objective changes (ADR-0148)', () => {
     );
     await patchProject(p.commerceProject, { objectiveId: null });
     expect(
-      (await alice.post(`/v1/plan-drafts/${d.id}/apply`, {}, ifm(ok.version)).expect(409)).body
-        .detail,
+      (
+        await client(native.publicUrl, 'alice@alpha.test')
+          .post(`/v1/plan-drafts/${d.id}/apply`, {}, ifm(ok.version))
+          .expect(409)
+      ).body.detail,
     ).toMatch(/no longer linked/);
     expect(await proposedTasks(d.id)).toBe(0);
     await patchProject(p.commerceProject, { objectiveId: objective.id });
@@ -647,8 +658,11 @@ describe('a reviewed plan kept when its objective changes (ADR-0148)', () => {
     await confirm(alice, d2.id, d2.version, d2.servesObjectiveVersion, o2.version).expect(412);
     expect(await confirmations(d2.id)).toBe(0);
     expect(
-      (await alice.post(`/v1/plan-drafts/${d2.id}/apply`, {}, ifm(d2.version)).expect(409)).body
-        .code,
+      (
+        await client(native.publicUrl, 'alice@alpha.test')
+          .post(`/v1/plan-drafts/${d2.id}/apply`, {}, ifm(d2.version))
+          .expect(409)
+      ).body.code,
     ).toBe('plan_objective_changed');
     expect(await proposedTasks(d2.id)).toBe(0);
     ids.closedDraft = d2.id;
@@ -682,7 +696,7 @@ describe('a handoff carries the reviewer’s question (ADR-0148)', () => {
     // Dave edits; the note now refers to an earlier version of the plan.
     const e = PlanDraft.parse(
       (
-        await dave
+        await client(native.publicUrl, 'dave@alpha.test')
           .patch(
             `/v1/plan-drafts/${draftId}`,
             { tasks: [{ key: 'docs', selected: false }] },

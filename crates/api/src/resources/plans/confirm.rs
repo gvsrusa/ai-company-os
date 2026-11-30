@@ -31,7 +31,6 @@ fn versions(req: &Request) -> Result<(i64, i64), Problem> {
         &mut errors,
     );
     if let (Some(from), Some(to)) = (from, to)
-        && obj.len() == 2
         && to <= from
     {
         errors.push(issue(

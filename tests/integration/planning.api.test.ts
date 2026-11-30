@@ -332,20 +332,33 @@ describe('drafting a plan (generation is a real planning run)', () => {
 describe('editing and applying', () => {
   it('edits with If-Match; stale 412, auditor 403, unknown key 400, cycle 409', async () => {
     const d = await draft(GOOD_PLAN);
-    await alice
+    const path = `/v1/plan-drafts/${d.id}`;
+    const same = { ...ifm(d.version), 'X-Request-Id': randomUUID() };
+    const editor = client(native.publicUrl, 'alice@alpha.test');
+    for (const body of [
+      { tasks: [{ key: 'api' }, { key: 'api', description: 'ok' }] },
+      { tasks: [{ key: 'ui', selected: 'yes', other: true }] },
+      { tasks: [{ key: 'api', title: ' ', dependsOn: ['Invalid'] }] },
+      { tasks: [{ key: 'api', dependsOn: ['api'] }] },
+    ]) {
+      const original = await alice.patch(path, body, same).expect(400);
+      expect((await editor.patch(path, body, same).expect(400)).body).toEqual(original.body);
+    }
+
+    await client(native.publicUrl, 'alice@alpha.test')
       .patch(
         `/v1/plan-drafts/${d.id}`,
         { tasks: [{ key: 'ui', selected: false }] },
         ifm(d.version + 5),
       )
       .expect(412);
-    await alice
+    await client(native.publicUrl, 'alice@alpha.test')
       .patch(`/v1/plan-drafts/${d.id}`, { tasks: [{ key: 'ui', selected: false }] }, h)
       .expect(428);
-    await carol
+    await client(native.publicUrl, 'carol@alpha.test')
       .patch(`/v1/plan-drafts/${d.id}`, { tasks: [{ key: 'ui', selected: false }] }, ifm(d.version))
       .expect(403);
-    await bob
+    await client(native.publicUrl, 'bob@beta.test')
       .patch(
         `/v1/plan-drafts/${d.id}`,
         { tasks: [{ key: 'ui', selected: false }] },
@@ -353,14 +366,14 @@ describe('editing and applying', () => {
       )
       .expect(404);
     await client(native.publicUrl, 'bob@beta.test').get(`/v1/plan-drafts/${d.id}`, bh).expect(404);
-    await alice
+    await client(native.publicUrl, 'alice@alpha.test')
       .patch(
         `/v1/plan-drafts/${d.id}`,
         { tasks: [{ key: 'nope', selected: false }] },
         ifm(d.version),
       )
       .expect(400);
-    const loop = await alice
+    const loop = await client(native.publicUrl, 'alice@alpha.test')
       .patch(
         `/v1/plan-drafts/${d.id}`,
         { tasks: [{ key: 'schema', dependsOn: ['ui'] }] },
@@ -370,7 +383,7 @@ describe('editing and applying', () => {
     expect(loop.body.detail).toMatch(/cycle/);
     const e = PlanDraft.parse(
       (
-        await dave
+        await client(native.publicUrl, 'dave@alpha.test')
           .patch(
             `/v1/plan-drafts/${d.id}`,
             {
@@ -403,7 +416,7 @@ describe('editing and applying', () => {
     // A selected task cannot depend on one that is left out.
     const left = PlanDraft.parse(
       (
-        await alice
+        await client(native.publicUrl, 'alice@alpha.test')
           .patch(
             `/v1/plan-drafts/${d.id}`,
             { tasks: [{ key: 'api', selected: false }] },
@@ -413,12 +426,14 @@ describe('editing and applying', () => {
       ).body,
     );
     const before = await taskCount();
-    const r = await alice.post(`/v1/plan-drafts/${d.id}/apply`, {}, ifm(left.version)).expect(409);
+    const r = await client(native.publicUrl, 'alice@alpha.test')
+      .post(`/v1/plan-drafts/${d.id}/apply`, {}, ifm(left.version))
+      .expect(409);
     expect(r.body.detail).toMatch(/not selected/);
     // Include api again and leave out ui (nothing depends on it).
     const sel = PlanDraft.parse(
       (
-        await alice
+        await client(native.publicUrl, 'alice@alpha.test')
           .patch(
             `/v1/plan-drafts/${d.id}`,
             {
@@ -432,9 +447,14 @@ describe('editing and applying', () => {
           .expect(200)
       ).body,
     );
-    const applied = PlanDraft.parse(
-      (await dave.post(`/v1/plan-drafts/${d.id}/apply`, {}, ifm(sel.version)).expect(200)).body,
-    );
+    const applyHeaders = { ...ifm(sel.version), 'Idempotency-Key': randomUUID() };
+    const applyPath = `/v1/plan-drafts/${d.id}/apply`;
+    const nativeMember = client(native.publicUrl, 'dave@alpha.test');
+    const result = await nativeMember.post(applyPath, {}, applyHeaders).expect(200);
+    const replay = await dave.post(applyPath, {}, applyHeaders).expect(200);
+    expect(replay.body).toEqual(result.body);
+    expect(replay.headers.etag).toEqual(result.headers.etag);
+    const applied = PlanDraft.parse(result.body);
     expect(applied.status).toBe('applied');
     expect(await taskCount()).toBe(before + 2);
     const [schema, api_, ui] = applied.tasks;
@@ -460,7 +480,7 @@ describe('editing and applying', () => {
     );
     expect(await taskCount()).toBe(before + 2);
     // An applied draft is final.
-    await alice
+    await client(native.publicUrl, 'alice@alpha.test')
       .patch(
         `/v1/plan-drafts/${d.id}`,
         { tasks: [{ key: 'ui', selected: true }] },

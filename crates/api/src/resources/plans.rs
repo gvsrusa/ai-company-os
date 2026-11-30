@@ -1,5 +1,9 @@
+mod apply;
 mod cancel;
 mod confirm;
+mod edit;
+mod graph;
+mod remap;
 use super::*;
 use axum::{
     Router,
@@ -9,8 +13,16 @@ use axum::{
 pub fn router() -> Router<App> {
     Router::new()
         .route("/v1/objectives/{objective_id}/plan-drafts", get(list))
-        .route("/v1/plan-drafts/{draft_id}", get(get_draft))
+        .route(
+            "/v1/plan-drafts/{draft_id}",
+            get(get_draft).patch(edit::update),
+        )
         .route("/v1/plan-drafts/{draft_id}/cancel", post(cancel::cancel))
+        .route("/v1/plan-drafts/{draft_id}/apply", post(apply::apply))
+        .route(
+            "/v1/plan-drafts/{draft_id}/successor-remaps",
+            post(remap::remap),
+        )
         .route(
             "/v1/plan-drafts/{draft_id}/objective-confirmations",
             post(confirm::confirm),
@@ -108,4 +120,27 @@ fn check_version(d: &PgRow, expected: i64) -> Result<(), Problem> {
     } else {
         Err(Problem::PreconditionFailed(STALE, Some(version)))
     }
+}
+
+fn task_key<'a>(path: &str, value: Option<&'a Value>, errors: &mut Vec<Value>) -> Option<&'a str> {
+    let key = integration_input::string(path, value, errors)?;
+    let valid = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    if key.is_empty()
+        || key.len() > 40
+        || !valid(key.as_bytes()[0])
+        || !key.bytes().all(|b| valid(b) || b == b'-')
+    {
+        errors.push(crate::tenants::issue(
+            path,
+            "lowercase letters, digits and dashes (max 40)",
+        ));
+    }
+    Some(key)
+}
+fn uuid<'a>(path: &str, value: Option<&'a Value>, errors: &mut Vec<Value>) -> Option<&'a str> {
+    let raw = integration_input::string(path, value, errors)?;
+    if !valid_dto_uuid(raw) {
+        errors.push(crate::tenants::issue(path, "Invalid UUID"));
+    }
+    Some(raw)
 }

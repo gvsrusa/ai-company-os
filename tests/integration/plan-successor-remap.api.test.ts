@@ -133,12 +133,21 @@ const remap = (
   body: Record<string, unknown>,
   th = h,
 ) =>
-  who.post(`/v1/plan-drafts/${d.id}/successor-remaps`, body, {
+  client(
+    native.publicUrl,
+    who === bob
+      ? 'bob@beta.test'
+      : who === dave
+        ? 'dave@alpha.test'
+        : who === alice
+          ? 'alice@alpha.test'
+          : 'carol@alpha.test',
+  ).post(`/v1/plan-drafts/${d.id}/successor-remaps`, body, {
     ...th,
     'If-Match': `"${version}"`,
   });
 const apply = (id: string, version: number) =>
-  dave.post(
+  client(native.publicUrl, 'dave@alpha.test').post(
     `/v1/plan-drafts/${id}/apply`,
     {},
     { ...ifm(version), 'Idempotency-Key': randomUUID() },
@@ -409,7 +418,7 @@ describe('two tasks share a replaced requirement; only one moves to the agreed s
 
   it('the editor may keep the successor on the moved task only', async () => {
     // "docs" was not moved: it cannot map to the successor through the editor.
-    const refused = await dave
+    const refused = await client(native.publicUrl, 'dave@alpha.test')
       .patch(
         `/v1/plan-drafts/${d.id}`,
         { tasks: [{ key: 'docs', requirementIds: [next.id] }] },
@@ -426,7 +435,7 @@ describe('two tasks share a replaced requirement; only one moves to the agreed s
     // "page" keeps it while its other fields are edited.
     d = PlanDraft.parse(
       (
-        await dave
+        await client(native.publicUrl, 'dave@alpha.test')
           .patch(
             `/v1/plan-drafts/${d.id}`,
             { tasks: [{ key: 'page', title: 'Paginate with cursors', requirementIds: [next.id] }] },
@@ -446,7 +455,7 @@ describe('two tasks share a replaced requirement; only one moves to the agreed s
     expect(await links(d.id)).toEqual([]);
     d = PlanDraft.parse(
       (
-        await dave
+        await client(native.publicUrl, 'dave@alpha.test')
           .patch(
             `/v1/plan-drafts/${d.id}`,
             { tasks: [{ key: 'docs', selected: false }] },
