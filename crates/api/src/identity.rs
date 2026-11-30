@@ -1,9 +1,9 @@
+use crate::http::Entity;
 use crate::{
     App,
     http::{Problem, RequestId, parsed_uuid},
 };
 use axum::{
-    Json,
     extract::{Extension, Path, State},
     http::HeaderMap,
     response::{IntoResponse, Response},
@@ -107,7 +107,7 @@ pub(crate) async fn tenant_record(
 
 fn reply(result: Result<Value, Problem>, id: &RequestId) -> Response {
     match result {
-        Ok(value) => Json(value).into_response(),
+        Ok(value) => Entity(value).into_response(),
         Err(e) => e.response(id),
     }
 }

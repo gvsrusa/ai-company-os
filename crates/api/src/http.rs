@@ -1,12 +1,37 @@
 use axum::{
-    Json,
+    body::Body,
     extract::{Extension, Request},
-    http::{HeaderName, HeaderValue, StatusCode},
+    http::{HeaderName, HeaderValue, Method, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
 };
+use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
 use serde_json::json;
 use uuid::Uuid;
+
+/// Express computes a weak entity tag over the exact JSON bytes before handling HEAD.
+pub struct Entity(pub serde_json::Value);
+impl IntoResponse for Entity {
+    fn into_response(self) -> Response {
+        let bytes = self.0.to_string().into_bytes();
+        let sha = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, &bytes);
+        let tag = format!(
+            "W/\"{:x}-{}\"",
+            bytes.len(),
+            STANDARD_NO_PAD.encode(sha.as_ref())
+        );
+        let length = bytes.len().to_string();
+        (
+            [
+                (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+                (header::ETAG, &tag),
+                (header::CONTENT_LENGTH, &length),
+            ],
+            bytes,
+        )
+            .into_response()
+    }
+}
 
 #[derive(Clone)]
 pub struct RequestId(pub String);
@@ -28,7 +53,39 @@ pub async fn headers(mut req: Request, next: Next) -> Response {
         .unwrap_or_else(Uuid::new_v4)
         .to_string();
     req.extensions_mut().insert(RequestId(id.clone()));
+    let conditional = if matches!(*req.method(), Method::GET | Method::HEAD)
+        && !req
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.split(',').any(|x| x.trim() == "no-cache"))
+    {
+        req.headers().get(header::IF_NONE_MATCH).cloned()
+    } else {
+        None
+    };
     let mut res = next.run(req).await;
+    if res.status().is_success()
+        && let Some(query) = conditional.as_ref().and_then(|v| v.to_str().ok())
+        && let Some(etag) = res
+            .headers()
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+        && (query == "*"
+            || query
+                .split(',')
+                .any(|s| s.trim().trim_start_matches("W/") == etag.trim_start_matches("W/")))
+    {
+        *res.status_mut() = StatusCode::NOT_MODIFIED;
+        *res.body_mut() = Body::empty();
+        for name in [
+            header::CONTENT_LENGTH,
+            header::CONTENT_TYPE,
+            header::TRANSFER_ENCODING,
+        ] {
+            res.headers_mut().remove(name);
+        }
+    }
     let headers = res.headers_mut();
     headers.insert(
         "x-request-id",
@@ -53,6 +110,9 @@ pub enum Problem {
     Internal,
     Unavailable,
     InvalidTenant,
+    TenantRequired,
+    Forbidden,
+    Cursor,
     InvalidInput(&'static str, serde_json::Value),
     MalformedBody,
     LargeBody,
@@ -111,6 +171,21 @@ impl Problem {
                 "rate_limited",
                 "Too many requests. Retry later.",
             ),
+            Self::TenantRequired => (
+                StatusCode::BAD_REQUEST,
+                "tenant_context_required",
+                "X-Tenant-Id header is required for this route.",
+            ),
+            Self::Forbidden => (
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "Your role does not permit this action.",
+            ),
+            Self::Cursor => (
+                StatusCode::BAD_REQUEST,
+                "invalid_cursor",
+                "The pagination cursor is invalid.",
+            ),
             Self::InvalidTenant => (
                 StatusCode::BAD_REQUEST,
                 "validation_failed",
@@ -124,10 +199,10 @@ impl Problem {
         if let Self::InvalidInput(_, errors) = &self {
             body["errors"] = errors.clone();
         }
-        let mut res = (status, Json(body)).into_response();
+        let mut res = (status, Entity(body)).into_response();
         res.headers_mut().insert(
             "content-type",
-            HeaderValue::from_static("application/problem+json"),
+            HeaderValue::from_static("application/problem+json; charset=utf-8"),
         );
         if matches!(self, Self::Unavailable) {
             res.headers_mut()

@@ -1,11 +1,13 @@
+use crate::http::Entity;
 mod auth;
 mod http;
 mod identity;
+mod resources;
 mod tenants;
 
 use aicos_api_core::RateLimiter;
 use anyhow::{Context, Result, ensure};
-use axum::{Json, Router, middleware, routing::get};
+use axum::{Router, middleware, routing::get};
 use serde_json::json;
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::{env, sync::Arc, time::Duration};
@@ -14,6 +16,7 @@ use tokio::net::TcpListener;
 #[derive(Clone)]
 struct App {
     tenant_limit: Arc<std::sync::Mutex<RateLimiter>>,
+    cursors: Arc<aicos_api_core::CursorCodec>,
     db: PgPool,
     verifier: Arc<auth::Verifier>,
 }
@@ -61,7 +64,13 @@ async fn main() -> Result<()> {
         (1..=1000).contains(&limit),
         "invalid TENANT_CREATE_LIMIT_PER_MIN"
     );
+    let cursor_key = env::var("CURSOR_HMAC_KEY").context("CURSOR_HMAC_KEY is required")?;
+    ensure!(
+        cursor_key.encode_utf16().count() >= 32,
+        "CURSOR_HMAC_KEY must be at least 32 characters"
+    );
     let state = App {
+        cursors: Arc::new(aicos_api_core::CursorCodec::new(cursor_key.as_bytes())),
         tenant_limit: Arc::new(std::sync::Mutex::new(RateLimiter::new(limit, 60_000))),
         db: db.clone(),
         verifier: Arc::new(auth::Verifier::new(
@@ -73,11 +82,21 @@ async fn main() -> Result<()> {
     let router = Router::new()
         .route(
             "/health/live",
-            get(|| async { Json(json!({"status":"ok"})) }),
+            get(|| async { Entity(json!({"status":"ok"})) }),
         )
         .route("/v1/me", get(identity::me))
         .route("/v1/tenants", axum::routing::post(tenants::create))
         .route("/v1/tenants/{tenant_id}", get(identity::tenant))
+        .route(
+            "/v1/tenants/{tenant_id}/companies",
+            get(resources::companies),
+        )
+        .route("/v1/companies/{company_id}", get(resources::company))
+        .route(
+            "/v1/companies/{company_id}/projects",
+            get(resources::projects),
+        )
+        .route("/v1/projects/{project_id}", get(resources::project))
         .fallback(http::missing)
         .layer(middleware::from_fn(http::headers))
         .with_state(state);

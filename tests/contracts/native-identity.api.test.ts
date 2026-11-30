@@ -30,12 +30,14 @@ beforeAll(async () => {
         ...process.env,
         API_PORT: '0',
         DATABASE_URL: db.runtimeUrl,
+        CURSOR_HMAC_KEY: 'test-only-cursor-key-0123456789abcdef',
         OIDC_ISSUER: OIDC.issuer,
         OIDC_AUDIENCE: OIDC.audience,
         OIDC_JWKS_URL: OIDC.jwksUrl,
       },
     },
   );
+  await once(native, 'spawn');
   let output = '';
   for await (const chunk of native.stdout!) {
     output += String(chunk);
@@ -91,7 +93,8 @@ describe('standalone Rust API against existing HTTP and PostgreSQL contracts', (
     ]) {
       expect(next.headers.get(name)).toBe(current.get(name));
     }
-    expect(next.headers.get('content-type')?.split(';')[0]).toBe(current.type);
+    expect(next.headers.get('content-type')).toBe(current.get('content-type'));
+    expect(next.headers.get('etag')).toBe(current.get('etag'));
   });
 });
 
@@ -162,4 +165,87 @@ describe('tenant creation across Rust and NestJS', () => {
       expect(await r.json()).toEqual({ ...old.body, correlationId: r.headers.get('x-request-id') });
     }
   });
+});
+
+describe('company and project reads across runtimes', () => {
+  let company: string;
+  let project: string;
+  beforeAll(async () => {
+    const client = await legacy.as('alice@alpha.test');
+    const createCompany = (slug: string) =>
+      client.post('/v1/tenants/' + tenant + '/companies', { slug, name: slug }).expect(201);
+    company = (await createCompany('company-one')).body.id;
+    await createCompany('company-two');
+    const createProject = (slug: string) =>
+      client
+        .post(
+          '/v1/companies/' + company + '/projects',
+          { slug, name: slug },
+          { 'x-tenant-id': tenant },
+        )
+        .expect(201);
+    project = (await createProject('project-one')).body.id;
+    await createProject('project-two');
+  });
+
+  async function compare(path: string, auth: string, selected: string | null, status: number) {
+    const headers = {
+      authorization: 'Bearer ' + auth,
+      'x-request-id': crypto.randomUUID(),
+      ...(selected ? { 'x-tenant-id': selected } : {}),
+    };
+    const [old, next] = await Promise.all([
+      request(legacy.server).get(path).set(headers),
+      fetch(base + path, { headers }),
+    ]);
+    expect(old.status).toBe(status);
+    expect(next.status).toBe(status);
+    const body = await next.json();
+    expect(body).toEqual(old.body);
+    expect(next.headers.get('etag')).toBe(old.get('etag'));
+    return body;
+  }
+
+  it('preserves project and company details, ETags, and membership checks', async () => {
+    for (const path of ['/v1/companies/' + company, '/v1/projects/' + project]) {
+      await compare(path, alice, tenant, 200);
+      await compare(path, bob, tenant, 404);
+      await compare(path, alice, null, 400);
+      await compare(path, alice, 'invalid', 400);
+    }
+  });
+  it('preserves page order and byte-identical signed continuation tokens in both lists', async () => {
+    for (const path of [
+      '/v1/tenants/' + tenant + '/companies',
+      '/v1/companies/' + company + '/projects',
+    ]) {
+      const first = await compare(path + '?limit=1', alice, tenant, 200);
+      expect(first.items).toHaveLength(1);
+      expect(first.nextCursor).toEqual(expect.any(String));
+      const last = await compare(
+        path + '?limit=1&cursor=' + encodeURIComponent(first.nextCursor),
+        alice,
+        tenant,
+        200,
+      );
+      expect(last.items).toHaveLength(1);
+      expect(last.nextCursor).toBeNull();
+      await compare(path + '?limit=0', alice, tenant, 400);
+      await compare(path + '?cursor=bad', alice, tenant, 400);
+      await compare(path + '?other=x&limit=1.5', alice, tenant, 400);
+    }
+  });
+});
+
+it('answers a conditional liveness request with the existing entity tag', async () => {
+  const live = await request(legacy.server).get('/health/live');
+  const headers = { 'if-none-match': live.headers.etag as string, 'cache-control': 'max-age=0' };
+  const [old, next] = await Promise.all([
+    request(legacy.server).get('/health/live').set(headers),
+    fetch(base + '/health/live', { headers }),
+  ]);
+  expect(old.status).toBe(304);
+  expect(next.status).toBe(old.status);
+  expect(await next.text()).toBe('');
+  expect(next.headers.get('content-type')).toBeNull();
 });

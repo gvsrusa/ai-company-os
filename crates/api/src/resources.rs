@@ -1,0 +1,376 @@
+use crate::http::Entity;
+use crate::{
+    App,
+    http::{Problem, RequestId, parsed_uuid},
+    identity::{actor, user_tx},
+};
+use axum::{
+    extract::{Extension, Path, RawQuery, State},
+    http::{HeaderMap, header},
+    response::{IntoResponse, Response},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
+use std::collections::HashMap;
+
+type Tx = Transaction<'static, Postgres>;
+
+fn uuid_param(name: &'static str, value: &str) -> Result<String, Problem> {
+    let detail = match name {
+        "companyId" => "companyId must be a UUID",
+        "projectId" => "projectId must be a UUID",
+        "tenantId" => "tenantId must be a UUID",
+        _ => "X-Tenant-Id must be a UUID",
+    };
+    parsed_uuid(value).map(|u| u.to_string()).ok_or_else(|| {
+        Problem::InvalidInput(detail, json!([{"path":name,"message":"must be a UUID"}]))
+    })
+}
+
+async fn scope(
+    app: &App,
+    headers: &HeaderMap,
+    path_tenant: Option<&str>,
+    action: &str,
+) -> Result<(Tx, String), Problem> {
+    let (user, _) = actor(app, headers).await?;
+    let tenant = match path_tenant {
+        Some(s) => uuid_param("tenantId", s)?,
+        None => uuid_param(
+            "X-Tenant-Id",
+            headers
+                .get("x-tenant-id")
+                .and_then(|h| h.to_str().ok())
+                .filter(|s| !s.is_empty())
+                .ok_or(Problem::TenantRequired)?,
+        )?,
+    };
+    let mut tx = user_tx(app, &user).await?;
+    let role: Option<String> = sqlx::query_scalar("SELECT auth.membership_role($1::text::uuid)")
+        .bind(&tenant)
+        .fetch_one(&mut *tx)
+        .await?;
+    let role = role
+        .as_deref()
+        .filter(|r| matches!(*r, "owner" | "admin" | "member" | "auditor"))
+        .ok_or(Problem::Missing)?;
+    if !aicos_authz::can(role, action) {
+        return Err(Problem::Forbidden);
+    }
+    sqlx::query("SELECT set_config('app.tenant_id',$1,true)")
+        .bind(&tenant)
+        .execute(&mut *tx)
+        .await?;
+    Ok((tx, tenant))
+}
+
+#[derive(Clone, Copy)]
+enum Resource {
+    Company,
+    Project,
+}
+macro_rules! select_resource {
+    ($($fragment:literal),+) => { concat!(r#"SELECT id::text, tenant_id::text, slug, name, status, version, created_at::text AS cursor_ts,
+            to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created,
+            to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated"#, $($fragment),+) };
+}
+
+impl Resource {
+    fn action(self) -> &'static str {
+        match self {
+            Self::Company => "company.read",
+            Self::Project => "project.read",
+        }
+    }
+    fn id_field(self) -> &'static str {
+        match self {
+            Self::Company => "companyId",
+            Self::Project => "projectId",
+        }
+    }
+    fn item(self, row: &PgRow) -> Result<Value, Problem> {
+        let id = row.try_get::<String, _>("id")?;
+        let tenant = row.try_get::<String, _>("tenant_id")?;
+        let mut value = json!({"id":id,"tenantId":tenant});
+        if matches!(self, Self::Project) {
+            value["companyId"] = json!(row.try_get::<String, _>("company_id")?);
+        }
+        value["slug"] = json!(row.try_get::<String, _>("slug")?);
+        value["name"] = json!(row.try_get::<String, _>("name")?);
+        if matches!(self, Self::Project) {
+            value["description"] = json!(row.try_get::<String, _>("description")?);
+        }
+        value["status"] = json!(row.try_get::<String, _>("status")?);
+        if matches!(self, Self::Project) {
+            value["objectiveId"] = json!(row.try_get::<Option<String>, _>("objective_id")?);
+        }
+        value["version"] = json!(row.try_get::<i32, _>("version")?);
+        value["createdAt"] = json!(row.try_get::<String, _>("created")?);
+        value["updatedAt"] = json!(row.try_get::<String, _>("updated")?);
+        Ok(value)
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct Position {
+    ts: String,
+    id: String,
+}
+struct Page {
+    limit: usize,
+    cursor: Option<String>,
+}
+impl Page {
+    fn parse(raw: &str) -> Result<Self, Problem> {
+        let mut fields: HashMap<String, Vec<String>> = HashMap::new();
+        let mut extras = Vec::new();
+        for (key, value) in url::form_urlencoded::parse(raw.as_bytes()) {
+            if !matches!(key.as_ref(), "limit" | "cursor") && !fields.contains_key(key.as_ref()) {
+                extras.push(json!(key).to_string());
+            }
+            fields
+                .entry(key.into_owned())
+                .or_default()
+                .push(value.into_owned());
+        }
+        let mut errors = Vec::new();
+        let cursor = fields.get("cursor").and_then(|values| {
+            let s = &values[0];
+            let message = if values.len() > 1 {
+                Some("Invalid input: expected string, received array")
+            } else if s.is_empty() {
+                Some("Too small: expected string to have >=1 characters")
+            } else if s.encode_utf16().count() > 512 {
+                Some("Too big: expected string to have <=512 characters")
+            } else {
+                None
+            };
+            if let Some(m) = message {
+                errors.push(json!({"path":"cursor","message":m}));
+                None
+            } else {
+                Some(s.clone())
+            }
+        });
+        let mut limit = 25;
+        if let Some(v) = fields.get("limit") {
+            let s = v[0].trim();
+            let number = if v.len() != 1 {
+                f64::NAN
+            } else if s.is_empty() {
+                0.0
+            } else {
+                js_number(s)
+            };
+            let msg = if number.is_nan() {
+                Some("Invalid input: expected number, received NaN")
+            } else if !number.is_finite() {
+                Some("Invalid input: expected number, received number")
+            } else if number.fract() != 0.0 {
+                Some("Invalid input: expected int, received number")
+            } else if number < 1.0 {
+                Some("Too small: expected number to be >=1")
+            } else if number > 100.0 {
+                Some("Too big: expected number to be <=100")
+            } else {
+                None
+            };
+            if let Some(m) = msg {
+                errors.push(json!({"path":"limit","message":m}));
+            } else {
+                limit = number as usize;
+            }
+        }
+        if !extras.is_empty() {
+            let label = if extras.len() == 1 { "key" } else { "keys" };
+            errors.push(json!({"path":"(body)","message":format!("Unrecognized {label}: {}",extras.join(", "))}));
+        }
+        if !errors.is_empty() {
+            return Err(Problem::InvalidInput(
+                "Request validation failed",
+                Value::Array(errors),
+            ));
+        }
+        Ok(Self { limit, cursor })
+    }
+}
+
+fn js_number(s: &str) -> f64 {
+    for (prefix, radix) in [
+        ("0x", 16),
+        ("0X", 16),
+        ("0o", 8),
+        ("0O", 8),
+        ("0b", 2),
+        ("0B", 2),
+    ] {
+        if let Some(v) = s.strip_prefix(prefix) {
+            return u64::from_str_radix(v, radix)
+                .map(|n| n as f64)
+                .unwrap_or(f64::NAN);
+        }
+    }
+    s.parse().unwrap_or(f64::NAN)
+}
+
+async fn get(
+    app: &App,
+    headers: &HeaderMap,
+    resource: Resource,
+    id: &str,
+) -> Result<Response, Problem> {
+    let (mut tx, _) = scope(app, headers, None, resource.action()).await?;
+    let id = uuid_param(resource.id_field(), id)?;
+    let query = match resource {
+        Resource::Company => select_resource!(" FROM companies WHERE id=$1::text::uuid"),
+        Resource::Project => select_resource!(
+            ", company_id::text, description, objective_id::text FROM projects WHERE id=$1::text::uuid"
+        ),
+    };
+    let row = sqlx::query(query)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Problem::Missing)?;
+    let version: i32 = row.try_get("version")?;
+    let item = resource.item(&row)?;
+    tx.commit().await?;
+    Ok(([(header::ETAG, format!("\"{version}\""))], Entity(item)).into_response())
+}
+
+async fn list(
+    app: &App,
+    headers: &HeaderMap,
+    resource: Resource,
+    parent: &str,
+    query: &str,
+) -> Result<Response, Problem> {
+    let path_tenant = match resource {
+        Resource::Company => Some(parent),
+        Resource::Project => None,
+    };
+    let (mut tx, tenant) = scope(app, headers, path_tenant, resource.action()).await?;
+    let page = Page::parse(query)?;
+    let (scope, parent) = match resource {
+        Resource::Company => (format!("companies:{tenant}"), tenant),
+        Resource::Project => {
+            let company = uuid_param("companyId", parent)?;
+            (format!("projects:{tenant}:{company}"), company)
+        }
+    };
+    let after: Option<Position> = page
+        .cursor
+        .map(|token| {
+            app.cursors
+                .open(&scope, &token)
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .ok_or(Problem::Cursor)
+        })
+        .transpose()?;
+    if matches!(resource, Resource::Project) {
+        let visible: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companies WHERE id=$1::text::uuid)")
+                .bind(&parent)
+                .fetch_one(&mut *tx)
+                .await?;
+        if !visible {
+            return Err(Problem::Missing);
+        }
+    }
+    let sql = match resource {
+        Resource::Company => select_resource!(
+            " FROM companies WHERE tenant_id=$1::text::uuid
+            AND ($2::text IS NULL OR (created_at,id)>($2::text::timestamptz,$3::text::uuid))
+            ORDER BY created_at,id LIMIT $4"
+        ),
+        Resource::Project => select_resource!(
+            ", company_id::text, description, objective_id::text
+            FROM projects WHERE company_id=$1::text::uuid
+            AND ($2::text IS NULL OR (created_at,id)>($2::text::timestamptz,$3::text::uuid))
+            ORDER BY created_at,id LIMIT $4"
+        ),
+    };
+    let rows = sqlx::query(sql)
+        .bind(parent)
+        .bind(after.as_ref().map(|p| &p.ts))
+        .bind(after.as_ref().map(|p| &p.id))
+        .bind((page.limit + 1) as i64)
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let items = rows
+        .iter()
+        .take(page.limit)
+        .map(|r| resource.item(r))
+        .collect::<Result<Vec<_>, _>>()?;
+    let next = if rows.len() > page.limit {
+        let last = &rows[page.limit - 1];
+        let pos = Position {
+            ts: last.try_get("cursor_ts")?,
+            id: last.try_get("id")?,
+        };
+        Some(app.cursors.seal(
+            &scope,
+            &serde_json::to_string(&pos).map_err(|_| Problem::Internal)?,
+        ))
+    } else {
+        None
+    };
+    Ok(Entity(json!({"items":items,"nextCursor":next})).into_response())
+}
+
+pub async fn company(
+    State(app): State<App>,
+    Extension(id): Extension<RequestId>,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+) -> Response {
+    get(&app, &headers, Resource::Company, &key)
+        .await
+        .unwrap_or_else(|e| e.response(&id))
+}
+pub async fn project(
+    State(app): State<App>,
+    Extension(id): Extension<RequestId>,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+) -> Response {
+    get(&app, &headers, Resource::Project, &key)
+        .await
+        .unwrap_or_else(|e| e.response(&id))
+}
+pub async fn companies(
+    State(app): State<App>,
+    Extension(id): Extension<RequestId>,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    list(
+        &app,
+        &headers,
+        Resource::Company,
+        &key,
+        query.as_deref().unwrap_or_default(),
+    )
+    .await
+    .unwrap_or_else(|e| e.response(&id))
+}
+pub async fn projects(
+    State(app): State<App>,
+    Extension(id): Extension<RequestId>,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    list(
+        &app,
+        &headers,
+        Resource::Project,
+        &key,
+        query.as_deref().unwrap_or_default(),
+    )
+    .await
+    .unwrap_or_else(|e| e.response(&id))
+}

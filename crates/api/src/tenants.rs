@@ -1,10 +1,10 @@
+use crate::http::Entity;
 use crate::{
     App,
     http::{Problem, RequestId},
     identity::{actor, tenant_record, user_tx},
 };
 use axum::{
-    Json,
     body::to_bytes,
     extract::{Extension, Request, State},
     http::{StatusCode, header},
@@ -97,11 +97,7 @@ impl Input {
     }
 }
 
-async fn persist(
-    app: &App,
-    req: Request,
-    id: &RequestId,
-) -> Result<(StatusCode, Json<Value>), Problem> {
+async fn persist(app: &App, req: Request, id: &RequestId) -> Result<(StatusCode, Entity), Problem> {
     let (parts, body) = req.into_parts();
     let json_type = parts
         .headers
@@ -162,7 +158,7 @@ async fn persist(
             let status = StatusCode::from_u16(row.try_get::<i32,_>("status_code")?.try_into().map_err(|_|Problem::Internal)?).map_err(|_|Problem::Internal)?;
             let body=serde_json::from_str(&row.try_get::<String,_>("response_body")?).map_err(|_|Problem::Internal)?;
             tx.commit().await?;
-            return Ok((status,Json(body)));
+            return Ok((status,Entity(body)));
         }
     }
     let now = SystemTime::now()
@@ -205,7 +201,7 @@ async fn persist(
             .bind(&user).bind(key).bind(path).bind(hash).bind(result.to_string()).execute(&mut *tx).await?;
     }
     tx.commit().await?;
-    Ok((StatusCode::CREATED, Json(result)))
+    Ok((StatusCode::CREATED, Entity(result)))
 }
 pub async fn create(
     State(app): State<App>,

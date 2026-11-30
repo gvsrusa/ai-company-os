@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64 = "0.22"
 aicos-api-core = { path = "../api-core" }
 ring = "0.17"
 aicos-postgres = { path = "../postgres" }
@@ -18,4 +19,5 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sqlx.workspace = true
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+url = "2"
 uuid = { version = "1", features = ["v4"] }
