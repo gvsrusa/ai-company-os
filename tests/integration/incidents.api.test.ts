@@ -324,21 +324,28 @@ describe('signal sources and the signed webhook (OPS-004)', () => {
 
 describe('member intake, threshold and triage (OPS-004)', () => {
   it('below the threshold no task; without an application the signal waits for triage', async () => {
-    const low = SignalIntake.parse(
-      (
-        await dave
-          .post(
-            `/v1/companies/${p.company}/signals`,
-            { kind: 'alert', severity: 'medium', title: 'Disk 80%', applicationId: p.commerceApp },
-            h,
-          )
-          .expect(201)
-      ).body,
-    );
+    const path = `/v1/companies/${p.company}/signals`;
+    const report = {
+      kind: 'alert',
+      severity: 'medium',
+      title: ' Disk 80% ',
+      applicationId: p.commerceApp,
+      environment: 'staging',
+      url: ' https://status.example/disk ',
+    };
+    const headers = { ...h, 'Idempotency-Key': randomUUID() };
+    const created = await rustDave.post(path, report, headers).expect(201);
+    expect((await dave.post(path, report, headers).expect(201)).body).toEqual(created.body);
+    const low = SignalIntake.parse(created.body);
+    expect(low.signal).toMatchObject({
+      environment: 'staging',
+      title: 'Disk 80%',
+      url: 'https://status.example/disk',
+    });
     expect(low).toMatchObject({ taskSkipped: 'below_threshold', signal: { taskId: null } });
     const orphan = SignalIntake.parse(
       (
-        await dave
+        await rustDave
           .post(
             `/v1/companies/${p.company}/signals`,
             { kind: 'test_failure', severity: 'high', title: 'e2e red', externalId: 'ci-77' },
@@ -366,14 +373,14 @@ describe('member intake, threshold and triage (OPS-004)', () => {
     expect(queue.items.map((s) => s.id)).toEqual([orphan.signal.id]);
     expect(queue.severityThreshold).toBe('high');
     // Triage assigns the application (once) and creates the task in its owning project.
-    await dave
+    await rustDave
       .patch(
         `/v1/signals/${orphan.signal.id}`,
         { applicationId: p.analyticsApp },
         ifm(orphan.signal.version + 5),
       )
       .expect(412);
-    await dave
+    await rustDave
       .patch(
         `/v1/signals/${orphan.signal.id}`,
         { applicationId: bp.analyticsApp },
@@ -397,7 +404,7 @@ describe('member intake, threshold and triage (OPS-004)', () => {
     expect(unlinked.body.detail).toMatch(/triage it first/);
     const t = Signal.parse(
       (
-        await dave
+        await rustDave
           .patch(
             `/v1/signals/${orphan.signal.id}`,
             { applicationId: p.analyticsApp },
@@ -409,7 +416,7 @@ describe('member intake, threshold and triage (OPS-004)', () => {
     expect(t.taskId).toEqual(expect.any(String));
     const proj = await db.su.query(`SELECT project_id FROM tasks WHERE id = $1`, [t.taskId]);
     expect(proj.rows[0].project_id).toBe(p.analyticsProject);
-    await dave
+    await rustDave
       .patch(`/v1/signals/${t.id}`, { applicationId: p.commerceApp }, ifm(t.version))
       .expect(409);
     ids.alertSignal = low.signal.id;
@@ -455,7 +462,7 @@ describe('member intake, threshold and triage (OPS-004)', () => {
 
   it('non-incident signals close with a resolution', async () => {
     const d = await signal(ids.alertSignal!);
-    await dave
+    await rustDave
       .post(
         `/v1/signals/${d.signal.id}/close`,
         { resolution: 'Disk cleaned' },
@@ -464,7 +471,7 @@ describe('member intake, threshold and triage (OPS-004)', () => {
       .expect(412);
     const c = Signal.parse(
       (
-        await dave
+        await rustDave
           .post(
             `/v1/signals/${d.signal.id}/close`,
             { resolution: 'Disk cleaned' },
@@ -474,7 +481,7 @@ describe('member intake, threshold and triage (OPS-004)', () => {
       ).body,
     );
     expect(c).toMatchObject({ status: 'closed', resolution: 'Disk cleaned' });
-    await dave
+    await rustDave
       .post(`/v1/signals/${c.id}/close`, { resolution: 'again' }, ifm(c.version))
       .expect(409);
   });
@@ -567,17 +574,17 @@ describe('remediation change records (OPS-005)', () => {
 
   it('an incident closes only with a verified change record that has evidence', async () => {
     const d = await signal(ids.incident!);
-    await alice
+    await rustAlice
       .post(`/v1/signals/${ids.incident}/close`, { resolution: 'fixed' }, ifm(d.signal.version))
       .expect(409);
-    await alice
+    await rustAlice
       .post(
         `/v1/signals/${ids.incident}/close`,
         { resolution: 'fixed', changeRecordId: ids.highChange },
         ifm(d.signal.version),
       )
       .expect(409); // approved, not verified
-    await alice
+    await rustAlice
       .post(
         `/v1/signals/${ids.incident}/close`,
         { resolution: 'fixed', changeRecordId: ids.rolledBack },
@@ -598,7 +605,7 @@ describe('remediation change records (OPS-005)', () => {
     expect(v.evidenceIds).toHaveLength(1);
     const closed = Signal.parse(
       (
-        await alice
+        await rustAlice
           .post(
             `/v1/signals/${ids.incident}/close`,
             { resolution: 'Pool raised', changeRecordId: ids.highChange },
@@ -845,10 +852,7 @@ describe('tenant isolation (cross-tenant ids are 404)', () => {
     const hdr = { ...bh, 'If-Match': '"1"' };
     const b = body ? body() : {};
     const uri = path();
-    const migrated =
-      method === 'get' ||
-      method === 'put' ||
-      /signal-sources|policy-attestations|change-records/.test(uri);
+    const migrated = !uri.endsWith('/sync-security-alerts');
     for (const who of migrated ? [bob, client(native.publicUrl, 'bob@beta.test')] : [bob]) {
       const r = method === 'get' ? await who.get(uri, bh) : await who[method](uri, b, hdr);
       expect(r.status).toBe(404);
@@ -1015,7 +1019,7 @@ describe('webhook rate limit per client IP (fix round 1)', () => {
 describe('recurring signals (ADR-0041 amendment)', () => {
   it('an alert reappearing after its signal closed is a new signal linked to the prior one', async () => {
     const post = (status: number) =>
-      dave
+      rustDave
         .post(
           `/v1/companies/${p.company}/signals`,
           { kind: 'alert', severity: 'medium', title: 'Queue lag', externalId: 'recur-1' },
@@ -1025,7 +1029,7 @@ describe('recurring signals (ADR-0041 amendment)', () => {
     const first = SignalIntake.parse((await post(201)).body).signal;
     // While it is open, the same alert is a duplicate.
     expect((await post(200)).body).toMatchObject({ status: 'duplicate', signal: { id: first.id } });
-    await dave
+    await rustDave
       .post(`/v1/signals/${first.id}/close`, { resolution: 'Consumers scaled' }, ifm(first.version))
       .expect(200);
     const again = SignalIntake.parse((await post(201)).body);
@@ -1056,7 +1060,7 @@ describe('recurring signals (ADR-0041 amendment)', () => {
     const first = await deliver(ids.source!, body, { ts: sentAt }).expect(202);
     expect(first.body.status).toBe('recorded');
     const d = await signal(first.body.signalId);
-    await dave
+    await rustDave
       .post(`/v1/signals/${d.signal.id}/close`, { resolution: 'Renewed' }, ifm(d.signal.version))
       .expect(200);
     // The same delivery replayed inside the timestamp window: still the closed signal.
@@ -1076,7 +1080,7 @@ describe('recurring signals (ADR-0041 amendment)', () => {
 
   it('another kind under the same external id is a 409, open or closed; never a 500', async () => {
     const post = (kind: string, status: number) =>
-      dave
+      rustDave
         .post(
           `/v1/companies/${p.company}/signals`,
           { kind, severity: 'medium', title: 'Mixed', externalId: 'kind-1' },
@@ -1085,7 +1089,7 @@ describe('recurring signals (ADR-0041 amendment)', () => {
         .expect(status);
     const first = SignalIntake.parse((await post('alert', 201)).body).signal;
     expect((await post('test_failure', 409)).body.code).toBe('conflict');
-    await dave
+    await rustDave
       .post(`/v1/signals/${first.id}/close`, { resolution: 'ok' }, ifm(first.version))
       .expect(200);
     const r = await post('test_failure', 409);
@@ -1094,6 +1098,25 @@ describe('recurring signals (ADR-0041 amendment)', () => {
     expect(SignalIntake.parse((await post('alert', 201)).body).signal.previousSignalId).toBe(
       first.id,
     );
+  });
+
+  it('concurrent reports with different kinds cannot claim the same external id', async () => {
+    const path = `/v1/companies/${p.company}/signals`;
+    const externalId = randomUUID();
+    const responses = await Promise.all(
+      [
+        [rustDave, 'alert'],
+        [dave, 'test_failure'],
+      ].map(([who, kind]) =>
+        (who as ApiClient).post(
+          path,
+          { kind, severity: 'low', title: 'Concurrent report', externalId },
+          h,
+        ),
+      ),
+    );
+    expect(responses.map((r) => r.status).sort()).toEqual([201, 409]);
+    expect(responses.find((r) => r.status === 409)?.body.detail).toContain('needs its own id');
   });
 
   it('Dependabot: a signal a person closed while the alert is still open upstream does not recur', async () => {
@@ -1117,7 +1140,7 @@ describe('recurring signals (ADR-0041 amendment)', () => {
         .then((q) => q.rows);
     const [mine] = await rows();
     const d = await signal(mine!.id);
-    await dave
+    await rustDave
       .post(`/v1/signals/${mine!.id}/close`, { resolution: 'Accepted risk' }, ifm(d.signal.version))
       .expect(200);
     const tasks = await db.su.query(`SELECT count(*)::int AS n FROM tasks`);

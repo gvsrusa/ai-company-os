@@ -62,6 +62,18 @@ pub(super) async fn task(
     .await;
     result.unwrap_or_else(|e| e.response(&id))
 }
+pub(super) async fn signal_dto(tx: &mut Tx, key: &str) -> Result<Value, Problem> {
+    let raw: String = sqlx::query_scalar(concat!(
+        include_str!("signals.sql"),
+        " WHERE s.id=$1::text::uuid"
+    ))
+    .bind(key)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(Problem::Missing)?;
+    parse(&raw)
+}
+
 pub(super) async fn signal(
     State(app): State<App>,
     Extension(id): Extension<RequestId>,
@@ -71,14 +83,7 @@ pub(super) async fn signal(
     let result = async {
         let mut ctx = scope(&app, &headers, None, "project.read").await?;
         let key = uuid_param("signalId", &key)?;
-        let signal = rows(
-            &mut ctx.tx,
-            &key,
-            concat!(include_str!("signals.sql"), " WHERE s.id=$1::text::uuid"),
-        )
-        .await?
-        .pop()
-        .ok_or(Problem::Missing)?;
+        let signal = signal_dto(&mut ctx.tx, &key).await?;
         let changes = rows(&mut ctx.tx, &key, LINKED).await?;
         let next: Option<String> = sqlx::query_scalar(
             "SELECT id::text FROM signals WHERE previous_signal_id=$1::text::uuid",

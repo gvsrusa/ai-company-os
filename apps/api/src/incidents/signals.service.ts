@@ -181,11 +181,7 @@ export class SignalsService {
       ? await this.findDuplicate(trx, companyId, origin, input.externalId, refs)
       : undefined;
     // One external id names one alert, of one kind: another kind under it is refused (409).
-    if (existing && existing.kind !== input.kind)
-      throw new DomainError(
-        'conflict',
-        `External id ${input.externalId} already names ${article(existing.kind)} ${existing.kind} signal from this sender; ${article(input.kind)} ${input.kind} needs its own id.`,
-      );
+    if (existing) requireSameKind(existing.kind, input);
     // The same alert while its signal is open is a duplicate. Once that signal was closed, the
     // alert reappearing open is a new signal linked to the prior one: a closed signal never
     // reopens silently (ADR-0041 amendment). It reappears only if (mirroring
@@ -235,6 +231,7 @@ export class SignalsService {
       // A concurrent delivery of the same external id won the insert.
       const dup = await this.findDuplicate(trx, companyId, origin, input.externalId ?? '', refs);
       if (!dup) throw new DomainError('conflict', 'The signal could not be recorded; retry.');
+      requireSameKind(dup.kind, input);
       return { status: 'duplicate', signal: toSignal(dup), taskSkipped: 'duplicate' };
     }
     await this.audit(
@@ -1041,4 +1038,12 @@ const toAttestation = (r: {
 /** Indefinite article for a signal kind (incident, alert, vulnerability, test_failure). */
 function article(kind: string): string {
   return /^[aeiou]/.test(kind) ? 'an' : 'a';
+}
+
+function requireSameKind(kind: SignalKind, input: In<typeof SignalCreate>): void {
+  if (kind !== input.kind)
+    throw new DomainError(
+      'conflict',
+      `External id ${input.externalId} already names ${article(kind)} ${kind} signal from this sender; ${article(input.kind)} ${input.kind} needs its own id.`,
+    );
 }

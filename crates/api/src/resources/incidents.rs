@@ -1,8 +1,10 @@
 mod attestations;
+mod intake;
 mod ownership;
 mod records;
 mod remediation;
 mod settings;
+mod signal_lifecycle;
 mod sources;
 use super::{
     TenantScope, Tx, active_member, change::Change, ensure_company, input, scope, uuid_param, write,
@@ -26,9 +28,19 @@ const STALE: Problem =
     Problem::PreconditionFailed("If-Match does not match the current version.", None);
 pub fn router() -> Router<App> {
     Router::new()
-        .route("/v1/companies/{company_id}/signals", get(records::list))
+        .route(
+            "/v1/companies/{company_id}/signals",
+            get(records::list).post(intake::report),
+        )
         .merge(remediation::transitions())
-        .route("/v1/signals/{signal_id}", get(records::signal))
+        .route(
+            "/v1/signals/{signal_id}",
+            get(records::signal).patch(signal_lifecycle::triage),
+        )
+        .route(
+            "/v1/signals/{signal_id}/close",
+            axum::routing::post(signal_lifecycle::close),
+        )
         .route(
             "/v1/tasks/{task_id}/change-records",
             get(records::task).post(remediation::create),
