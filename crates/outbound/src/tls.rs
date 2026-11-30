@@ -74,6 +74,14 @@ impl Trust {
     }
 }
 
+pub fn env_proxy_enabled() -> bool {
+    enabled(
+        &flags(&env::var("NODE_OPTIONS").unwrap_or_default()),
+        "use-env-proxy",
+        env::var("NODE_USE_ENV_PROXY").as_deref() == Ok("1"),
+    )
+}
+
 fn enabled(args: &[String], name: &str, default: bool) -> bool {
     let yes = format!("--{name}");
     let no = format!("--no-{name}");

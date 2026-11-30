@@ -25,6 +25,10 @@ pub(super) fn failure(f: Failure, secret: &str) -> String {
             format!("the response is larger than {n} bytes")
         }
     };
+    redact(detail, secret)
+}
+
+pub(super) fn redact(detail: String, secret: &str) -> String {
     let redacted = if secret.encode_utf16().count() >= 8 {
         detail.replace(secret, "[REDACTED]")
     } else {
@@ -89,6 +93,7 @@ async fn run_query(
         &mut ctx,
         row.try_get("company_id")?,
         row.try_get("credential_ref")?,
+        "this service",
     )
     .await?
     .filter(|s| !s.is_empty())

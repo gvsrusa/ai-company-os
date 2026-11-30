@@ -1,6 +1,8 @@
 //! Registered connections and their permitted read-only MCP tools.
 mod create;
+mod github;
 mod query;
+mod verify;
 use super::{TenantScope, change::Change, ensure_company, input, scope, uuid_param, write};
 use crate::{
     App,
@@ -15,6 +17,7 @@ use axum::{
     routing::{get, post, put},
 };
 use chrono::{DateTime, SecondsFormat, Utc};
+pub(crate) use github::client as github_client;
 use serde_json::{Value, json};
 use sqlx::{Row, postgres::PgRow};
 
@@ -23,6 +26,10 @@ pub fn router() -> Router<App> {
         .route(
             "/v1/companies/{company_id}/connections",
             get(list).post(create::create),
+        )
+        .route(
+            "/v1/connections/{connection_id}/verify",
+            post(verify::verify),
         )
         .route("/v1/connections/{connection_id}/query", post(query::query))
         .route("/v1/connections/{connection_id}/revoke", post(mutate))

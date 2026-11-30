@@ -19,6 +19,8 @@ use tokio::net::TcpListener;
 #[derive(Clone)]
 struct App {
     external_db: Arc<aicos_integrations::Connector>,
+    outbound: Arc<aicos_outbound::Transport>,
+    github: Option<reqwest::Client>,
     loopback_integrations: bool,
     push_public_key: Option<Arc<str>>,
     pools: Arc<resources::pool::Access>,
@@ -116,6 +118,8 @@ async fn main() -> Result<()> {
     };
     let trust = aicos_outbound::tls::Trust::standalone()?;
     let state = App {
+        outbound: Arc::new(aicos_outbound::Transport::with_trust(&trust)?),
+        github: resources::connections::github_client(&trust).ok(),
         external_db: Arc::new(aicos_integrations::Connector::with_trust(&trust)?),
         loopback_integrations,
         push_public_key: push.map(|key| Arc::from(key.public_key)),

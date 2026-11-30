@@ -319,6 +319,7 @@ pub(super) async fn credential(
     ctx: &mut TenantScope,
     company: &str,
     reference: Option<&str>,
+    service: &str,
 ) -> Result<Option<zeroize::Zeroizing<String>>, Problem> {
     let Some(reference) = reference else {
         return Ok(None);
@@ -336,13 +337,13 @@ pub(super) async fn credential(
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
                 Problem::LifecycleConflict(format!(
-                    "The connection's credential ({reference}) is not available to this service."
+                    "The connection's credential ({reference}) is not available to {service}."
                 ))
             })?;
         return Ok(Some(zeroize::Zeroizing::new(text)));
     };
     let ring = app.keyring.as_ref().ok_or_else(|| {
-        Problem::CredentialStoreDisabled(format!(
+        Problem::NotReadyDetail(format!(
             "The credential ({reference}) is in the secret store, which is not configured on this deployment."
         ))
     })?;

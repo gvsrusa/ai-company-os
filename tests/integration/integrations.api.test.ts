@@ -254,6 +254,8 @@ beforeAll(async () => {
     ...keyEnv,
     ALLOW_LOOPBACK_INTEGRATION_TARGETS: 'true',
     [tenantSecretPrefix(p.tenant) + 'WAREHOUSE_URL']: readonlyDsn(),
+    [tenantSecretPrefix(p.tenant) + 'ORDERS_TOKEN']: 'orders-token-123',
+    [tenantSecretPrefix(p.tenant) + 'MCP_TOKEN']: 'mcp-token-0123456789',
   });
   nativeAlice = client(native.publicUrl, 'alice@alpha.test');
   nativeCarol = client(native.publicUrl, 'carol@alpha.test');
@@ -281,8 +283,8 @@ afterAll(async () => {
 
 const create = (as: ApiClient, body: Record<string, unknown>, headers = h, company = p.company) =>
   as.post(`/v1/companies/${company}/connections`, body, headers);
-const verify = async (id: string) =>
-  Connection.parse((await alice.post(`/v1/connections/${id}/verify`, {}, h).expect(200)).body);
+const verify = async (id: string, as = alice) =>
+  Connection.parse((await as.post(`/v1/connections/${id}/verify`, {}, h).expect(200)).body);
 const getApproval = async (id: string) =>
   ApprovalRequest.parse((await alice.get(`/v1/approval-requests/${id}`, h).expect(200)).body);
 const approveAndExecute = async (id: string, status = 200) => {
@@ -372,6 +374,11 @@ describe('connections (INT-001)', () => {
       ).body,
     );
     expect(gh).toMatchObject({ provider: 'github', alias: null, status: 'pending', tools: [] });
+    const absent = await verify(gh.id, nativeAlice);
+    expect(absent).toMatchObject({
+      status: 'failed',
+      lastError: `The connection's credential (${gh.credentialRef}) is not available to the API.`,
+    });
     const bad = await create(alice, {
       provider: 'http',
       alias: 'orders',
@@ -414,12 +421,56 @@ describe('connections (INT-001)', () => {
     ids.http = c.id;
     expect(c).toMatchObject({ provider: 'http', alias: 'orders', allowPrivateNetwork: true });
     await create(alice, body).expect(409); // alias taken
-    const v = await verify(c.id);
+    const v = await verify(c.id, nativeAlice);
     expect(v).toMatchObject({
       status: 'active',
       accountLogin: rest.url.replace('http://', ''),
       lastError: null,
     });
+  });
+
+  it('keeps a revocation made through Nest while Rust is waiting for a remote verification', async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const server = createServer((_req, res) => {
+      started.resolve();
+      void release.promise.then(() => res.writeHead(204).end());
+    });
+    const baseUrl = await listen(server);
+    try {
+      const c = Connection.parse(
+        (
+          await create(alice, {
+            provider: 'http',
+            alias: 'held-verification',
+            displayName: 'Held verification',
+            config: { baseUrl, allowedPaths: ['/'] },
+            allowPrivateNetwork: true,
+          }).expect(201)
+        ).body,
+      );
+      const pending = nativeAlice.post(`/v1/connections/${c.id}/verify`, {}, h).then((r) => r);
+      try {
+        await Promise.race([
+          started.promise,
+          pending.then(() => {
+            throw new Error('verification finished before contacting the service');
+          }),
+        ]);
+        await alice
+          .post(`/v1/connections/${c.id}/revoke`, {}, ifm(c.version))
+          .timeout(5000)
+          .expect(200);
+      } finally {
+        release.resolve();
+      }
+      const reply = await pending;
+      expect(reply.status).toBe(409);
+      expect(reply.body.detail).toBe('This connection was revoked meanwhile.');
+    } finally {
+      release.resolve();
+      await new Promise<void>((done) => server.close(() => done()));
+    }
   });
 
   it('refuses loopback and private targets without the owner setting (SSRF), recorded as failed', async () => {
@@ -433,7 +484,7 @@ describe('connections (INT-001)', () => {
         }).expect(201)
       ).body,
     );
-    const v = await verify(c.id);
+    const v = await verify(c.id, nativeAlice);
     expect(v.status).toBe('failed');
     expect(v.lastError).toMatch(/loopback address, which integrations may not reach/);
     expect(v.lastError).not.toContain('127.0.0.1');
@@ -492,7 +543,7 @@ describe('MCP tool gateway and scoped REST tool (INT-005)', () => {
       ).body,
     );
     ids.mcp = c.id;
-    const v = await verify(c.id);
+    const v = await verify(c.id, nativeAlice);
     expect(v).toMatchObject({ status: 'active', accountLogin: 'test-mcp 0.0.1' });
     expect(v.tools).toEqual([
       { name: 'echo', description: 'Echo text back', readOnly: false },
@@ -517,6 +568,8 @@ describe('MCP tool gateway and scoped REST tool (INT-005)', () => {
       (await nativeCarol.put(path, { readOnlyTools: ['echo', 'echo'] }, ifm(v.version)).expect(200))
         .body,
     );
+    const again = await verify(c.id, nativeAlice);
+    expect(again.tools).toEqual(set.tools);
     const connections = `/v1/companies/${p.company}/connections`;
     const list = await alice.get(connections, h).expect(200);
     const rust = await nativeAlice.get(connections, h).expect(200);
@@ -766,7 +819,7 @@ describe('read-only database connector and approved export (INT-007)', () => {
       ).body,
     );
     ids.pg = c.id;
-    expect(await verify(c.id)).toMatchObject({
+    expect(await verify(c.id, nativeAlice)).toMatchObject({
       status: 'active',
       accountLogin: `${ro.role}@${ro.db}`,
     });

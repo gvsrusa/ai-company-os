@@ -302,3 +302,23 @@ fn connection_error(e: impl Error + 'static) -> Failure {
     }
     Failure::Unavailable(format!("connection failed: {code}"))
 }
+
+/// Allowed URLs for clients which implement the Fetch protocol.
+pub fn fetch_url_allowed(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && !url.port().is_some_and(blocked_port)
+}
+
+// Fetch's bad-port list is part of the Fetch URL contract.
+fn blocked_port(port: u16) -> bool {
+    BLOCKED_PORTS.contains(&port)
+}
+const BLOCKED_PORTS: &[u16] = &[
+    1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102,
+    103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465,
+    512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993,
+    995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668,
+    6669, 6679, 6697, 10080,
+];

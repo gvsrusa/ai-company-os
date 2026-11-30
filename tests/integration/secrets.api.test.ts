@@ -471,7 +471,7 @@ describe('vault: references', () => {
 
   it('resolve just in time in the API: connection verify and signal webhooks', async () => {
     const before = rest.auth.length;
-    const c = await verify(ids.connection!);
+    const c = await verify(ids.connection!, client(native.publicUrl, 'alice@alpha.test'));
     expect(c.status).toBe('active');
     expect(rest.auth.slice(before)).toContain(`Bearer ${PLAIN.rest}`);
     // Recorded in its own short transaction right after the read.
@@ -585,7 +585,7 @@ describe('integrity', () => {
       [orig.value_ct!, sig.data_key_ct!],
     ] as const) {
       await tamper(v, k);
-      const c = await verify(ids.connection!);
+      const c = await verify(ids.connection!, client(native.publicUrl, 'alice@alpha.test'));
       expect(c.status).toBe('failed');
       expect(c.lastError).toMatch(/could not be decrypted/);
     }
@@ -609,7 +609,7 @@ describe('integrity', () => {
       key_version: null,
     });
     expect((await rec(alice.delete(`${secretsPath()}/REST_TOKEN`, ifm(3)))).status).toBe(409);
-    const c = await verify(ids.connection!);
+    const c = await verify(ids.connection!, client(native.publicUrl, 'alice@alpha.test'));
     expect(c.status).toBe('failed');
     expect(c.lastError).toMatch(/secret REST_TOKEN was revoked/);
     const refused = await httpConnection(

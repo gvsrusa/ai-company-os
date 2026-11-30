@@ -103,6 +103,7 @@ dependencies = [
 name = "aicos-models"
 version = "0.1.0"
 dependencies = [
+ "aicos-outbound",
  "reqwest",
  "serde",
  "serde_json",

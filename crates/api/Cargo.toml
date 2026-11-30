@@ -25,7 +25,7 @@ aicos-authz = { path = "../authz" }
 anyhow = "1"
 axum = "0.8"
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
-reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "gzip", "deflate", "brotli"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sqlx = { workspace = true, features = ["chrono"] }

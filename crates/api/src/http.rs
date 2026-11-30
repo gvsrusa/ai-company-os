@@ -124,7 +124,7 @@ pub enum Problem {
     Internal,
     Unavailable,
     StoreDisabled,
-    CredentialStoreDisabled(String),
+    NotReadyDetail(String),
     SecretVersionRequired,
     InvalidTenant,
     TenantRequired,
@@ -178,7 +178,7 @@ impl Problem {
                 "push_not_configured",
                 "Browser notifications are not set up on this deployment (no VAPID keys).",
             ),
-            Self::CredentialStoreDisabled(detail) => (
+            Self::NotReadyDetail(detail) => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "not_ready",
                 detail.as_str(),
