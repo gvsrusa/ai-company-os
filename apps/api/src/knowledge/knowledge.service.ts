@@ -423,7 +423,10 @@ export class KnowledgeService {
           scopeId: h.scope_id,
           kind: h.kind,
           title: h.title,
-          excerpt: h.body.length > EXCERPT ? `${h.body.slice(0, EXCERPT)}…` : h.body,
+          excerpt:
+            h.body.length > EXCERPT
+              ? `${h.body.slice(0, (h.body.codePointAt(EXCERPT - 1) ?? 0) > 0xffff ? EXCERPT - 1 : EXCERPT)}…`
+              : h.body,
           classification: h.classification,
           authorType: h.author_type,
           authorId: h.author_id,

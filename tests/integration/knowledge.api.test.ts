@@ -7,7 +7,8 @@ import {
   KnowledgeSearchResult,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import {
   call,
@@ -25,6 +26,8 @@ import {
 let db: TestDatabase;
 let api: TestApi;
 let worker: TestWorker;
+let native: Awaited<ReturnType<typeof startNative>>;
+const migrated = new Map<ApiClient, ApiClient>();
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor (admin in the second tenant)
 let dave: ApiClient; // member
@@ -47,11 +50,17 @@ const create = async (
   headers = h,
 ): Promise<Item> =>
   KnowledgeItem.parse(
-    (await who.post(`/v1/companies/${company}/knowledge`, body, headers).expect(201)).body,
+    (await migrated.get(who)!.post(`/v1/companies/${company}/knowledge`, body, headers).expect(201))
+      .body,
   );
 const search = async (query: string, who: ApiClient = dave, company = p.company, headers = h) =>
   KnowledgeSearchResult.parse(
-    (await who.get(`/v1/companies/${company}/knowledge/search${query}`, headers).expect(200)).body,
+    await compareApiRead(
+      migrated.get(who)!,
+      who,
+      `/v1/companies/${company}/knowledge/search${query}`,
+      headers,
+    ),
   );
 const invite = async (tenant: string, who: ApiClient, role: string) => {
   const inv = InvitationCreated.parse(
@@ -63,11 +72,16 @@ const invite = async (tenant: string, who: ApiClient, role: string) => {
 beforeAll(async () => {
   db = await createTestDatabase();
   api = await startApi(db, { taskQueue });
+  native = await startNative(db.runtimeUrl);
   worker = await startTestWorker(db, taskQueue, () => model);
   alice = await api.as('alice@alpha.test');
+  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   carol = await api.as('carol@alpha.test');
+  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
   dave = await api.as('dave@alpha.test');
+  migrated.set(dave, client(native.publicUrl, 'dave@alpha.test'));
   bob = await api.as('bob@beta.test');
+  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   const tenant = await createTenant(alice, 'knowledge-tenant');
   await invite(tenant, carol, 'auditor');
   await invite(tenant, dave, 'member');
@@ -83,6 +97,7 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => {
   await worker?.stop();
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -130,7 +145,8 @@ describe('kinds and authority rules (KNW-008)', () => {
 
   it('refuses a fact without a source URI or an authoritative source', async () => {
     for (const sourceType of ['human', 'run_output', 'task_completion']) {
-      const r = await dave
+      const r = await migrated
+        .get(dave)!
         .post(
           `/v1/companies/${p.company}/knowledge`,
           { kind: 'fact', title: 'Unsourced', body: 'Trust me.', sourceType },
@@ -144,7 +160,8 @@ describe('kinds and authority rules (KNW-008)', () => {
 
   it('never lets a caller claim another author or author type', async () => {
     for (const extra of [{ authorType: 'agent' }, { authorId: ids.alice }, { status: 'stale' }])
-      await dave
+      await migrated
+        .get(dave)!
         .post(
           `/v1/companies/${p.company}/knowledge`,
           { kind: 'summary', title: 't', body: 'b', ...extra },
@@ -187,35 +204,39 @@ describe('kinds and authority rules (KNW-008)', () => {
     const inference = await asAgent('inference');
     // An agent-authored item is shown as such, never as a person's.
     const got = KnowledgeItem.parse(
-      (await dave.get(`/v1/knowledge/${inference}`, h).expect(200)).body,
+      (await migrated.get(dave)!.get(`/v1/knowledge/${inference}`, h).expect(200)).body,
     );
     expect(got).toMatchObject({ kind: 'inference', authorType: 'agent', authorId: ids.agent });
   });
 
   it('only members and above write; the auditor reads', async () => {
-    await carol
+    await migrated
+      .get(carol)!
       .post(`/v1/companies/${p.company}/knowledge`, { kind: 'summary', title: 't', body: 'b' }, h)
       .expect(403);
-    await carol.get(`/v1/knowledge/${ids.fact}`, h).expect(200);
+    await migrated.get(carol)!.get(`/v1/knowledge/${ids.fact}`, h).expect(200);
     expect((await search('?q=orders', carol)).items.length).toBeGreaterThan(0);
   });
 
   it('keeps the scope inside the company and the body under 50 KB', async () => {
-    await dave
+    await migrated
+      .get(dave)!
       .post(
         `/v1/companies/${p.company}/knowledge`,
         { kind: 'summary', title: 't', body: 'b', scopeType: 'project', scopeId: randomUUID() },
         h,
       )
       .expect(404);
-    await dave
+    await migrated
+      .get(dave)!
       .post(
         `/v1/companies/${p.company}/knowledge`,
         { kind: 'summary', title: 't', body: 'b', scopeType: 'project' },
         h,
       )
       .expect(400);
-    await dave
+    await migrated
+      .get(dave)!
       .post(
         `/v1/companies/${p.company}/knowledge`,
         { kind: 'summary', title: 't', body: 'é'.repeat(25_601) },
@@ -229,10 +250,14 @@ describe('kinds and authority rules (KNW-008)', () => {
   it('create is idempotent per key', async () => {
     const hk = { ...h, 'Idempotency-Key': 'knowledge-create-1' };
     const body = { kind: 'summary', title: 'Once', body: 'Only one row.' };
-    const a1 = await dave.post(`/v1/companies/${p.company}/knowledge`, body, hk).expect(201);
+    const a1 = await migrated
+      .get(dave)!
+      .post(`/v1/companies/${p.company}/knowledge`, body, hk)
+      .expect(201);
     const a2 = await dave.post(`/v1/companies/${p.company}/knowledge`, body, hk).expect(201);
     expect(a2.body.id).toBe(a1.body.id);
-    await dave
+    await migrated
+      .get(dave)!
       .post(`/v1/companies/${p.company}/knowledge`, { ...body, title: 'Other' }, hk)
       .expect(422);
   });
@@ -276,6 +301,11 @@ describe('search, provenance and freshness (KNW-002, KNW-003, KNW-009)', () => {
     expect(scoped.items).toHaveLength(2);
   });
 
+  it('keeps whole characters at the excerpt boundary on both servers', async () => {
+    await create({ kind: 'summary', title: 'Excerptboundary', body: 'x'.repeat(299) + '🚲tail' });
+    expect((await search('?q=excerptboundary')).items[0]?.excerpt).toBe('x'.repeat(299) + '…');
+  });
+
   it('flags expired items and reports their age', async () => {
     const expired = await create({
       kind: 'fact',
@@ -294,14 +324,16 @@ describe('search, provenance and freshness (KNW-002, KNW-003, KNW-009)', () => {
     });
     const hit = (await search('?q=holiday')).items[0]!;
     expect(hit.freshness.isExpired).toBe(true);
-    await dave
+    await migrated
+      .get(dave)!
       .post(
         `/v1/companies/${p.company}/knowledge`,
         { kind: 'summary', title: 't', body: 'b', capturedAt: '2099-01-01T00:00:00Z' },
         h,
       )
       .expect(400);
-    await dave
+    await migrated
+      .get(dave)!
       .post(
         `/v1/companies/${p.company}/knowledge`,
         {
@@ -329,9 +361,10 @@ describe('versions and invalidation', () => {
       sourceRevision: 'r1',
       capturedAt: '2026-10-01T00:00:00Z',
     });
-    await dave.patch(`/v1/knowledge/${v1.id}`, { title: 'x' }, h).expect(428);
-    await dave.patch(`/v1/knowledge/${v1.id}`, { title: 'x' }, ifm(9)).expect(412);
-    const r = await dave
+    await migrated.get(dave)!.patch(`/v1/knowledge/${v1.id}`, { title: 'x' }, h).expect(428);
+    await migrated.get(dave)!.patch(`/v1/knowledge/${v1.id}`, { title: 'x' }, ifm(9)).expect(412);
+    const r = await migrated
+      .get(dave)!
       .patch(`/v1/knowledge/${v1.id}`, { body: 'The platform team owns search.' }, ifm(1))
       .expect(200);
     const v2 = KnowledgeItem.parse(r.body);
@@ -343,10 +376,15 @@ describe('versions and invalidation', () => {
       supersedes: v1.id,
       provenance: v1.provenance,
     });
-    const old = KnowledgeItem.parse((await dave.get(`/v1/knowledge/${v1.id}`, h).expect(200)).body);
+    const old = KnowledgeItem.parse(
+      (await migrated.get(dave)!.get(`/v1/knowledge/${v1.id}`, h).expect(200)).body,
+    );
     expect(old).toMatchObject({ supersededBy: v2.id, freshness: { status: 'superseded' } });
     // The superseded version is closed and drops out of default search.
-    await dave.patch(`/v1/knowledge/${v1.id}`, { title: 'y' }, ifm(old.version)).expect(409);
+    await migrated
+      .get(dave)!
+      .patch(`/v1/knowledge/${v1.id}`, { title: 'y' }, ifm(old.version))
+      .expect(409);
     const hits = (await search('?q=search+owner')).items.map((i) => i.id);
     expect(hits).toContain(v2.id);
     expect(hits).not.toContain(v1.id);
@@ -356,7 +394,8 @@ describe('versions and invalidation', () => {
     // Changing the source re-captures it.
     const v3 = KnowledgeItem.parse(
       (
-        await dave
+        await migrated
+          .get(dave)!
           .patch(`/v1/knowledge/${v2.id}`, { sourceRevision: 'r2' }, ifm(v2.version))
           .expect(200)
       ).body,
@@ -366,7 +405,8 @@ describe('versions and invalidation', () => {
       Date.parse(v2.provenance.capturedAt),
     );
     // An edit must still obey the authority rules.
-    await dave
+    await migrated
+      .get(dave)!
       .patch(
         `/v1/knowledge/${v3.id}`,
         { kind: 'fact', sourceType: 'human', sourceUri: null },
@@ -376,15 +416,41 @@ describe('versions and invalidation', () => {
     ids.latest = v3.id;
   });
 
+  it('orders competing corrections across the two servers', async () => {
+    const original = await create({
+      kind: 'decision',
+      title: 'Review order',
+      body: 'Original decision',
+    });
+    const path = `/v1/knowledge/${original.id}`;
+    const attempts = await Promise.all([
+      migrated.get(dave)!.patch(path, { body: 'Corrected decision' }, ifm(1)),
+      dave.post(path + '/invalidate', { reason: 'Withdrawn' }, ifm(1)),
+    ]);
+    expect(attempts.map((r) => r.status).sort()).toEqual([200, 412]);
+    const item = KnowledgeItem.parse(await compareApiRead(migrated.get(dave)!, dave, path, h));
+    expect(item.version).toBe(2);
+    if (item.supersededBy)
+      await compareApiRead(migrated.get(dave)!, dave, `/v1/knowledge/${item.supersededBy}`, h);
+  });
+
   it('invalidates with a reason and If-Match; invalidation is terminal', async () => {
-    await dave.post(`/v1/knowledge/${ids.latest}/invalidate`, { reason: 'wrong' }, h).expect(428);
-    await dave
+    await migrated
+      .get(dave)!
+      .post(`/v1/knowledge/${ids.latest}/invalidate`, { reason: 'wrong' }, h)
+      .expect(428);
+    await migrated
+      .get(dave)!
       .post(`/v1/knowledge/${ids.latest}/invalidate`, { reason: 'wrong' }, ifm(2))
       .expect(412);
-    await dave.post(`/v1/knowledge/${ids.latest}/invalidate`, {}, ifm(1)).expect(400);
+    await migrated
+      .get(dave)!
+      .post(`/v1/knowledge/${ids.latest}/invalidate`, {}, ifm(1))
+      .expect(400);
     const r = KnowledgeItem.parse(
       (
-        await dave
+        await migrated
+          .get(dave)!
           .post(`/v1/knowledge/${ids.latest}/invalidate`, { reason: 'Team was renamed' }, ifm(1))
           .expect(200)
       ).body,
@@ -394,10 +460,12 @@ describe('versions and invalidation', () => {
       freshness: { status: 'invalidated' },
       invalidation: { reason: 'Team was renamed', by: ids.dave },
     });
-    await dave
+    await migrated
+      .get(dave)!
       .post(`/v1/knowledge/${ids.latest}/invalidate`, { reason: 'again' }, ifm(2))
       .expect(409);
-    await carol
+    await migrated
+      .get(carol)!
       .post(`/v1/knowledge/${ids.fact}/invalidate`, { reason: 'auditor' }, ifm(1))
       .expect(403);
     const audit = await db.su.query(
@@ -414,7 +482,8 @@ describe('versions and invalidation', () => {
 describe('restricted visibility and isolation (KNW-009, SEC-012)', () => {
   let secret: Item;
   it('restricted items are visible to owners and admins only', async () => {
-    await dave
+    await migrated
+      .get(dave)!
       .post(
         `/v1/companies/${p.company}/knowledge`,
         { kind: 'summary', title: 'Salary bands', body: 'x', classification: 'restricted' },
@@ -430,18 +499,28 @@ describe('restricted visibility and isolation (KNW-009, SEC-012)', () => {
       },
       alice,
     );
-    await alice.get(`/v1/knowledge/${secret.id}`, h).expect(200);
+    await migrated.get(alice)!.get(`/v1/knowledge/${secret.id}`, h).expect(200);
     for (const who of [dave, carol]) {
-      await who.get(`/v1/knowledge/${secret.id}`, h).expect(404);
+      await migrated.get(who)!.get(`/v1/knowledge/${secret.id}`, h).expect(404);
       expect((await search('?q=salary', who)).items).toEqual([]);
     }
     // A member's write reaches the item lookup and finds nothing; the auditor never writes.
-    await dave.patch(`/v1/knowledge/${secret.id}`, { title: 'x' }, ifm(1)).expect(404);
-    await dave.post(`/v1/knowledge/${secret.id}/invalidate`, { reason: 'x' }, ifm(1)).expect(404);
-    await carol.patch(`/v1/knowledge/${secret.id}`, { title: 'x' }, ifm(1)).expect(403);
+    await migrated
+      .get(dave)!
+      .patch(`/v1/knowledge/${secret.id}`, { title: 'x' }, ifm(1))
+      .expect(404);
+    await migrated
+      .get(dave)!
+      .post(`/v1/knowledge/${secret.id}/invalidate`, { reason: 'x' }, ifm(1))
+      .expect(404);
+    await migrated
+      .get(carol)!
+      .patch(`/v1/knowledge/${secret.id}`, { title: 'x' }, ifm(1))
+      .expect(403);
     expect((await search('?q=salary', alice)).items.map((i) => i.id)).toEqual([secret.id]);
     // A member cannot lift an item into restricted either.
-    await dave
+    await migrated
+      .get(dave)!
       .patch(`/v1/knowledge/${ids.decision}`, { classification: 'restricted' }, ifm(1))
       .expect(403);
   });
@@ -459,7 +538,7 @@ describe('restricted visibility and isolation (KNW-009, SEC-012)', () => {
       c2,
       h2,
     );
-    await carol.get(`/v1/knowledge/${s2.id}`, h2).expect(200);
+    await migrated.get(carol)!.get(`/v1/knowledge/${s2.id}`, h2).expect(200);
     expect((await search('?q=board', carol, c2, h2)).items.map((i) => i.id)).toEqual([s2.id]);
   });
 
@@ -471,25 +550,36 @@ describe('restricted visibility and isolation (KNW-009, SEC-012)', () => {
       bh,
     );
     const probes: [string, () => Promise<{ status: number }>][] = [
-      ['get', () => bob.get(`/v1/knowledge/${ids.fact}`, bh)],
-      ['patch', () => bob.patch(`/v1/knowledge/${ids.fact}`, { title: 'x' }, ifm(1, bh))],
+      ['get', () => migrated.get(bob)!.get(`/v1/knowledge/${ids.fact}`, bh)],
+      [
+        'patch',
+        () => migrated.get(bob)!.patch(`/v1/knowledge/${ids.fact}`, { title: 'x' }, ifm(1, bh)),
+      ],
       [
         'invalidate',
-        () => bob.post(`/v1/knowledge/${ids.fact}/invalidate`, { reason: 'x' }, ifm(1, bh)),
+        () =>
+          migrated
+            .get(bob)!
+            .post(`/v1/knowledge/${ids.fact}/invalidate`, { reason: 'x' }, ifm(1, bh)),
       ],
-      ['search', () => bob.get(`/v1/companies/${p.company}/knowledge/search?q=orders`, bh)],
+      [
+        'search',
+        () => migrated.get(bob)!.get(`/v1/companies/${p.company}/knowledge/search?q=orders`, bh),
+      ],
       [
         'create',
         () =>
-          bob.post(
-            `/v1/companies/${p.company}/knowledge`,
-            { kind: 'summary', title: 't', body: 'b' },
-            bh,
-          ),
+          migrated
+            .get(bob)!
+            .post(
+              `/v1/companies/${p.company}/knowledge`,
+              { kind: 'summary', title: 't', body: 'b' },
+              bh,
+            ),
       ],
       // Our tenant header with their item, and their tenant header without membership.
-      ['foreign item', () => dave.get(`/v1/knowledge/${theirs.id}`, h)],
-      ['foreign tenant', () => dave.get(`/v1/knowledge/${theirs.id}`, bh)],
+      ['foreign item', () => migrated.get(dave)!.get(`/v1/knowledge/${theirs.id}`, h)],
+      ['foreign tenant', () => migrated.get(dave)!.get(`/v1/knowledge/${theirs.id}`, bh)],
     ];
     for (const [name, probe] of probes) expect([name, (await probe()).status]).toEqual([name, 404]);
     // Search in our company never returns their rows.

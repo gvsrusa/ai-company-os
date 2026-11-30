@@ -210,7 +210,7 @@ pub(super) fn text<'a>(
         return None;
     };
     let s = s.trim_matches(js_whitespace);
-    let len = s.chars().count();
+    let len = s.encode_utf16().count();
     if len < min {
         errors.push(issue(
             field,
