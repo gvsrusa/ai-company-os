@@ -641,10 +641,11 @@ export class CapabilityService {
         throw new DomainError('precondition_failed', 'The request changed since you loaded it.', {
           etag: `"${r.version}"`,
         });
+      const assigneeId = input.assigneeId.toLowerCase();
       const q = await openQuestion(trx, id);
       if (!q)
         throw new DomainError('conflict', 'This request is not waiting on a provider question.');
-      if (q.decisionId !== input.decisionId)
+      if (q.decisionId !== input.decisionId.toLowerCase())
         throw new DomainError(
           'question_not_current',
           'That is not the request’s open question. Reload to see the current one.',
@@ -664,18 +665,18 @@ export class CapabilityService {
         new DomainError('question_assignee_ineligible', detail, {
           errors: [{ path: 'assigneeId', message: detail }],
         });
-      if (input.assigneeId === q.assigneeId)
+      if (assigneeId === q.assigneeId)
         throw ineligible('That teammate already holds this question.');
       const m = await trx
         .selectFrom('memberships')
         .select(['role', 'state'])
-        .where('user_id', '=', input.assigneeId)
+        .where('user_id', '=', assigneeId)
         .executeTakeFirst();
       if (cannotAnswer(m, mayAnswer) !== null)
         throw ineligible(
           'The question can only be handed to an active member of this organization who may write the catalog.',
         );
-      if ((await providerDeciders(trx, id)).has(input.assigneeId))
+      if ((await providerDeciders(trx, id)).has(assigneeId))
         throw ineligible(
           'That teammate made a provider decision on this request, so they cannot answer for the requesting side (CAP-010).',
         );
@@ -688,7 +689,7 @@ export class CapabilityService {
             request_id: r.id,
             decision_id: q.decisionId,
             request_version: r.version,
-            assignee_id: input.assigneeId,
+            assignee_id: assigneeId,
             previous_assignee_id: q.assigneeId,
             assigned_by: me,
             kind,
@@ -716,7 +717,7 @@ export class CapabilityService {
             assignmentId: a.id,
             kind,
             from: q.assigneeId,
-            to: input.assigneeId,
+            to: assigneeId,
             requestVersion: r.version,
             reason: input.reason,
           },

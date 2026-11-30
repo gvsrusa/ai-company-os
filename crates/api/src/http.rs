@@ -166,6 +166,7 @@ pub enum Problem {
     ReviewChanged(&'static str),
     ReviewConflict(&'static str, &'static str),
     ReviewTeammate(&'static str),
+    QuestionAssignee(&'static str),
     ConflictFields(String, serde_json::Value),
     SummaryUnavailable(String, serde_json::Value),
     KeyReuse,
@@ -178,6 +179,11 @@ impl Problem {
                 (StatusCode::PRECONDITION_FAILED, "review_changed", *detail)
             }
             Self::ReviewConflict(code, detail) => (StatusCode::CONFLICT, *code, *detail),
+            Self::QuestionAssignee(detail) => (
+                StatusCode::CONFLICT,
+                "question_assignee_ineligible",
+                *detail,
+            ),
             Self::ReviewTeammate(detail) => {
                 (StatusCode::CONFLICT, "review_teammate_ineligible", *detail)
             }
@@ -393,6 +399,9 @@ impl Problem {
         let mut body = json!({"type":format!("urn:aicos:problem:{code}"),"title":match self { Self::KeyReuse | Self::CoordinatorIneligible(_) => Some("Unprocessable Content"), Self::LargeBody => Some("Content Too Large"), _ => status.canonical_reason() },"status":status.as_u16(),"code":code,"detail":detail,"correlationId":id.0});
         if let Self::ArtifactAmbiguous(_, choices) = &self {
             body["choices"] = json!(choices);
+        }
+        if let Self::QuestionAssignee(detail) = &self {
+            body["errors"] = json!([{"path":"assigneeId","message":detail}]);
         }
         if let Self::ReviewTeammate(detail) = &self {
             body["errors"] = json!([{"path":"assigneeUserId","message":detail}]);

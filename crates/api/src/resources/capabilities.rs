@@ -1,4 +1,5 @@
 //! Consumer capability requests, provider scheduling and queue impact.
+mod question;
 mod schedule;
 use super::*;
 use axum::{
@@ -9,6 +10,14 @@ use axum::{
 
 pub fn router() -> Router<App> {
     Router::new()
+        .route(
+            "/v1/capability-requests/{request_id}/question",
+            get(question::get),
+        )
+        .route(
+            "/v1/capability-requests/{request_id}/question/assignment",
+            post(question::post),
+        )
         .route("/v1/companies/{company_id}/capability-requests", get(list))
         .route("/v1/capability-requests/{request_id}", get(detail))
         .route("/v1/projects/{project_id}/capability-queue", get(queue))

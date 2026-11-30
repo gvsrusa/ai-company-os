@@ -9,7 +9,8 @@ import {
   WorkQueuePage,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { expectQueueParity } from '../support/queue-parity.js';
 
@@ -23,6 +24,8 @@ import { expectQueueParity } from '../support/queue-parity.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+const migrated = new Map<ApiClient, ApiClient>();
 let alice: ApiClient; // owner: the provider team's decision maker
 let dave: ApiClient; // member: the requester
 let carol: ApiClient; // member: the teammate the question is handed to
@@ -44,7 +47,7 @@ const get = async (id: string) =>
   CapabilityRequest.parse((await alice.get(`/v1/capability-requests/${id}`, h).expect(200)).body);
 const view = async (who: ApiClient, id: string) =>
   CapabilityQuestion.parse(
-    (await who.get(`/v1/capability-requests/${id}/question`, h).expect(200)).body,
+    await compareApiRead(migrated.get(who)!, who, `/v1/capability-requests/${id}/question`, h),
   );
 const act = (who: ApiClient, id: string, version: number, action: string, reason: string) =>
   who.post(`/v1/capability-requests/${id}/actions`, { action, reason }, ifm(version));
@@ -56,11 +59,13 @@ const assign = (
   assigneeId: string,
   reason = 'Away this week',
 ) =>
-  who.post(
-    `/v1/capability-requests/${id}/question/assignment`,
-    { decisionId, assigneeId, reason },
-    ifm(version),
-  );
+  migrated
+    .get(who)!
+    .post(
+      `/v1/capability-requests/${id}/question/assignment`,
+      { decisionId, assigneeId, reason },
+      ifm(version),
+    );
 
 async function request(title: string) {
   const blocked = Task.parse(
@@ -140,10 +145,15 @@ const assignments = async (requestId: string) =>
 beforeAll(async () => {
   db = await createTestDatabase();
   api = await startApi(db);
+  native = await startNative(db.runtimeUrl);
   alice = await api.as('alice@alpha.test');
+  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   dave = await api.as('dave@alpha.test');
+  migrated.set(dave, client(native.publicUrl, 'dave@alpha.test'));
   carol = await api.as('carol@alpha.test');
+  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
   bob = await api.as('bob@beta.test');
+  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   tenant = await createTenant(alice, 'handoff-tenant');
   bobTenant = await createTenant(bob, 'handoff-other');
   for (const who of [dave, carol]) {
@@ -160,6 +170,7 @@ beforeAll(async () => {
   ids.bob = await me(bob);
 }, 120_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -257,6 +268,16 @@ describe('handing off a provider question (ADR-0125)', () => {
       (await assign(dave, id, v, q, assigneeId).expect(409)).body.code;
     // The provider decision maker, someone of another tenant, a stranger, the holder.
     expect(await ineligible(ids.alice)).toBe('question_assignee_ineligible');
+    for (const server of [dave, migrated.get(dave)!]) {
+      const denied = await server
+        .post(
+          `/v1/capability-requests/${id}/question/assignment`,
+          { decisionId: q, assigneeId: ids.alice.toUpperCase(), reason: 'Eligibility check' },
+          ifm(v),
+        )
+        .expect(409);
+      expect(denied.body.code).toBe('question_assignee_ineligible');
+    }
     expect(await ineligible(ids.bob)).toBe('question_assignee_ineligible');
     expect(await ineligible(randomUUID())).toBe('question_assignee_ineligible');
     expect(await ineligible(ids.dave)).toBe('question_assignee_ineligible');
@@ -276,14 +297,16 @@ describe('handing off a provider question (ADR-0125)', () => {
     await assign(carol, id, v, q, ids.carol).expect(403);
     await assign(alice, id, v, q, ids.carol).expect(403);
     // Body validation.
-    await dave
+    await migrated
+      .get(dave)!
       .post(
         `/v1/capability-requests/${id}/question/assignment`,
         { decisionId: q, assigneeId: ids.carol, reason: 'x', extra: true },
         ifm(v),
       )
       .expect(400);
-    await dave
+    await migrated
+      .get(dave)!
       .post(
         `/v1/capability-requests/${id}/question/assignment`,
         { decisionId: q, assigneeId: ids.carol, reason: 'x' },
@@ -495,8 +518,9 @@ describe('handing off a provider question (ADR-0125)', () => {
     const id = await request('Isolated handoff');
     const q = await ask(id, 'Isolated?');
     const bh = { 'X-Tenant-Id': tenant };
-    await bob.get(`/v1/capability-requests/${id}/question`, bh).expect(404);
-    await bob
+    await migrated.get(bob)!.get(`/v1/capability-requests/${id}/question`, bh).expect(404);
+    await migrated
+      .get(bob)!
       .post(
         `/v1/capability-requests/${id}/question/assignment`,
         { decisionId: q, assigneeId: ids.bob, reason: 'mine' },
