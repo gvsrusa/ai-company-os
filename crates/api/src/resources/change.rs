@@ -17,6 +17,18 @@ impl Change<'_> {
         action: &str,
         event: &str,
         metadata: Value,
+        payload: Value,
+    ) -> Result<(), Problem> {
+        self.record_as(tx, "human", action, event, metadata, payload)
+            .await
+    }
+    pub(super) async fn record_as(
+        &self,
+        tx: &mut Tx,
+        actor_type: &str,
+        action: &str,
+        event: &str,
+        metadata: Value,
         mut payload: Value,
     ) -> Result<(), Problem> {
         let Self {
@@ -27,8 +39,8 @@ impl Change<'_> {
             kind,
             version,
         } = *self;
-        sqlx::query("INSERT INTO audit_events (tenant_id,actor_type,actor_id,action,resource_type,resource_id,correlation_id,event_metadata) VALUES ($1::text::uuid,'human',$2::text::uuid,$3,$4,$5::text::uuid,$6::text::uuid,$7::text::jsonb)")
-      .bind(tenant).bind(user).bind(action).bind(kind).bind(key).bind(&id.0).bind(metadata.to_string()).execute(&mut **tx).await?;
+        sqlx::query("INSERT INTO audit_events (tenant_id,actor_type,actor_id,action,resource_type,resource_id,correlation_id,event_metadata) VALUES ($1::text::uuid,$8,$2::text::uuid,$3,$4,$5::text::uuid,$6::text::uuid,$7::text::jsonb)")
+      .bind(tenant).bind(user).bind(action).bind(kind).bind(key).bind(&id.0).bind(metadata.to_string()).bind(actor_type).execute(&mut **tx).await?;
         payload["actorId"] = json!(user);
         payload["correlationId"] = json!(id.0);
         sqlx::query("INSERT INTO outbox_events (tenant_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload) VALUES ($1::text::uuid,$2,$3,$4::text::uuid,$5,$6::text::jsonb)")

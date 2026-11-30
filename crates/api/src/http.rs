@@ -119,6 +119,7 @@ pub async fn headers(mut req: Request, next: Next) -> Response {
 pub enum Problem {
     Unauthorized,
     PoolUnauthorized,
+    WebhookUnauthorized,
     PushDisabled,
     Missing,
     Internal,
@@ -160,6 +161,11 @@ pub enum Problem {
 impl Problem {
     pub fn response(self, id: &RequestId) -> Response {
         let (status, code, detail) = match &self {
+            Self::WebhookUnauthorized => (
+                StatusCode::UNAUTHORIZED,
+                "unauthenticated",
+                "Webhook signature verification failed.",
+            ),
             Self::PoolUnauthorized => (
                 StatusCode::UNAUTHORIZED,
                 "unauthenticated",

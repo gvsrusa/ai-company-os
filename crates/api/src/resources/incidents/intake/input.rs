@@ -58,7 +58,7 @@ fn url(value: &Value, errors: &mut Vec<Value>) -> Option<String> {
     Some(cleaned)
 }
 
-pub(super) fn parse(obj: &Map<String, Value>) -> Result<Value, Problem> {
+pub(super) fn parse(obj: &Map<String, Value>, webhook: bool) -> Result<Value, Problem> {
     let mut errors = Vec::new();
     let kind = choice(
         obj,
@@ -80,8 +80,8 @@ pub(super) fn parse(obj: &Map<String, Value>) -> Result<Value, Problem> {
         max(s, "details", 10_000, &mut errors);
     }
     let mut out = json!({"kind":kind,"severity":severity,"title":title,"details":details});
-    if let Some(v) = obj.get("externalId") {
-        let external = input::text(Some(v), "externalId", 1, 200, &mut errors);
+    if webhook || obj.contains_key("externalId") {
+        let external = input::text(obj.get("externalId"), "externalId", 1, 200, &mut errors);
         if external.is_some_and(|s| !printable(s)) {
             errors.push(issue(
                 "externalId",

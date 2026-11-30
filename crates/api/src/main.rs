@@ -30,6 +30,7 @@ struct App {
     local_git_root: Option<Arc<str>>,
     metrics: Arc<std::sync::Mutex<aicos_api_core::metrics::HttpMetrics>>,
     waiting: Arc<std::sync::atomic::AtomicU32>,
+    signal_webhook_limit: Arc<std::sync::Mutex<RateLimiter>>,
     redeem_limit: Arc<std::sync::Mutex<RateLimiter>>,
     tenant_limit: Arc<std::sync::Mutex<RateLimiter>>,
     cursors: Arc<aicos_api_core::CursorCodec>,
@@ -130,6 +131,17 @@ async fn main() -> Result<()> {
             .unwrap_or_else(|| "apps/api/node_modules/axe-core/axe.min.js".into())
             .into(),
     );
+    let signal_limit = env::var("SIGNAL_WEBHOOK_IP_LIMIT_PER_MIN")
+        .unwrap_or_else(|_| "600".into())
+        .parse::<u32>()?;
+    ensure!(
+        (1..=100_000).contains(&signal_limit),
+        "invalid SIGNAL_WEBHOOK_IP_LIMIT_PER_MIN"
+    );
+    ensure!(
+        aicos_authz::can("service", "signals.ingest"),
+        "service principal requires signals.ingest"
+    );
     let state = App {
         ledger_workers: Arc::new(aicos_temporal::LedgerWorkers::from_env()?),
         renderer: Arc::new(renderer),
@@ -144,6 +156,10 @@ async fn main() -> Result<()> {
         metrics: Default::default(),
         waiting: Default::default(),
         cursors: Arc::new(aicos_api_core::CursorCodec::new(cursor_key.as_bytes())),
+        signal_webhook_limit: Arc::new(std::sync::Mutex::new(RateLimiter::new(
+            signal_limit,
+            60_000,
+        ))),
         redeem_limit: Arc::new(std::sync::Mutex::new(RateLimiter::new(10, 60_000))),
         tenant_limit: Arc::new(std::sync::Mutex::new(RateLimiter::new(limit, 60_000))),
         db: db.clone(),

@@ -19,7 +19,10 @@ pub struct JsonBody(pub Value);
 
 const LIMIT: u64 = 1024 * 1024;
 
-async fn parse(headers: &HeaderMap, body: Body, charset: &str) -> Result<Value, Problem> {
+#[derive(Clone)]
+pub struct RawSignalBody(pub axum::body::Bytes);
+
+async fn read_bytes(headers: &HeaderMap, body: Body, limit: u64) -> Result<Vec<u8>, Problem> {
     let incoming = body.into_data_stream().map_err(io::Error::other);
     let reader = BufReader::new(StreamReader::new(incoming));
     let encoding = headers
@@ -39,13 +42,17 @@ async fn parse(headers: &HeaderMap, body: Body, charset: &str) -> Result<Value, 
     };
     let mut bytes = Vec::new();
     decoder
-        .take(LIMIT + 1)
+        .take(limit + 1)
         .read_to_end(&mut bytes)
         .await
         .map_err(|_| Problem::MalformedBody)?;
-    if bytes.len() as u64 > LIMIT {
+    if bytes.len() as u64 > limit {
         return Err(Problem::LargeBody);
     }
+    Ok(bytes)
+}
+
+fn parse(bytes: &[u8], charset: &str) -> Result<Value, Problem> {
     let charset = charset.to_ascii_lowercase();
     let codec = match charset.as_str() {
         "utf-8" => encoding_rs::UTF_8,
@@ -55,7 +62,7 @@ async fn parse(headers: &HeaderMap, body: Body, charset: &str) -> Result<Value, 
         "utf-16" => encoding_rs::UTF_16LE,
         _ => return Err(Problem::MediaType),
     };
-    let (text, _) = codec.decode_with_bom_removal(&bytes);
+    let (text, _) = codec.decode_with_bom_removal(bytes);
     if text.is_empty() {
         return Ok(serde_json::json!({}));
     }
@@ -83,18 +90,26 @@ pub async fn json(req: Request, next: Next) -> Response {
         let charset = mime
             .get_param(mime::CHARSET)
             .map_or("utf-8", |v| v.as_str());
-        match parse(&parts.headers, body, charset).await {
-            Ok(value) => {
-                parts.extensions.insert(JsonBody(value));
-            }
-            Err(e) => {
-                return e.response(
-                    parts
-                        .extensions
-                        .get::<RequestId>()
-                        .expect("request ID middleware"),
-                );
-            }
+        let path = parts.uri.path();
+        let webhook = path == "/webhooks/signals" || path.starts_with("/webhooks/signals/");
+        let limit = if webhook { 256 * 1024 } else { LIMIT };
+        let result = read_bytes(&parts.headers, body, limit)
+            .await
+            .and_then(|bytes| {
+                if webhook {
+                    parts.extensions.insert(RawSignalBody(bytes.into()));
+                } else {
+                    parts.extensions.insert(JsonBody(parse(&bytes, charset)?));
+                }
+                Ok(())
+            });
+        if let Err(e) = result {
+            return e.response(
+                parts
+                    .extensions
+                    .get::<RequestId>()
+                    .expect("request ID middleware"),
+            );
         }
         next.run(Request::from_parts(parts, Body::empty())).await
     } else {

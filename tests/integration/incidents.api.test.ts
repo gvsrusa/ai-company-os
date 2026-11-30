@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   ApprovalRequest,
@@ -72,10 +73,14 @@ const alert = (number: number, severity: string, summary: string) => ({
 });
 
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
-const deliver = (sourceId: string, body: unknown, opts: { ts?: number; secret?: string } = {}) => {
+const deliver = (
+  sourceId: string,
+  body: unknown,
+  opts: { ts?: number; secret?: string; receiver?: ApiClient } = {},
+) => {
   const raw = JSON.stringify(body);
   const ts = opts.ts ?? Math.floor(Date.now() / 1000);
-  return api.anon
+  return (opts.receiver ?? client(native.publicUrl))
     .post(`/webhooks/signals/${sourceId}`)
     .set('Content-Type', 'application/json')
     .set('X-AICOS-Timestamp', String(ts))
@@ -139,10 +144,6 @@ beforeAll(async () => {
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
-  rustCarol = client(native.publicUrl, 'carol@alpha.test');
-  rustDave = client(native.publicUrl, 'dave@alpha.test');
-  rustAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
@@ -172,6 +173,10 @@ beforeAll(async () => {
   process.env[ids.secretVar] = SECRET;
   ids.ghVar = `${tenantSecretPrefix(tenant)}GH_TOKEN`;
   process.env[ids.ghVar] = 'test-only-token';
+  native = await startNative(db.runtimeUrl);
+  rustCarol = client(native.publicUrl, 'carol@alpha.test');
+  rustDave = client(native.publicUrl, 'dave@alpha.test');
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
   ids.connection = (
     await alice
       .post(
@@ -264,7 +269,7 @@ describe('signal sources and the signed webhook (OPS-004)', () => {
 
   it('deduplicates on the external id and answers every invalid delivery with one 401', async () => {
     const body = { kind: 'incident', severity: 'critical', title: 'Again', externalId: 'pd-1001' };
-    const dup = await deliver(ids.source!, body).expect(202);
+    const dup = await deliver(ids.source!, body, { receiver: api.anon }).expect(202);
     expect(dup.body).toMatchObject({ status: 'duplicate', signalId: ids.incident });
     const bad = [
       await deliver(ids.source!, { ...body, externalId: 'x1' }, { secret: 'wrong-secret-0000000' }),
@@ -296,6 +301,48 @@ describe('signal sources and the signed webhook (OPS-004)', () => {
       ids.source,
     ]);
     expect(n.rows[0].n).toBe(1);
+  });
+
+  it('authenticates exact decompressed bytes before reporting JSON and schema errors', async () => {
+    const ts = Math.floor(Date.now() / 1000);
+    const path = `/webhooks/signals/${ids.source}`;
+    const raw = `{ "kind":"alert", "severity":"low", "title":"Disk", "externalId":"gzip-1", "applicationId":"${p.commerceApp}" }`;
+    const response = await fetch(native.publicUrl + path, {
+      method: 'POST',
+      body: gzipSync(raw),
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Encoding': 'gzip',
+        'X-AICOS-Timestamp': String(ts),
+        'X-AICOS-Signature': signEvent(raw, ts, SECRET),
+      },
+    });
+    expect(response.status).toBe(202);
+    for (const input of [
+      '{',
+      'null',
+      '{"kind":"alert","severity":"low","title":"x","newField":1}',
+    ]) {
+      const replies = await Promise.all(
+        [api.anon, client(native.publicUrl)].map((who) =>
+          who
+            .post(path)
+            .set('Content-Type', 'application/json')
+            .set('X-AICOS-Timestamp', String(ts))
+            .set('X-AICOS-Signature', signEvent(input, ts, SECRET))
+            .send(input)
+            .expect(400),
+        ),
+      );
+      expect(replies[1]!.body.detail).toBe(replies[0]!.body.detail);
+      expect(replies[1]!.body.errors).toEqual(replies[0]!.body.errors);
+    }
+    const tooLarge = await fetch(native.publicUrl + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' },
+      body: gzipSync(' '.repeat(256 * 1024 + 1)),
+    });
+    expect(tooLarge.status).toBe(413);
   });
 
   it('a disabled source is refused the same way', async () => {
@@ -998,10 +1045,10 @@ describe('rollback linked to a real rollback deployment (fix round 1)', () => {
 
 describe('webhook rate limit per client IP (fix round 1)', () => {
   it('refuses with 429 before any lookup once the per-IP budget is spent', async () => {
-    const limited = await startApi(db, { env: { SIGNAL_WEBHOOK_IP_LIMIT_PER_MIN: '2' } });
+    const limited = await startNative(db.runtimeUrl, { SIGNAL_WEBHOOK_IP_LIMIT_PER_MIN: '2' });
     try {
       const post = () =>
-        limited.anon
+        client(limited.publicUrl)
           .post('/webhooks/signals/00000000-0000-4000-8000-000000000000')
           .set('Content-Type', 'application/json')
           .send('{}');
@@ -1011,7 +1058,7 @@ describe('webhook rate limit per client IP (fix round 1)', () => {
       expect(r.status).toBe(429);
       expect(r.body.code).toBe('rate_limited');
     } finally {
-      await limited.close();
+      await stopNative(limited.child);
     }
   });
 });

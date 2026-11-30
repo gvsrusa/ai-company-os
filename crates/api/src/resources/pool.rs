@@ -88,7 +88,7 @@ fn digest(token: &str) -> String {
     )
 }
 
-fn consume(limiter: &Mutex<RateLimiter>, key: &str) -> Result<(), Problem> {
+pub(super) fn consume(limiter: &Mutex<RateLimiter>, key: &str) -> Result<(), Problem> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| Problem::Internal)?

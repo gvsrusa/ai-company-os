@@ -32,6 +32,10 @@ pub fn router() -> Router<App> {
             "/v1/companies/{company_id}/signals",
             get(records::list).post(intake::report),
         )
+        .route(
+            "/webhooks/signals/{source_id}",
+            axum::routing::post(intake::webhook),
+        )
         .merge(remediation::transitions())
         .route(
             "/v1/signals/{signal_id}",
@@ -98,6 +102,17 @@ async fn audit(
         kind,
         version,
     }
-    .record(&mut ctx.tx, names.0, names.1, metadata, payload)
+    .record_as(
+        &mut ctx.tx,
+        if ctx.role == "service" {
+            "service"
+        } else {
+            "human"
+        },
+        names.0,
+        names.1,
+        metadata,
+        payload,
+    )
     .await
 }

@@ -168,7 +168,7 @@ const deliverSignal = (sourceId: string, secret: string) => {
   });
   const ts = Math.floor(Date.now() / 1000);
   return rec(
-    api.anon
+    client(native.publicUrl)
       .post(`/webhooks/signals/${sourceId}`)
       .set('Content-Type', 'application/json')
       .set('X-AICOS-Timestamp', String(ts))
