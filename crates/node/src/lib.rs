@@ -1,4 +1,5 @@
 pub mod metrics;
+pub mod model_http;
 pub mod runner;
 pub mod stop_reports;
 pub mod workspace;
@@ -133,4 +134,19 @@ pub fn verify_work_envelope(token: String, key: String, now: f64) -> Result<Veri
         tenant_id: env.tenant_id,
         exp: env.exp,
     })
+}
+
+#[napi]
+pub fn serialize_model_request(
+    provider: String,
+    input: String,
+    store: bool,
+) -> napi::Result<String> {
+    let provider = match provider.as_str() {
+        "ollama" => aicos_models::Provider::Ollama,
+        "openai-compatible" => aicos_models::Provider::Compatible,
+        _ => return Err(napi::Error::from_reason("unknown model protocol")),
+    };
+    aicos_models::serialize_request(provider, &input, store)
+        .map_err(|_| napi::Error::from_reason("invalid model request"))
 }

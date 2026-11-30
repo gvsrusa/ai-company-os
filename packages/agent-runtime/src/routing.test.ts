@@ -1,3 +1,5 @@
+import { once } from 'node:events';
+import { gzipSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -294,6 +296,76 @@ describe('OpenAI-compatible adapter hardening (review fix round 1)', () => {
     } finally {
       redirecting.close();
       other.close();
+    }
+  });
+
+  it('cancels the in-flight native socket without retrying an ambiguous model call', async () => {
+    const arrived = Promise.withResolvers<undefined>();
+    const closed = Promise.withResolvers<undefined>();
+    let requests = 0;
+    const server = createServer((_req, res) => {
+      requests++;
+      res.once('close', () => closed.resolve(undefined));
+      arrived.resolve(undefined);
+    }).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const adapter = new OpenAICompatibleAdapter(
+        'm',
+        `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
+        free,
+      );
+      const controller = new AbortController();
+      const result = adapter.chat({
+        messages: [],
+        tools: [],
+        timeoutMs: 5000,
+        signal: controller.signal,
+      });
+      await arrived.promise;
+      controller.abort();
+      await expect(result).rejects.toMatchObject({
+        message: 'model endpoint unreachable: AbortError',
+        delivery: 'unknown',
+        transient: true,
+      });
+      await closed.promise;
+      expect(requests).toBe(1);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  it('preserves a redirected Ollama POST and decodes its compressed answer', async () => {
+    let finalBody = '';
+    const server = createServer(async (req, res) => {
+      if (req.url === '/api/chat') {
+        res.writeHead(307, { location: '/local/chat' });
+        res.end();
+        return;
+      }
+      for await (const chunk of req) finalBody += String(chunk);
+      res.writeHead(200, { 'content-encoding': 'gzip', 'content-type': 'application/json' });
+      res.end(
+        gzipSync(JSON.stringify({ message: { content: 'local answer' }, done_reason: 'stop' })),
+      );
+    }).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const adapter = new OllamaAdapter(
+        'm',
+        `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      );
+      const req = { messages: [], tools: [], timeoutMs: 5000, maxOutputTokens: 128 };
+      expect(await adapter.chat(req)).toMatchObject({
+        content: 'local answer',
+        finishReason: 'stop',
+      });
+      expect(finalBody).toBe(adapter.serializeRequest(req));
+    } finally {
+      server.closeAllConnections();
+      server.close();
     }
   });
 

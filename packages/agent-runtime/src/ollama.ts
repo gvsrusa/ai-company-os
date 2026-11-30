@@ -1,7 +1,8 @@
+import { modelHttp } from './model-http.js';
+import { serializeModelRequest } from '@aicos/backend-native';
 import {
   completionReason,
   ModelError,
-  type ChatMessage,
   type ModelAdapter,
   type ModelRequest,
   type ModelResponse,
@@ -20,27 +21,6 @@ interface OllamaChatResponse {
   /** `stop`, `length` (num_predict reached) or `load`. */
   done_reason?: unknown;
 }
-
-const toOllama = (m: ChatMessage) => {
-  switch (m.role) {
-    case 'tool':
-      return { role: 'tool', content: m.content, tool_name: m.name };
-    case 'assistant':
-      return {
-        role: 'assistant',
-        content: m.content,
-        ...(m.toolCalls?.length
-          ? {
-              tool_calls: m.toolCalls.map((c) => ({
-                function: { name: c.name, arguments: c.arguments },
-              })),
-            }
-          : {}),
-      };
-    default:
-      return { role: m.role, content: m.content };
-  }
-};
 
 /** Removes reasoning blocks some open-weight models emit even when thinking is disabled. */
 export function stripReasoning(text: string): string {
@@ -66,29 +46,27 @@ export class OllamaAdapter implements ModelAdapter {
   constructor(
     readonly model: string,
     private readonly baseUrl: string,
-    private readonly fetchImpl: typeof fetch = fetch,
+    private readonly fetchImpl: typeof fetch | undefined = undefined,
   ) {}
 
   /** The exact JSON body of a call (`chat` sends these bytes; ADR-0069 input bound). */
   serializeRequest(req: ModelRequest): string {
-    return JSON.stringify({
-      model: this.model,
-      stream: false,
-      think: false,
-      options: {
-        temperature: 0,
-        seed: 7,
-        ...(req.maxOutputTokens !== undefined ? { num_predict: req.maxOutputTokens } : {}),
-      },
-      messages: req.messages.map(toOllama),
-      tools: req.tools.map((t) => ({ type: 'function', function: t })),
-    });
+    return serializeModelRequest(
+      this.provider,
+      JSON.stringify({
+        model: this.model,
+        messages: req.messages,
+        tools: req.tools,
+        maxOutputTokens: req.maxOutputTokens,
+      }),
+      false,
+    );
   }
 
   async chat(req: ModelRequest): Promise<ModelResponse> {
     let res: Response;
     try {
-      res = await this.fetchImpl(new URL('/api/chat', this.baseUrl), {
+      res = await (this.fetchImpl ?? modelHttp)(new URL('/api/chat', this.baseUrl), {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: this.serializeRequest(req),

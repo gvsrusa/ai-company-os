@@ -42,6 +42,8 @@ The file inspector lists recorded writes, edits and deletions and compares two v
 
 The API and workers sign and verify work envelopes using the same Rust implementation. Existing signed envelopes remain valid until their original expiration. The private worker polling loop, model calls and Temporal activities still run in TypeScript.
 
+Hosted and private workers serialize Ollama and OpenAI-compatible model requests in Rust. The body used for the spend reservation is the one sent to the provider, including nested tool arguments and output limits. Direct model calls and stored completion receipt lookups use a cancellable Rust HTTP client with the embedding process's TLS trust anchors. Credentialed requests return redirects to the caller. Deployments explicitly using Node's environment proxy still use its transport. Model response interpretation and activity scheduling remain in TypeScript.
+
 Catalog search in Rust and the existing worker use the same parameterized SQL under the caller’s database role. The tests cover registered operations, literal wildcard searches and cross-tenant isolation.
 
 The native catalog serves department, product and application lists, product details, application dependency graphs, interface histories, and published contracts with their evidence IDs. Its cross-runtime tests use a populated portfolio, verify project-scoped pagination, and compare conditional GETs using identical headers.

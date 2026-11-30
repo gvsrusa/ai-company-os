@@ -2,6 +2,8 @@ import { createRequire } from 'node:module';
 
 const binding = createRequire(import.meta.url)('./dist/backend.node');
 export const {
+  NativeModelTransport,
+  serializeModelRequest,
   signWorkEnvelope,
   verifyWorkEnvelope,
   sandboxTestOutcome,

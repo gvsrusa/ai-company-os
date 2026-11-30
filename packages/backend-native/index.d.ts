@@ -126,3 +126,28 @@ export function workspaceLineDiff(
   maxWork: number,
   context: number,
 ): string;
+
+export function serializeModelRequest(
+  provider: 'ollama' | 'openai-compatible',
+  input: string,
+  store: boolean,
+): string;
+
+export class NativeModelTransport {
+  constructor(roots: string[]);
+  call(): NativeModelCall;
+}
+interface NativeModelCall {
+  cancel(): void;
+  send(
+    url: string,
+    follow: boolean,
+    body?: string,
+    authorization?: string,
+  ): Promise<{
+    status: number;
+    body: Buffer;
+    incomplete: boolean;
+    failure?: 'aborted' | 'not_sent' | 'unknown';
+  }>;
+}

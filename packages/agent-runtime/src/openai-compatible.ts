@@ -1,7 +1,8 @@
+import { modelHttp } from './model-http.js';
+import { serializeModelRequest } from '@aicos/backend-native';
 import {
   completionReason,
   ModelError,
-  type ChatMessage,
   type ModelAdapter,
   type ModelPricing,
   type ModelRequest,
@@ -22,29 +23,6 @@ interface ChatCompletionResponse {
   }[];
   usage?: { prompt_tokens?: number; completion_tokens?: number };
 }
-
-const toOpenAI = (m: ChatMessage) => {
-  switch (m.role) {
-    case 'tool':
-      return { role: 'tool', tool_call_id: m.toolCallId, content: m.content };
-    case 'assistant':
-      return {
-        role: 'assistant',
-        content: m.content,
-        ...(m.toolCalls?.length
-          ? {
-              tool_calls: m.toolCalls.map((c) => ({
-                id: c.id,
-                type: 'function',
-                function: { name: c.name, arguments: JSON.stringify(c.arguments) },
-              })),
-            }
-          : {}),
-      };
-    default:
-      return { role: m.role, content: m.content };
-  }
-};
 
 /**
  * Function arguments arrive as a JSON string. Anything that is not a JSON object is reported, not
@@ -70,6 +48,7 @@ function parseArguments(raw: unknown): { args: Record<string, unknown>; invalid?
  * unresolvable or unreachable host). A timeout or a reset after connecting proves nothing.
  */
 const NOT_SENT = new Set([
+  'MODEL_NOT_SENT',
   'ECONNREFUSED',
   'ENOTFOUND',
   'EAI_AGAIN',
@@ -106,7 +85,7 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
     private readonly baseUrl: string,
     readonly pricing: ModelPricing,
     private readonly apiKey?: string,
-    private readonly fetchImpl: typeof fetch = fetch,
+    private readonly fetchImpl: typeof fetch | undefined = undefined,
     /**
      * The endpoint's opt-in to stored completion receipts (ADR-0088): `store: true` asks the
      * provider to retain the prompt and the completion, so its usage record can be read back
@@ -120,18 +99,16 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
    * it, ADR-0069; `chat` sends these bytes).
    */
   serializeRequest(req: ModelRequest): string {
-    return JSON.stringify({
-      model: this.model,
-      stream: false,
-      temperature: 0,
-      seed: 7,
-      ...(this.storeCompletions ? { store: true } : {}),
-      ...(req.maxOutputTokens !== undefined ? { max_tokens: req.maxOutputTokens } : {}),
-      messages: req.messages.map(toOpenAI),
-      ...(req.tools.length
-        ? { tools: req.tools.map((t) => ({ type: 'function', function: t })) }
-        : {}),
-    });
+    return serializeModelRequest(
+      this.provider,
+      JSON.stringify({
+        model: this.model,
+        messages: req.messages,
+        tools: req.tools,
+        maxOutputTokens: req.maxOutputTokens,
+      }),
+      this.storeCompletions,
+    );
   }
 
   async chat(req: ModelRequest): Promise<ModelResponse> {
@@ -142,7 +119,7 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
     const started = Date.now();
     let res: Response;
     try {
-      res = await this.fetchImpl(url, {
+      res = await (this.fetchImpl ?? modelHttp)(url, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',

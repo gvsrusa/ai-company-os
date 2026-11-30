@@ -1,3 +1,4 @@
+import { modelHttp } from './model-http.js';
 import { ModelError } from './model.js';
 import { PROVIDER_RESPONSE_ID } from './openai-compatible.js';
 
@@ -81,7 +82,7 @@ export async function retrieveChatCompletionUsage(a: {
   );
   let res: Response;
   try {
-    res = await (a.fetchImpl ?? fetch)(url, {
+    res = await (a.fetchImpl ?? modelHttp)(url, {
       method: 'GET',
       headers: a.apiKey ? { authorization: `Bearer ${a.apiKey}` } : {},
       redirect: 'manual',

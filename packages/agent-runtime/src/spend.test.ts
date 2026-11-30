@@ -46,6 +46,66 @@ describe('call bounds (ADR-0069)', () => {
     ).toBe(0n);
   });
 
+  it('preserves exact provider bytes for tool history, escaped text and numeric arguments', () => {
+    const args = { '10': 1e-7, '2': 1e21, text: '\ud800', astral: '🚀', decimal: 0.000001 };
+    const message = {
+      role: 'assistant' as const,
+      content: 'a\u0000b',
+      toolCalls: [{ id: 'c', name: 'tool', arguments: args }],
+    };
+    const result = { role: 'tool' as const, name: 'tool', toolCallId: 'c', content: 'result' };
+    const input = { ...req, messages: [message, result], tools: [] };
+    const compatible = new OpenAICompatibleAdapter(
+      'model',
+      'http://localhost',
+      pricing,
+      undefined,
+      undefined,
+      true,
+    );
+    expect(compatible.serializeRequest(input)).toBe(
+      JSON.stringify({
+        model: 'model',
+        stream: false,
+        temperature: 0,
+        seed: 7,
+        store: true,
+        max_tokens: 512,
+        messages: [
+          {
+            role: 'assistant',
+            content: message.content,
+            tool_calls: [
+              {
+                id: 'c',
+                type: 'function',
+                function: { name: 'tool', arguments: JSON.stringify(args) },
+              },
+            ],
+          },
+          { role: 'tool', tool_call_id: 'c', content: 'result' },
+        ],
+      }),
+    );
+    expect(new OllamaAdapter('model', 'http://localhost').serializeRequest(input)).toBe(
+      JSON.stringify({
+        model: 'model',
+        stream: false,
+        think: false,
+        options: { temperature: 0, seed: 7, num_predict: 512 },
+        messages: [
+          {
+            role: 'assistant',
+            content: message.content,
+            tool_calls: [{ function: { name: 'tool', arguments: args } }],
+          },
+          { role: 'tool', content: 'result', tool_name: 'tool' },
+        ],
+        tools: [],
+      }),
+    );
+  });
+
   it('bounds the input by the UTF-8 bytes of the exact body plus framing', () => {
     const body = '{"a":"✓"}';
     expect(inputTokenCeiling(body, 2, 1)).toBe(

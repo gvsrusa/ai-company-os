@@ -68,7 +68,7 @@ export function modelRegistry(
         ctx.endpoint.baseUrl,
         ctx.endpoint.pricing,
         key,
-        fetch,
+        undefined,
         ctx.endpoint.storeCompletions === true,
       );
     }
