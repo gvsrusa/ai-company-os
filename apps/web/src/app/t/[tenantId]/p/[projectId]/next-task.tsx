@@ -28,15 +28,55 @@ export function NextTaskSection({
   tenantId,
   next,
   options,
+  otherWorkHref,
 }: {
   base: string;
   tenantId: string;
   next: Next;
   /** Open tasks on this page of the Active list, to choose from. */
   options: { id: string; title: string }[];
+  /** ADR-0187: where to look for other work when the chosen task is blocked. */
+  otherWorkHref: string;
 }) {
   const r = next.readiness;
   const t = next.task;
+  // ADR-0187: a partial check continues from where it stopped ("Check more employees").
+  const more =
+    r?.cursor &&
+    `${base}/p/${next.projectId}?${new URLSearchParams({
+      tab: 'tasks',
+      nextCursor: r.cursor,
+    }).toString()}#next-task-h`;
+  const scanNotes = r && (
+    <>
+      {r.restarted && (
+        <p className="m-0 text-[13px] text-muted-foreground">
+          The choice, its employees or the execution policy changed since the last page, so this is
+          a fresh check.
+        </p>
+      )}
+      {r.recovered && r.recovered.length > 0 && (
+        <p className="m-0 text-[13px] text-muted-foreground">
+          {r.recovered.map((a) => a.name).join(', ')} can run again, so the check went back to{' '}
+          {r.recovered.length === 1 ? 'them' : 'each of them'}.
+        </p>
+      )}
+    </>
+  );
+  const continueAndOther = (
+    <>
+      {more && (
+        <Link
+          data-slot="button"
+          className={buttonVariants({ variant: 'outline', size: 'sm' })}
+          href={more}
+        >
+          Check more employees
+        </Link>
+      )}
+      <Link href={otherWorkHref}>Look for other work</Link>
+    </>
+  );
   const choices = options.filter((o) => o.id !== t?.id);
   const chooser = next.choosePermitted && choices.length > 0 && (
     <FormOverlay
@@ -103,6 +143,7 @@ export function NextTaskSection({
             </Link>
             <StatusBadge status={t.state} />
           </p>
+          {scanNotes}
           {r?.kind === 'runnable' && r.match && (
             <p className="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
               <span>
@@ -162,6 +203,7 @@ export function NextTaskSection({
                       {r.best.remedy.label}.
                     </span>
                   ))}
+                {continueAndOther}
                 <Link href={taskHref(base, { type: 'task', id: t.id, agentId: r.best.agent.id })}>
                   Open {r.best.agent.name}’s run preview
                 </Link>
@@ -169,8 +211,9 @@ export function NextTaskSection({
             </>
           )}
           {r?.kind === 'blocked' && !r.best && (
-            <p className="m-0 text-muted-foreground">
-              No employee could be judged for it within the preview bound.{' '}
+            <p className="m-0 flex flex-wrap items-center gap-x-3 gap-y-2 text-muted-foreground">
+              <span>No employee could be judged for it within the preview bound.</span>
+              {continueAndOther}
               <Link href={`${base}/task/${t.id}`}>Open the task</Link>
             </p>
           )}

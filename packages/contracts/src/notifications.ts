@@ -69,6 +69,14 @@ export const PushKind = z.enum([
    * the click opens that exact question with its "Ask someone else" control.
    */
   'review_returned',
+  /**
+   * ADR-0186: "Accepted work reopened": a knowledge correction reopened accepted work the
+   * subscriber is named on as reviewer (its acceptance receipt), while at least one of those
+   * acceptances is still undecided for the current correction; its own opt-in. Once per device
+   * and correction episode (the version, its lineage head and the head's invalidation); the
+   * click opens the corrected version's undecided rows.
+   */
+  'knowledge_reopened',
 ]);
 
 const B64URL = /^[A-Za-z0-9_-]+={0,2}$/;
@@ -128,7 +136,7 @@ export const PushSubscriptionCreate = z
     kinds: z
       .array(PushKind)
       .min(1)
-      .max(16)
+      .max(17)
       .refine((k) => new Set(k).size === k.length, 'kinds must not repeat'),
     /** ADR-0141: optional name for this browser; omitted keeps an existing name. */
     label: PushDeviceLabel.nullable().optional(),
@@ -304,12 +312,13 @@ export const PushSubscriptionUpdate = z
 /**
  * A same-origin app path a notification may open: `/t/<tenant uuid>` followed by plain path
  * segments, optionally one query — `?tab=<name>`, or `?draft=<lower-case uuid>` (one exact plan
- * draft, ADR-0101) — optionally `#<element id>` (lower-case letters, digits and hyphens: the
+ * draft, ADR-0101), or `?review=undecided` (a corrected version's undecided accepted work,
+ * ADR-0186) — optionally `#<element id>` (lower-case letters, digits and hyphens: the
  * queue link's anchor, ADR-0096). No scheme, host, `//`, backslash, dot segments or other query.
  * apps/web/public/sw.js repeats this pattern.
  */
 const APP_PATH =
-  /^\/t\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\/[A-Za-z0-9_-]+)*(\?(tab=[a-z_]{1,30}|draft=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))?(#[a-z][a-z0-9-]{0,79})?$/;
+  /^\/t\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\/[A-Za-z0-9_-]+)*(\?(tab=[a-z_]{1,30}|draft=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|review=undecided))?(#[a-z][a-z0-9-]{0,79})?$/;
 export function isSafeAppPath(v: unknown): v is string {
   return typeof v === 'string' && v.length <= 300 && APP_PATH.test(v);
 }
@@ -385,7 +394,8 @@ export function queueLinkPath(tenantId: string, link: QueueLink, recordId: strin
             : null;
   // ADR-0095: an objective link opens one exact plan draft (pushed as `plan_ready`, ADR-0101).
   // ADR-0181: accepted work opens on its undecided rows (in one project when the queue was
-  // filtered by it). Never pushed, so the push path pattern does not need to admit it.
+  // filtered by it). ADR-0186: "Accepted work reopened" pushes the unfiltered form, which the
+  // push path pattern admits (`?review=undecided`, no project).
   const query = tab
     ? `?tab=${tab}`
     : link.draftId

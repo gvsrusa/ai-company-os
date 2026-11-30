@@ -20,6 +20,7 @@ import {
   type TenantScope,
 } from '@aicos/database';
 import { DB, LOGGER } from '../tokens.js';
+import { lockForCorrection } from './knowledge.service.js';
 import { recordChange } from '../audit/record.js';
 import type { ActorCtx } from '../common/actor-tx.js';
 import {
@@ -401,9 +402,28 @@ export class KnowledgeIngestService {
             ? [`- …and ${operations.length - listed.length} more; see the contract at ${sourceUri}`]
             : []),
         ].join('\n');
+        // ADR-0186: the facts this version supersedes are locked before the successor is timed
+        // (its created_at is the correction time), so an acceptance holding them is ordered with it.
+        const older = trx
+          .selectFrom('knowledge_items')
+          .select('id')
+          .where('company_id', '=', iface.company_id)
+          .where('source_type', '=', 'api_spec')
+          .where('status', 'in', ['current', 'stale'])
+          .where(
+            'origin_interface_version_id',
+            'in',
+            trx.selectFrom('interface_versions').select('id').where('interface_id', '=', iface.id),
+          );
+        await lockForCorrection(
+          trx,
+          (await older.execute()).map((r) => r.id),
+        );
         const item = await trx
           .insertInto('knowledge_items')
           .values({
+            // created_at is not insertable in the typed schema (it defaults to now()).
+            ...({ created_at: sql`clock_timestamp()` } as unknown as Record<never, never>),
             tenant_id: ctx.scope.tenantId,
             company_id: iface.company_id,
             scope_type: 'application',

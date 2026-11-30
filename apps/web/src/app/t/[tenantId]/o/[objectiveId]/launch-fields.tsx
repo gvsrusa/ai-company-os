@@ -100,6 +100,7 @@ function LaunchRowFields({
   const [repo, setRepo] = useState('');
   const [testRepair, setTestRepair] = useState(false);
   const [onlyIfGreen, setOnlyIfGreen] = useState(false);
+  const [changeRequired, setChangeRequired] = useState(false);
   const [pin, setPin] = useState(false);
   const initialKey: Key = {
     version: row.version,
@@ -267,6 +268,27 @@ function LaunchRowFields({
             {row.waits
               ? 'Applies to the run that starts when its dependencies clear: if the final tests fail, nothing is written to the repository. Needs a repository, an employee with workspace tools and, on a private pool, a worker that supports it, now and when it starts.'
               : 'If the final tests fail, nothing is written to the repository. Needs a repository and an employee with workspace tools; on a private pool, a worker that supports it.'}
+          </span>
+        </div>
+      )}
+      {/* ADR-0185: "Repository change required" (ADR-0179), now or when it starts. */}
+      {(row.repositoryId || repositories.length > 0) && (
+        <div className="field check">
+          <label>
+            <input
+              type="checkbox"
+              name={`repositoryChangeRequired:${row.taskId}`}
+              value="true"
+              checked={changeRequired}
+              onChange={(e) => setChangeRequired(e.target.checked)}
+              aria-describedby={`${id}-change-help`}
+            />{' '}
+            Require a repository change for “{row.title}”
+          </label>
+          <span className="help" id={`${id}-change-help`}>
+            {row.waits
+              ? 'Applies to the run that starts when its dependencies clear: a run that finishes without changing any file gets one correction, then fails instead of going to review. Needs a repository and an employee that may write workspace files; leave it off for work that answers in text.'
+              : 'A run that finishes without changing any file gets one correction, then fails instead of going to review. Needs a repository and an employee that may write workspace files; leave it off for work that answers in text.'}
           </span>
         </div>
       )}

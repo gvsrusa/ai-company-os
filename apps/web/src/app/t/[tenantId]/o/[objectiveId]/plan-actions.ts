@@ -201,6 +201,10 @@ export async function launchPlanAction(
         ...(text(fd, `testRepair:${t.id}`) === 'true' ? { testRepair: true } : {}),
         // ADR-0174: publish only if the final tests pass, now or when its dependencies clear.
         ...(text(fd, `publishOnlyIfGreen:${t.id}`) === 'true' ? { publishOnlyIfGreen: true } : {}),
+        // ADR-0185: the run must change its repository, now or when its dependencies clear.
+        ...(text(fd, `repositoryChangeRequired:${t.id}`) === 'true'
+          ? { repositoryChangeRequired: true }
+          : {}),
         // ADR-0133, ADR-0139: start from the tested revision previewed for this row's employee
         // and repository; only the check id is sent and the API resolves and re-checks it.
         ...(UUID.test(text(fd, `baseline:${t.id}`))
@@ -243,6 +247,12 @@ export async function launchPlanAction(
   const gated = r.data.items.filter((i) => i.publishOnlyIfGreen === true).length;
   if (gated)
     parts.push(`${gated} ${gated === 1 ? 'publishes' : 'publish'} only if the final tests pass.`);
+  // ADR-0185: the "repository change required" choice recorded on each started or authorized row.
+  const changing = r.data.items.filter((i) => i.repositoryChangeRequired === true);
+  if (changing.length)
+    parts.push(
+      `Must change the repository: ${changing.map((i) => title.get(i.taskId) ?? i.taskId).join(', ')}.`,
+    );
   const refused = r.data.items.filter((i) => i.outcome === 'refused');
   if (refused.length)
     return {

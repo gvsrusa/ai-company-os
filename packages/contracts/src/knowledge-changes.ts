@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { Timestamp, Uuid } from './common.js';
 import { Classification } from './catalog.js';
 import { KnowledgeFreshnessAtRetrieval, KnowledgeKind, KnowledgeStatus } from './knowledge.js';
-import { RunEventPlace } from './runtime.js';
+import { KnowledgeCorrectionKey, RunEventPlace } from './runtime.js';
 
 /**
  * ADR-0166: "Knowledge changed since this run" on a task's selected review run. Derived from
@@ -86,6 +86,12 @@ export const RunKnowledgeChanges = z
     companyId: Uuid,
     /** Distinct corrected versions visible to the reader. */
     total: z.number().int().min(0),
+    /**
+     * ADR-0186: the keys of all `total` corrected versions (listed or not), each naming the
+     * version with its lineage head and whether that head is invalidated. An acceptance names them
+     * (`reviewedKnowledge`) and is refused when a version is corrected otherwise since.
+     */
+    correctionKeys: z.array(KnowledgeCorrectionKey),
     items: z.array(RunKnowledgeChange),
     /** Successful knowledge_search calls of the run, and those recorded before receipts existed. */
     searches: z.number().int().min(0),

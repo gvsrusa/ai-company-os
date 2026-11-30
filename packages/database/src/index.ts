@@ -15,3 +15,4 @@ export * from './review-handoff.js';
 export * from './rework-requests.js';
 export * from './capability-questions.js';
 export * from './outcome-unknown.js';
+export * from './knowledge-corrections.js';

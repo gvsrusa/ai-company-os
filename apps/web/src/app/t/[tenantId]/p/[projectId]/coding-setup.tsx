@@ -24,6 +24,7 @@ const STATE_TEXT: Record<Step['state'], string> = {
 
 const BASIS_TEXT: Record<NonNullable<Setup['repositoryBasis']>['source'], string> = {
   requested: 'the task you chose to check',
+  next_task: 'the project’s Next task',
   pair: 'the task the checklist found to run',
   ready_task: 'the ready task offered',
   run: 'the task of the coding run followed here',
@@ -207,17 +208,26 @@ export function CodingSetupPanel({
   const pairing = setup.pairing;
   // ADR-0114: which task (and so which repository) steps 1–4 were judged on.
   const basis = setup.repositoryBasis;
+  // ADR-0187: the project's Next task, followed before a delivery attempt unless the founder
+  // looks for other work (`setupScan=all`, kept across pages).
+  const chosen = setup.nextTask;
+  const otherWork = chosen?.notFollowed === 'other_work';
   // ADR-0106: an incomplete scan continues from where it stopped, never from the first pair.
   const more =
     pairing?.cursor &&
     `${base}/p/${setup.projectId}?${new URLSearchParams({
       tab: 'tasks',
       ...(pairing.requestedTaskId ? { setupTask: pairing.requestedTaskId } : {}),
+      ...(otherWork ? { setupScan: 'all' } : {}),
       setupCursor: pairing.cursor,
     }).toString()}#setup-h`;
   const chooser = pairing &&
-    (pairing.outcome === 'blocked' || pairing.requestedTaskId) &&
-    (pairing.alternatives.length > 0 || pairing.requestedTaskId || more) && (
+    (pairing.outcome === 'blocked' || pairing.requestedTaskId || otherWork) &&
+    (pairing.alternatives.length > 0 ||
+      pairing.requestedTaskId ||
+      more ||
+      chosen?.followed ||
+      otherWork) && (
       <form
         method="get"
         action={`${base}/p/${setup.projectId}#setup-h`}
@@ -265,7 +275,20 @@ export function CodingSetupPanel({
         )}
         {pairing.requestedTaskId && (
           <Link className="self-center" href={`${base}/p/${setup.projectId}?tab=tasks#setup-h`}>
-            Find a pair that can start
+            {chosen ? 'Back to the Next task' : 'Find a pair that can start'}
+          </Link>
+        )}
+        {chosen?.followed && pairing.outcome === 'blocked' && (
+          <Link
+            className="self-center"
+            href={`${base}/p/${setup.projectId}?tab=tasks&setupScan=all#setup-h`}
+          >
+            Look for other work
+          </Link>
+        )}
+        {otherWork && (
+          <Link className="self-center" href={`${base}/p/${setup.projectId}?tab=tasks#setup-h`}>
+            Back to the Next task, “{chosen.title}”
           </Link>
         )}
       </form>

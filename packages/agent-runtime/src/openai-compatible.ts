@@ -9,6 +9,7 @@ import {
   type ToolCall,
 } from './model.js';
 import { stripReasoning } from './ollama.js';
+import { assignToolCallIds } from './tool-call-ids.js';
 
 interface ChatCompletionResponse {
   id?: unknown;
@@ -191,10 +192,13 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
     const finishReason = completionReason(choice?.finish_reason);
     if (!message)
       throw new ModelError('model endpoint returned no choice', false, 'unknown', responseId);
-    const calls: ToolCall[] = (message.tool_calls ?? []).map((c, i) => {
+    const raw = message.tool_calls ?? [];
+    // ADR-0184: a generated ID never collides with an explicit one (duplicates stay visible).
+    const ids = assignToolCallIds(raw.map((c) => (typeof c.id === 'string' ? c.id : null)));
+    const calls: ToolCall[] = raw.map((c, i) => {
       const parsed = parseArguments(c.function?.arguments);
       return {
-        id: typeof c.id === 'string' && c.id ? c.id : `call_${i}`,
+        id: ids[i] ?? `call_${i}`,
         name: typeof c.function?.name === 'string' ? c.function.name : '',
         arguments: parsed.args,
         ...(parsed.invalid ? { invalid: parsed.invalid } : {}),

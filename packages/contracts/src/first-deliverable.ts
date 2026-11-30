@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Timestamp, Uuid } from './common.js';
-import { CodingSetupStep } from './work.js';
+import { CodingSetupNextTask, CodingSetupStep } from './work.js';
 import { ProjectStatus } from './projects.js';
 
 const Named = z.object({ id: Uuid, name: z.string() }).strict();
@@ -55,6 +55,12 @@ export const FirstDeliverableResume = z
          * employee and repository it judged); null when no step offers one.
          */
         actionStep: CodingSetupStep.nullable(),
+        /**
+         * ADR-0187: the project's Next task as its checklist treats it (`CodingSetup.nextTask`),
+         * so Home names the task it follows; null when none is chosen. Optional so a client
+         * reads a server from before ADR-0187.
+         */
+        nextTask: CodingSetupNextTask.nullable().optional(),
       })
       .strict()
       .nullable(),

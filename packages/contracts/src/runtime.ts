@@ -258,6 +258,36 @@ export const CriterionAssessmentInput = z
   })
   .strict()
   .meta({ id: 'CriterionAssessmentInput' });
+/** ADR-0186: at most this many corrected versions are compared for one reviewed run. */
+export const RUN_KNOWLEDGE_CORRECTION_KEYS_MAX = 2000;
+/**
+ * ADR-0186: one visible corrected version a run received, with the correction a decision on it
+ * would bind to (the lineage head and whether it is invalidated, or the version's invalidation),
+ * as an opaque key (`RunKnowledgeChanges.correctionKeys`).
+ */
+export const KnowledgeCorrectionKey = z.string().regex(/^[0-9a-f]{16}$/);
+/**
+ * ADR-0186: the corrected knowledge the reviewer saw for the run they accept, rechecked at
+ * acceptance. `run`: the run named in `reviewedRunId` and `RunKnowledgeChanges.correctionKeys`
+ * as the form showed them (every visible corrected version the run received, not only the listed
+ * ones; none is an empty list). `no_run`: "No specific run", so no run's knowledge is compared.
+ * The acceptance recomputes the set under lock; any version now corrected that is not among the
+ * keys (newly corrected, a new lineage head, a head invalidated) is 409 `review_knowledge_changed`
+ * and nothing is written. A version that left the reader's view (a restricted successor) is no
+ * conflict.
+ */
+export const ReviewedKnowledge = z
+  .discriminatedUnion('basis', [
+    z
+      .object({
+        basis: z.literal('run'),
+        runId: Uuid,
+        correctionKeys: z.array(KnowledgeCorrectionKey).max(RUN_KNOWLEDGE_CORRECTION_KEYS_MAX),
+      })
+      .strict(),
+    z.object({ basis: z.literal('no_run') }).strict(),
+  ])
+  .meta({ id: 'ReviewedKnowledge' });
 export const TaskTransitionRequest = z
   .object({
     to: TaskState,
@@ -281,6 +311,11 @@ export const TaskTransitionRequest = z
      * records no criterion assessment.
      */
     criterionAssessments: z.array(CriterionAssessmentInput).max(100).optional(),
+    /**
+     * Acceptance only (ADR-0186), optional: the corrected knowledge shown for the reviewed run (or
+     * "no specific run"). Omitted, no knowledge comparison is made (older clients).
+     */
+    reviewedKnowledge: ReviewedKnowledge.optional(),
   })
   .strict()
   .meta({ id: 'TaskTransitionRequest' });
@@ -829,6 +864,9 @@ export const RunIntentPut = z
     /**
      * ADR-0179: the "repository change required" choice for the run this authorization starts
      * (default false), an immutable term of the intent, pinned on the run when it starts.
+     * ADR-0185: on a replacement that names the pending authorization (`replacesIntentId`), an
+     * omitted value keeps that authorization's choice and only an explicit `false` turns it off;
+     * every other put (a new authorization) defaults to false.
      */
     repositoryChangeRequired: z.boolean().optional(),
     /**

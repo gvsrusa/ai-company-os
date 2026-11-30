@@ -6,6 +6,8 @@ import {
   ApprovalList,
   CompanyPage,
   FirstDeliverableResume,
+  ObjectiveList,
+  Project,
   ProjectPage,
   PushSubscriptionList,
   WorkQueuePage,
@@ -586,6 +588,30 @@ export default async function TenantPage({
         }).then((r) => (r.ok ? r.data.items : null))
       : null,
   ]);
+  // ADR-0188: the offered company's real objectives for the first project's optional link, and
+  // the objective a teammate's first project (created while the form was open) actually has.
+  const offered = resume.firstProject.chosen;
+  const offering =
+    offered && canCreateProjects(tenant.role) && (!resume.selected || firstProject === offered.id);
+  const won = resume.firstProject.created;
+  const objectivesOf = (companyId: string) =>
+    api(ObjectiveList, `/v1/companies/${encodeURIComponent(companyId)}/objectives`, {
+      tenantId,
+    }).then((r) => (r.ok ? r.data.items : null));
+  const [offeredObjectives, wonProject, wonObjectives] = await Promise.all([
+    offering ? objectivesOf(offered.id) : null,
+    won
+      ? api(Project, `/v1/projects/${encodeURIComponent(won.project.id)}`, { tenantId }).then(
+          (r) => (r.ok ? r.data : null),
+        )
+      : null,
+    won ? objectivesOf(won.company.id) : null,
+  ]);
+  const wonObjective = !wonProject
+    ? undefined
+    : wonProject.objectiveId === null
+      ? null
+      : wonObjectives?.find((o) => o.id === wonProject.objectiveId);
   const manage = canManageCompanies(tenant.role);
   // Only an owner suspends a membership (ADR-0096).
   const owner = tenant.role === 'owner';
@@ -665,6 +691,8 @@ export default async function TenantPage({
         people={people}
         canCreate={canCreateProjects(tenant.role)}
         askedCompany={firstProject}
+        objectives={(offeredObjectives ?? []).map((o) => ({ id: o.id, title: o.title }))}
+        createdObjective={wonObjective}
         keep={Object.fromEntries(
           Object.entries({ company, project, kind }).filter(
             (e): e is [string, string] => e[1] !== undefined,

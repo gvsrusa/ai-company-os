@@ -38,6 +38,10 @@ const SOURCE_TYPES: readonly SourceType[] = [
   // ADR-0158: appended, so review tokens sealed before keep their indexes.
   'plan_review_question',
   'plan_review_answer',
+  // ADR-0188: appended likewise.
+  'task_review_question',
+  'task_review_answer',
+  'task_review_return',
 ];
 
 /** Where a paging session stands: its fixed upper bound and the last entry it returned. */
@@ -169,6 +173,10 @@ interface Row {
  *   its immutable assignment, and the answer with the return it committed ("Answered and
  *   returned"), from the immutable answer, as one entry. Participants and versions only: the
  *   question and answer text stay on the draft page.
+ * - task review question handoffs (ADR-0188), each from the question's own record: asked (or, for
+ *   a successor, "asked someone else instead", one entry for the withdrawal and the new question
+ *   committed together), answered and returned to the reviewer. Who handed the decision to whom
+ *   and in which review only: the question, answer and return reason stay on the task.
  *
  * The first page fixes the window's upper bound; every later page of that session reads the
  * same `(since, until]` and continues after the last `(at, source type, id)` it returned, so a
@@ -259,6 +267,9 @@ export class ChangesService {
         // ADR-0135: the caller's own marks only (row security also limits them to the reader).
         ...(q.view === 'unreviewed' ? [sql`rv.source_id IS NULL`] : []),
       ];
+      // ADR-0188: a question's review is the one the task is in now (else its exchange is history).
+      const current = sql`(t.state = 'in_review'
+        AND task_review_transition(t.tenant_id, t.id) = rq.review_transition_id)`;
       const continued = conditions.length ? sql`WHERE ${sql.join(conditions, sql` AND `)}` : sql``;
       const rows = (
         await sql<Row>`
@@ -468,6 +479,52 @@ export class ChangesService {
                 ON r.tenant_id = x.tenant_id AND r.draft_id = x.draft_id
                AND r.revision = x.return_revision
              WHERE x.company_id = ${c} AND d.project_id IN (${ids}) AND ${between('x.created_at')}
+            UNION ALL
+            -- ADR-0188: a task review question as asked; a successor (replaces_question_id) is
+            -- the one entry of a redirect (its predecessor's withdrawal is not an entry). Text
+            -- columns (question, answer, return_reason) are never read here.
+            SELECT 'task_review_question', rq.id, rq.created_at,
+                   CASE WHEN rq.replaces_question_id IS NULL THEN 'task_review_asked'
+                        ELSE 'task_review_redirected' END,
+                   'human', rq.reviewer_user_id,
+                   t.project_id, NULL::uuid,
+                   t.id, t.title, t.state,
+                   'task', t.id, t.title,
+                   jsonb_build_object('questionId', rq.id, 'reviewTransitionId', rq.review_transition_id,
+                                      'from', rq.reviewer_user_id, 'to', rq.assignee_user_id,
+                                      'current', ${current},
+                                      'replacesQuestionId', pq.id,
+                                      'previousAssignee', pq.assignee_user_id)
+              FROM task_review_questions rq JOIN tasks t ON t.id = rq.task_id
+              LEFT JOIN task_review_questions pq
+                ON pq.tenant_id = rq.tenant_id AND pq.id = rq.replaces_question_id
+             WHERE rq.company_id = ${c} AND t.project_id IN (${ids}) AND ${between('rq.created_at')}
+            UNION ALL
+            -- ADR-0188: the answer hands the decision back to the reviewer (recorded once).
+            SELECT 'task_review_answer', rq.id, rq.answered_at, 'task_review_answered',
+                   'human', rq.assignee_user_id,
+                   t.project_id, NULL::uuid,
+                   t.id, t.title, t.state,
+                   'task', t.id, t.title,
+                   jsonb_build_object('questionId', rq.id, 'reviewTransitionId', rq.review_transition_id,
+                                      'from', rq.assignee_user_id, 'to', rq.reviewer_user_id,
+                                      'current', ${current})
+              FROM task_review_questions rq JOIN tasks t ON t.id = rq.task_id
+             WHERE rq.company_id = ${c} AND t.project_id IN (${ids}) AND rq.answered_at IS NOT NULL
+               AND ${between('rq.answered_at')}
+            UNION ALL
+            -- ADR-0188: the teammate returned it to the reviewer (recorded once, never cleared).
+            SELECT 'task_review_return', rq.id, rq.returned_at, 'task_review_returned',
+                   'human', rq.assignee_user_id,
+                   t.project_id, NULL::uuid,
+                   t.id, t.title, t.state,
+                   'task', t.id, t.title,
+                   jsonb_build_object('questionId', rq.id, 'reviewTransitionId', rq.review_transition_id,
+                                      'from', rq.assignee_user_id, 'to', rq.reviewer_user_id,
+                                      'current', ${current})
+              FROM task_review_questions rq JOIN tasks t ON t.id = rq.task_id
+             WHERE rq.company_id = ${c} AND t.project_id IN (${ids}) AND rq.returned_at IS NOT NULL
+               AND ${between('rq.returned_at')}
           ) s
           LEFT JOIN change_reviews rv
             ON rv.tenant_id = ${scope.tenantId}::uuid AND rv.company_id = ${c}
@@ -751,6 +808,25 @@ function detail(r: Row): Item['detail'] {
         reviewedVersion: Number(d.reviewedVersion),
         askedAtVersion: Number(d.askedAtVersion),
       };
+    case 'task_review_asked':
+    case 'task_review_answered':
+    case 'task_review_returned':
+      return { kind: r.kind, ...handoff(d) };
+    case 'task_review_redirected':
+      return {
+        kind: r.kind,
+        ...handoff(d),
+        replacesQuestionId: str(d.replacesQuestionId),
+        previousAssignee: str(d.previousAssignee),
+      };
   }
 }
+/** ADR-0188: what every task review question handoff names. */
+const handoff = (d: Record<string, unknown>) => ({
+  questionId: str(d.questionId),
+  reviewTransitionId: str(d.reviewTransitionId),
+  from: str(d.from),
+  to: str(d.to),
+  current: d.current === true,
+});
 const ver = (v: unknown) => (typeof v === 'number' && v > 0 ? v : null);

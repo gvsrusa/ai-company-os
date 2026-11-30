@@ -3,6 +3,7 @@ import { can } from '@aicos/authz';
 import { isRole, type TaskState } from '@aicos/domain';
 import {
   currentReviewHandoff,
+  knowledgeReopenedEpisode,
   migrationReadiness,
   openQuestion,
   openQuestions,
@@ -18,6 +19,7 @@ import {
   stagingInvalidationEpisode,
   strandedCause,
   strandedEpisode,
+  undecidedCorrections,
   type DB,
   type OpenQuestion,
   type PushKind,
@@ -49,7 +51,8 @@ interface Candidate {
     | 'plan_draft'
     | 'agent_run'
     | 'tracker_conflict'
-    | 'review_question';
+    | 'review_question'
+    | 'knowledge_item';
   recordId: string;
   companyId: string;
   /** The queue item's episode: the same item becoming actionable again is a new episode. */
@@ -68,6 +71,17 @@ export const REVIEW_QUESTION_ASKED = 'TaskReviewQuestionAsked';
 export const REVIEW_QUESTION_ANSWERED = 'TaskReviewQuestionAnswered';
 /** ADR-0183: the event a review question returned to its reviewer records (ADR-0178). */
 export const REVIEW_QUESTION_RETURNED = 'TaskReviewQuestionReturned';
+/**
+ * ADR-0186: the events every knowledge correction records (apps/api knowledge.service and
+ * knowledge-ingest.service): a person's new version, a person's invalidation, and a published
+ * interface version superseding the facts about earlier ones (`KnowledgeItemCreated` with a
+ * non-empty `supersedes`).
+ */
+export const KNOWLEDGE_CORRECTION_EVENTS = new Set([
+  'KnowledgeItemSuperseded',
+  'KnowledgeItemInvalidated',
+  'KnowledgeItemCreated',
+]);
 
 /** Events after which a work-queue item may have become actionable (ADR-0058). */
 export const PUSH_EVENT_TYPES = new Set([
@@ -110,6 +124,8 @@ export const PUSH_EVENT_TYPES = new Set([
   REVIEW_QUESTION_ANSWERED,
   // A teammate returned a review question: the decision is its reviewer's again (ADR-0183).
   REVIEW_QUESTION_RETURNED,
+  // A knowledge correction may have reopened accepted work for its reviewers (ADR-0186).
+  ...KNOWLEDGE_CORRECTION_EVENTS,
 ]);
 const DEPLOYMENT_EVENTS = new Set([
   'DeploymentSucceeded',
@@ -135,7 +151,7 @@ const TASK_KIND: Partial<Record<string, PushKind>> = {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function uuidOf(
   payload: unknown,
-  key: 'taskId' | 'intentId' | 'id' | 'suspensionId' | 'episode' | 'conflictId',
+  key: 'taskId' | 'intentId' | 'id' | 'suspensionId' | 'episode' | 'conflictId' | 'knowledgeItemId',
 ): string | null {
   const id =
     payload && typeof payload === 'object' ? (payload as Record<string, unknown>)[key] : undefined;
@@ -924,9 +940,86 @@ async function reviewQuestionCandidate(trx: Trx, ev: PlannedEvent): Promise<Cand
   };
 }
 
+/** The policy for deciding on reopened accepted work (`task.write`, as the work queue routes it). */
+const mayDecide = (role: string) => isRole(role) && can(role, 'task.write');
+
+/**
+ * ADR-0186: the versions a correction event corrected: the superseded one(s) or the invalidated
+ * one. Every version whose successor lineage runs through one of them is affected too (its head
+ * moved, or its head was invalidated).
+ */
+function correctedIds(ev: PlannedEvent): string[] {
+  if (ev.event_type === 'KnowledgeItemInvalidated') {
+    const id = uuidOf(ev.payload, 'knowledgeItemId');
+    return id ? [id] : [];
+  }
+  const p = ev.payload as { supersedes?: unknown } | null;
+  const raw = Array.isArray(p?.supersedes) ? p.supersedes : [p?.supersedes];
+  return raw.filter((v): v is string => typeof v === 'string' && UUID.test(v)).slice(0, 100);
+}
+
+/**
+ * ADR-0186: "Accepted work reopened" for the reviewers named on the acceptances a correction
+ * reopened. For every affected version (the corrected ones and every earlier version whose
+ * lineage runs through them), the same undecided rows as the `knowledge_correction` item
+ * (`undecidedCorrections`, read here as the tenant's service principal, which reads no restricted
+ * knowledge: a lineage with a restricted step is never planned), planned for the reviewers still
+ * waiting on one of them who are active members allowed to decide. The version and its current
+ * correction (head and its invalidation) are the episode, so several acceptances of one reviewer
+ * plan one row per device, a replayed event plans nothing new, and a later head is a new episode.
+ * Membership, permission, the reviewer's own lineage visibility, the undecided rows and the opt-in
+ * are rechecked by the sender at send, retry and click time. No title is read here.
+ */
+async function reopenedCandidates(trx: Trx, ev: PlannedEvent): Promise<Candidate[]> {
+  const corrected = correctedIds(ev);
+  if (corrected.length === 0) return [];
+  const { rows } = await sql<{ id: string }>`
+    WITH RECURSIVE up AS (
+      SELECT k.id, 0 AS depth FROM knowledge_items k
+       WHERE k.tenant_id = auth.current_tenant_id() AND k.id = ANY(${corrected}::uuid[])
+      UNION
+      SELECT p.id, up.depth + 1 FROM knowledge_items p
+        JOIN up ON p.superseded_by = up.id
+       WHERE p.tenant_id = auth.current_tenant_id() AND up.depth < 10000
+    )
+    SELECT DISTINCT id FROM up LIMIT 1000`.execute(trx);
+  const tenantId = (await sql<{ t: string }>`SELECT auth.current_tenant_id() AS t`.execute(trx))
+    .rows[0]?.t;
+  if (!tenantId || rows.length === 0) return [];
+  const reopened = await undecidedCorrections(trx, tenantId, {
+    knowledgeIds: rows.map((r) => r.id),
+  });
+  const reviewers = [...new Set(reopened.flatMap((c) => c.reviewers))];
+  if (reviewers.length === 0) return [];
+  const members = await trx
+    .selectFrom('memberships')
+    .select(['user_id', 'role'])
+    .where('tenant_id', '=', tenantId)
+    .where('state', '=', 'active')
+    .where('user_id', 'in', reviewers)
+    .execute();
+  const deciders = new Set(members.filter((m) => mayDecide(m.role)).map((m) => m.user_id));
+  return reopened.flatMap((c) => {
+    const userIds = c.reviewers.filter((u) => deciders.has(u));
+    return userIds.length
+      ? [
+          {
+            kind: 'knowledge_reopened' as const,
+            recordType: 'knowledge_item' as const,
+            recordId: c.knowledge_id,
+            companyId: c.company_id,
+            episode: knowledgeReopenedEpisode(c),
+            userIds,
+          },
+        ]
+      : [];
+  });
+}
+
 /** Every queue item the event points at, as it stands now. */
 async function candidates(trx: Trx, ev: PlannedEvent): Promise<Candidate[]> {
   if (!PUSH_EVENT_TYPES.has(ev.event_type)) return [];
+  if (KNOWLEDGE_CORRECTION_EVENTS.has(ev.event_type)) return reopenedCandidates(trx, ev);
   if (
     ev.event_type === REVIEW_QUESTION_ASKED ||
     ev.event_type === REVIEW_QUESTION_ANSWERED ||

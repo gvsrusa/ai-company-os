@@ -133,8 +133,8 @@ export async function startFromTestedBaselineAction(
 ): Promise<FormState> {
   const r = await api(AgentRun, `/v1/tasks/${encodeURIComponent(taskId)}/runs`, {
     method: 'POST',
-    // ADR-0180: the repair and publish-gate choices beside the tested commit, in the same
-    // idempotent start request.
+    // ADR-0180: the repair and publish-gate choices (ADR-0185: and "repository change required")
+    // beside the tested commit, in the same idempotent start request.
     body: baselineStartBody(fd, { agentId, repositoryId, checkId }),
     tenantId,
     idempotencyKey: text(fd, 'idempotencyKey'),
@@ -145,6 +145,7 @@ export async function startFromTestedBaselineAction(
     return fromProblem(r.problem, {
       testRepair: text(fd, 'testRepair'),
       publishOnlyIfGreen: text(fd, 'publishOnlyIfGreen'),
+      repositoryChangeRequired: text(fd, 'repositoryChangeRequired'),
     });
   }
   redirect(`/t/${tenantId}/run/${r.data.id}`);

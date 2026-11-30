@@ -57,6 +57,7 @@ import {
 import { refreshPullRequestAction } from '@/app/engineering-actions';
 import { cancelRunIntentAction, reworkTaskAction, setRunIntentAction } from '@/app/runtime-actions';
 import { IntentSourcePicker } from './intent-source';
+import { intentTermFields } from '@/app/run-terms';
 import { requestMergeAction } from '@/app/approval-actions';
 import { api } from '@/server/api';
 import {
@@ -576,26 +577,9 @@ export default async function TaskRecord({
               { value: '7', label: '7 days (the longest)' },
             ],
           },
-          // ADR-0128: the one-repair choice of a direct start, for the run this authorizes.
-          ...(d.task.repositoryId
-            ? ([
-                {
-                  kind: 'checkbox',
-                  name: 'testRepair',
-                  label: 'Let the agent fix a failing final test once',
-                  help: 'If the tests before publishing fail with a readable assertion failure, the report goes back to that run for one repair attempt within the same limits. Needs an AI employee with workspace tools. The choice is fixed when you authorize.',
-                  defaultChecked: pendingIntent?.testRepair === true,
-                },
-                // ADR-0174: the publish gate of a direct start (ADR-0169), an immutable term.
-                {
-                  kind: 'checkbox',
-                  name: 'publishOnlyIfGreen',
-                  label: 'Publish only if the final tests pass',
-                  help: 'If the final tests fail, time out or do not run, the run ends with their report and nothing is written to the repository: no branch, no pull request. Needs an AI employee with workspace tools and, on a private worker pool, a worker that supports it, both now and when the run starts.',
-                  defaultChecked: pendingIntent?.publishOnlyIfGreen === true,
-                },
-              ] satisfies FieldSpec[])
-            : []),
+          // ADR-0128/0174/0185: the repair, publish-gate and repository-change terms of a direct
+          // start, for the run this authorizes; a change or renewal opens with the stored ones.
+          ...intentTermFields(pendingIntent, d.task.repositoryId !== null),
         ]}
       >
         {/* ADR-0170: pin an earlier attempt's files for the run this authorizes. ADR-0180: a
@@ -874,6 +858,12 @@ export default async function TaskRecord({
                     ? 'It publishes only if the final tests pass; otherwise nothing is written to the repository.'
                     : d.task.repositoryId
                       ? 'It publishes its draft whatever the final tests report.'
+                      : null}{' '}
+                  {/* ADR-0185: the recorded "repository change required" term. */}
+                  {intent.repositoryChangeRequired
+                    ? 'It must change the repository: a run that finishes without a change gets one correction, then fails instead of going to review.'
+                    : d.task.repositoryId
+                      ? 'A run that changes no file still goes to review.'
                       : null}
                   {intent.startFrom ? (
                     <span className="block">
@@ -897,6 +887,7 @@ export default async function TaskRecord({
                   {intent.publishOnlyIfGreen
                     ? ' It was to publish only if the final tests pass.'
                     : ''}
+                  {intent.repositoryChangeRequired ? ' It required a repository change.' : ''}
                 </>
               ) : intent?.status === 'failed' ? (
                 <>

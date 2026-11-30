@@ -4,7 +4,11 @@ import { createDocument, type ZodOpenApiOperationObject } from 'zod-openapi';
 export type OpenApiDocument = ReturnType<typeof createDocument>;
 import { ListQuery, Problem, Uuid } from './common.js';
 import { RunnableWork, RunnableWorkQuery } from './runnable-work.js';
-import { ProjectNextTask, ProjectNextTaskUpdate } from './project-next-task.js';
+import {
+  ProjectNextTask,
+  ProjectNextTaskQuery,
+  ProjectNextTaskUpdate,
+} from './project-next-task.js';
 import { RunnableBlockers, RunnableBlockersQuery } from './runnable-blockers.js';
 import { RunFileStart } from './file-start.js';
 import { FileStartAttempts, FileStartAttemptsQuery } from './file-start-attempts.js';
@@ -1203,7 +1207,7 @@ export function buildOpenApi(): OpenApiDocument {
       },
       // ADR-0182: the project's Next task, its readiness, and choosing or clearing it.
       '/v1/projects/{projectId}/next-task': {
-        get: tenantGet({ projectId: Uuid }, ProjectNextTask),
+        get: tenantGet({ projectId: Uuid }, ProjectNextTask, ProjectNextTaskQuery),
         put: op({
           requestParams: {
             path: z.object({ projectId: Uuid }),
@@ -1680,7 +1684,7 @@ export function buildOpenApi(): OpenApiDocument {
             '200': { description: 'Transitioned', ...json(TaskTransitionResult) },
             ...errors,
             '409': problem(
-              'Transition not allowed or blocked by an unaccepted dependency; review_observation_stale: the reviewed pull request head or CI read changed (ADR-0080)',
+              'Transition not allowed or blocked by an unaccepted dependency; review_observation_stale: the reviewed pull request head or CI read changed (ADR-0080); review_knowledge_changed: the corrected knowledge of the reviewed run changed (ADR-0186)',
             ),
             '412': problem('Stale version'),
             '428': problem('If-Match required'),

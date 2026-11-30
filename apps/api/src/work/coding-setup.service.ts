@@ -123,9 +123,32 @@ interface ScanPosition {
   redo: ScanSkip[];
   upto: number;
   best: { t: string; a: string; b: number } | null;
+  /** ADR-0187: a scan of the project's Next task: the chosen task and the choice's version. */
+  nt?: string;
+  nv?: number;
 }
+/** ADR-0187: a position that matches no sequence, so the scan restarts from the first pair. */
+const RESTART: ScanPosition = {
+  v: 2,
+  fp: '',
+  next: 0,
+  checked: 0,
+  skip: [],
+  redo: [],
+  upto: 0,
+  best: null,
+};
 const scanScope = (scope: TenantScope, projectId: string, requested: string | undefined) =>
   `coding-setup-pairs\n${scope.tenantId}\n${projectId}\n${requested ?? '-'}`;
+/**
+ * ADR-0187: the checklist following the project's Next task, and the Next task's own employee
+ * check, each scan in a scope bound to the reader and project; the chosen task and the choice's
+ * version are in the signed position, so a changed choice restarts rather than refuses.
+ */
+const followScope = (scope: TenantScope, projectId: string) =>
+  `coding-setup-next-task\n${scope.tenantId}\n${projectId}\n${scope.userId}`;
+const nextTaskScope = (scope: TenantScope, projectId: string) =>
+  `next-task-employees\n${scope.tenantId}\n${projectId}\n${scope.userId}`;
 /** ADR-0152: "Find runnable work" scans in a scope of its own (no checklist cursor fits). */
 const runnableScope = (scope: TenantScope, projectId: string) =>
   `runnable-work\n${scope.tenantId}\n${projectId}`;
@@ -164,6 +187,8 @@ function scanPosition(v: unknown): ScanPosition {
   if (o.v === 1 && Array.isArray(o.skip))
     return { v: 2, fp: '', next: 0, checked: 0, skip: [], redo: [], upto: 0, best: null };
   if (o.v !== 2 || !isSkips(o.skip) || !isSkips(o.redo) || !isIndex(o.upto)) throw invalidScan();
+  if ((o.nt !== undefined && typeof o.nt !== 'string') || (o.nv !== undefined && !isIndex(o.nv)))
+    throw invalidScan();
   return o as ScanPosition;
 }
 
@@ -192,6 +217,8 @@ export class CodingSetupService {
     requestedTaskId?: string,
     /** ADR-0106: continue the pair scan from this signed position ("Check more pairs"). */
     cursor?: string,
+    /** ADR-0187: look for other work: scan every ready task instead of following the Next task. */
+    scanAll = false,
   ): Promise<z.infer<typeof CodingSetup>> {
     const r = await withTenantTx(this.db, scope, async (trx) => {
       const project = await trx
@@ -272,14 +299,16 @@ export class CodingSetupService {
         .limit(1)
         .executeTakeFirst();
       const delivery = await this.delivery(trx, scope, projectId);
-      return { project, apps, repos, conns, agents, tasks, first, delivery };
+      // ADR-0187: the project's Next task (ADR-0182), read with the rest; a cleared one is none.
+      const choice = await trx
+        .selectFrom('project_next_tasks')
+        .select(['task_id', 'version'])
+        .where('project_id', '=', projectId)
+        .where('task_id', 'is not', null)
+        .executeTakeFirst();
+      return { project, apps, repos, conns, agents, tasks, first, delivery, choice };
     });
-    const { project, apps, repos, conns, agents, tasks, first, delivery } = r;
-    // ADR-0106: once the project is visible, a cursor from another tenant, project or task
-    // (or an altered one) is refused before any preview runs.
-    const resume = cursor
-      ? scanPosition(this.cursors.open(scanScope(scope, projectId, requestedTaskId), cursor))
-      : null;
+    const { project, apps, repos, conns, agents, tasks, first, delivery, choice } = r;
     const companyId = project.company_id;
     const policy = await this.runtime.getPolicy(scope, companyId);
 
@@ -510,6 +539,43 @@ export class CodingSetupService {
         'not_found',
         'The task was not found among this project’s open tasks that name one of its repositories.',
       );
+    // ADR-0187: before a delivery attempt is underway, the project's Next task is what steps 1–8
+    // judge, unless another task was asked for or the caller looks for other work. A chosen task
+    // naming no repository of the project cannot be judged by a coding preview: the scan runs.
+    const chosen = choice?.task_id ? tasks.find((t) => t.id === choice.task_id) : undefined;
+    const chosenCoding = chosen ? withRepo.find((t) => t.id === chosen.id) : undefined;
+    const follow = !started && !requested && !scanAll ? chosenCoding : undefined;
+    const nextTaskView: z.infer<typeof CodingSetup>['nextTask'] =
+      chosen && choice
+        ? {
+            taskId: chosen.id,
+            title: chosen.title,
+            version: choice.version,
+            followed: follow !== undefined,
+            notFollowed: follow
+              ? null
+              : started
+                ? 'delivery'
+                : requested
+                  ? 'requested'
+                  : !chosenCoding
+                    ? 'not_coding'
+                    : 'other_work',
+          }
+        : null;
+    // ADR-0106: once the project is visible, a cursor from another tenant, project or task
+    // (or an altered one) is refused before any preview runs. ADR-0187: a following scan's
+    // cursor is bound to the reader too; one of the other kind (the choice was made, changed or
+    // cleared since it was signed), or for an earlier choice, restarts the scan.
+    const plainScope = scanScope(scope, projectId, requested?.id);
+    const resume = cursor
+      ? this.openScan(
+          cursor,
+          follow ? followScope(scope, projectId) : plainScope,
+          requested ? null : follow ? plainScope : followScope(scope, projectId),
+          follow && choice ? { t: follow.id, v: choice.version } : null,
+        )
+      : null;
 
     const search =
       !started && repos.length > 0 && activeCoders.length
@@ -517,10 +583,12 @@ export class CodingSetupService {
             scope,
             requested
               ? [requested]
-              : [
-                  ...ready.filter((t) => goodRepo.has(t.repository_id ?? '')),
-                  ...ready.filter((t) => !goodRepo.has(t.repository_id ?? '')),
-                ],
+              : follow
+                ? [follow]
+                : [
+                    ...ready.filter((t) => goodRepo.has(t.repository_id ?? '')),
+                    ...ready.filter((t) => !goodRepo.has(t.repository_id ?? '')),
+                  ],
             (t) => [
               // The task's assignee first, then employees the policy allows, then the rest.
               ...activeCoders.filter((a) => a.id === t.assignee_agent_id),
@@ -541,6 +609,7 @@ export class CodingSetupService {
       activeCoders[0];
     const task =
       pair?.task ??
+      follow ??
       ready.find((t) => goodRepo.has(t.repository_id ?? '') && t.assignee_agent_id === agent?.id) ??
       ready.find((t) => goodRepo.has(t.repository_id ?? '')) ??
       ready[0];
@@ -548,7 +617,7 @@ export class CodingSetupService {
     // (after "Check more pairs" or a cancelled attempt too) or the ready task offered.
     const repoById = (id: string | null | undefined) => repos.find((x) => x.id === id);
     const basis: {
-      source: 'requested' | 'pair' | 'ready_task' | 'run' | 'project';
+      source: 'requested' | 'next_task' | 'pair' | 'ready_task' | 'run' | 'project';
       task: { id: string; title: string } | null;
       repo: (typeof repos)[number] | undefined;
     } =
@@ -560,11 +629,13 @@ export class CodingSetupService {
           }
         : !started && requested
           ? { source: 'requested', task: requested, repo: repoById(requested.repository_id) }
-          : !started && pair
-            ? { source: 'pair', task: pair.task, repo: repoById(pair.task.repository_id) }
-            : !started && task
-              ? { source: 'ready_task', task, repo: repoById(task.repository_id) }
-              : { source: 'project', task: null, repo: discovered };
+          : !started && follow
+            ? { source: 'next_task', task: follow, repo: repoById(follow.repository_id) }
+            : !started && pair
+              ? { source: 'pair', task: pair.task, repo: repoById(pair.task.repository_id) }
+              : !started && task
+                ? { source: 'ready_task', task, repo: repoById(task.repository_id) }
+                : { source: 'project', task: null, repo: discovered };
     steps.push(...repositorySteps(basis.repo, basis.task));
     steps.push(
       agent
@@ -651,7 +722,7 @@ export class CodingSetupService {
         }),
       );
     else {
-      const notReady = requested ?? withRepo[0];
+      const notReady = requested ?? follow ?? withRepo[0];
       const noRepo = tasks.find((t) => t.state === 'ready' && !t.repository_id) ?? tasks[0];
       steps.push(
         step('ready_task', 'A ready task with the repository', {
@@ -710,7 +781,11 @@ export class CodingSetupService {
               : ''
             : ` Judged ${search.judged} of ${search.candidates} task and employee pairs (${search.checked} run ${
                 search.checked === 1 ? 'preview' : 'previews'
-              }) and none can start yet; check more pairs, or choose another task to check it.`);
+              }) and none can start yet; check more pairs, or choose another task to check it.`) +
+        // ADR-0187: a blocked Next task says so, and the checklist offers to look for other work.
+        (follow && !search.runnable
+          ? ' This is the project’s Next task; look for other work to check the other ready tasks.'
+          : '');
       steps.push(
         search.runnable
           ? step('run_preview', 'Run preview is clean', {
@@ -800,7 +875,13 @@ export class CodingSetupService {
             continued: search.continued,
             restarted: search.restarted,
             cursor: search.next
-              ? this.cursors.seal(scanScope(scope, projectId, requested?.id), search.next)
+              ? follow && choice
+                ? this.cursors.seal(followScope(scope, projectId), {
+                    ...search.next,
+                    nt: follow.id,
+                    nv: choice.version,
+                  })
+                : this.cursors.seal(plainScope, search.next)
               : null,
           }
         : null,
@@ -822,8 +903,37 @@ export class CodingSetupService {
         taskTitle: basis.task?.title ?? null,
         repositoryId: basis.repo?.id ?? null,
       },
+      nextTask: nextTaskView,
       generatedAt: new Date().toISOString(),
     };
+  }
+
+  /**
+   * ADR-0187: open a pair-scan cursor signed for `own`. One signed for `other` (a scan of the
+   * other kind) restarts the scan; so does a following scan's position for another chosen task
+   * or choice version (`follow`). Anything else is `invalid_cursor`.
+   */
+  private openScan(
+    token: string,
+    own: string,
+    other: string | null,
+    follow: { t: string; v: number } | null,
+  ): ScanPosition {
+    let pos: ScanPosition;
+    try {
+      pos = scanPosition(this.cursors.open(own, token));
+    } catch (e) {
+      if (other === null) throw e;
+      scanPosition(this.cursors.open(other, token));
+      return RESTART;
+    }
+    if (follow && (pos.nt !== follow.t || pos.nv !== follow.v)) return RESTART;
+    return pos;
+  }
+
+  /** ADR-0187: refuse a Next task cursor that is not this reader's, for this project. */
+  checkNextTaskCursor(scope: TenantScope, projectId: string, cursor: string): void {
+    scanPosition(this.cursors.open(nextTaskScope(scope, projectId), cursor));
   }
 
   /**
@@ -1048,7 +1158,18 @@ export class CodingSetupService {
     role: Role,
     projectId: string,
     taskId: string,
+    /**
+     * ADR-0187: the choice's version, and where an earlier page's employee check stopped
+     * ("Check more employees"). A cursor for another chosen task or version restarts the check.
+     */
+    choice: { version: number; cursor?: string } = { version: 0 },
   ): Promise<z.infer<typeof ProjectNextTaskReadiness>> {
+    const resume = choice.cursor
+      ? this.openScan(choice.cursor, nextTaskScope(scope, projectId), null, {
+          t: taskId,
+          v: choice.version,
+        })
+      : null;
     const r = await withTenantTx(this.db, scope, async (trx) => {
       const task = await trx
         .selectFrom('tasks as t')
@@ -1088,7 +1209,17 @@ export class CodingSetupService {
       return { task, authorized: authorized !== undefined, agents };
     });
     const { task, agents } = r;
-    const none = { match: null, best: null, judged: 0, candidates: 0, complete: true };
+    const none = {
+      match: null,
+      best: null,
+      judged: 0,
+      candidates: 0,
+      complete: true,
+      cursor: null,
+      continued: false,
+      restarted: false,
+      recovered: [],
+    };
     if (r.authorized) return { kind: 'authorized', ...none };
     if (!task.repository_id || task.owning_project_id !== projectId)
       return { kind: 'not_coding', ...none };
@@ -1102,11 +1233,20 @@ export class CodingSetupService {
       (policy.routing === 'ordered'
         ? policy.allowedModelRoutes.includes(a.model_routes[0] ?? '')
         : a.model_routes.some((m) => policy.allowedModelRoutes.includes(m)));
-    const search = await this.findPair(scope, [task], (t) => [
-      ...coders.filter((a) => a.id === t.assignee_agent_id),
-      ...coders.filter((a) => a.id !== t.assignee_agent_id && policyAllows(a)),
-      ...coders.filter((a) => a.id !== t.assignee_agent_id && !policyAllows(a)),
-    ]);
+    // ADR-0187: the round-28 scan with its skip revalidation and preview bound, continued from
+    // a signed position bound to the reader, project, chosen task and choice version.
+    const search = await this.findPair(
+      scope,
+      [task],
+      (t) => [
+        ...coders.filter((a) => a.id === t.assignee_agent_id),
+        ...coders.filter((a) => a.id !== t.assignee_agent_id && policyAllows(a)),
+        ...coders.filter((a) => a.id !== t.assignee_agent_id && !policyAllows(a)),
+      ],
+      resume,
+      false,
+      `policy v${policy.version}`,
+    );
     const pairOf = (p: NonNullable<typeof search.pair>) => ({
       task: { id: task.id, title: task.title, version: task.version },
       agent: { id: p.agent.id, name: p.agent.name },
@@ -1121,6 +1261,16 @@ export class CodingSetupService {
       judged: search.judged,
       candidates: search.candidates,
       complete: search.complete,
+      cursor: search.next
+        ? this.cursors.seal(nextTaskScope(scope, projectId), {
+            ...search.next,
+            nt: task.id,
+            nv: choice.version,
+          })
+        : null,
+      continued: search.continued,
+      restarted: search.restarted,
+      recovered: search.recovered.map((a) => ({ id: a.id, name: a.name })),
     };
     const pair = search.pair;
     if (pair && search.runnable) {

@@ -107,21 +107,42 @@ async function loadCodingSetup(
   t: { tenantId: string },
   /** ADR-0106: continue the pair scan ("Check more pairs"); a refused cursor starts afresh. */
   setupCursor?: string,
+  /** ADR-0187: look for other work instead of following the project's Next task. */
+  setupScan?: string,
 ) {
   const task =
     setupTask && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(setupTask)
       ? setupTask
       : undefined;
+  const scan = setupScan === 'all' ? '&scan=all' : '';
   if (setupCursor && setupCursor.length <= 4096) {
     const q = new URLSearchParams({ ...(task ? { task } : {}), cursor: setupCursor });
-    const more = await api(CodingSetup, `/v1/projects/${p}/coding-setup?${q.toString()}`, t);
+    const more = await api(CodingSetup, `/v1/projects/${p}/coding-setup?${q.toString()}${scan}`, t);
     if (more.ok) return more.data;
   }
   const chosen = task
     ? await api(CodingSetup, `/v1/projects/${p}/coding-setup?task=${task}`, t)
     : null;
   if (chosen?.ok) return chosen.data;
-  return must(await api(CodingSetup, `/v1/projects/${p}/coding-setup`, t));
+  return must(
+    await api(CodingSetup, `/v1/projects/${p}/coding-setup${scan ? '?scan=all' : ''}`, t),
+  );
+}
+
+/**
+ * ADR-0187: the project's Next task, continuing its employee check when asked ("Check more
+ * employees"); a continuation the API refuses (another reader's, altered) reads it afresh.
+ */
+async function loadNextTask(p: string, t: { tenantId: string }, cursor?: string) {
+  if (cursor && cursor.length <= 4096) {
+    const more = await api(
+      ProjectNextTask,
+      `/v1/projects/${p}/next-task?cursor=${encodeURIComponent(cursor)}`,
+      t,
+    );
+    if (more.ok) return more.data;
+  }
+  return must(await api(ProjectNextTask, `/v1/projects/${p}/next-task`, t));
 }
 
 /**
@@ -161,6 +182,10 @@ export default async function ProjectRecord({
     setupTask?: string;
     /** ADR-0106: where the first-run pair scan stopped ("Check more pairs"). */
     setupCursor?: string;
+    /** ADR-0187: `all` looks for other work instead of following the Next task. */
+    setupScan?: string;
+    /** ADR-0187: where the Next task's employee check stopped ("Check more employees"). */
+    nextCursor?: string;
     /** ADR-0152: "Find runnable work" was asked for, and where its scan stopped. */
     find?: string;
     findCursor?: string;
@@ -220,12 +245,14 @@ export default async function ProjectRecord({
       : { items: [], nextCursor: null },
     loadPeople(tenantId),
     // The coding checklist sits on the Tasks tab; other tabs do not read it.
-    tab === 'tasks' ? loadCodingSetup(p, query.setupTask, t, query.setupCursor) : null,
+    tab === 'tasks'
+      ? loadCodingSetup(p, query.setupTask, t, query.setupCursor, query.setupScan)
+      : null,
     // ADR-0094: the reviewer picker offers only who may decide a review.
     loadReviewerIds(tenantId),
     tab === 'tasks' && query.find === '1' ? loadRunnableWork(p, t, query.findCursor) : null,
     // ADR-0182: the project's Next task, above the active list.
-    tab === 'tasks' ? api(ProjectNextTask, `/v1/projects/${p}/next-task`, t).then(must) : null,
+    tab === 'tasks' ? loadNextTask(p, t, query.nextCursor) : null,
   ]);
   const write = canCreateProjects(tenant.role);
   const [company, apps, objectives, adoption, systems] = await Promise.all([
@@ -560,6 +587,15 @@ export default async function ProjectRecord({
                 base={base}
                 tenantId={tenantId}
                 next={nextTask}
+                otherWorkHref={
+                  // ADR-0187: before a delivery attempt the checklist's scan over every ready
+                  // task; after it, Find runnable work.
+                  codingSetup &&
+                  !codingSetup.activation &&
+                  !(codingSetup.firstCodingRun && !codingSetup.rescanning)
+                    ? `${here}?tab=tasks&setupScan=all#setup-h`
+                    : `${here}?tab=tasks&find=1#runnable-h`
+                }
                 options={active
                   .filter((x) => x.state !== 'accepted' && x.state !== 'cancelled')
                   .map((x) => ({ id: x.id, title: x.title }))}

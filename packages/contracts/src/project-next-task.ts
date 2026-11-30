@@ -14,6 +14,12 @@ export const ProjectNextTaskUpdate = z
   .strict()
   .meta({ id: 'ProjectNextTaskUpdate' });
 
+/** ADR-0187: continue the Next task's employee check ("Check more employees"). */
+export const ProjectNextTaskQuery = z
+  .object({ cursor: z.string().min(1).max(4096).optional() })
+  .strict()
+  .meta({ id: 'ProjectNextTaskQuery' });
+
 /**
  * ADR-0182: what the chosen task needs now, judged by the authoritative run preview exactly as
  * "Find runnable work" judges a pair (ADR-0152), over the company's employees who can change
@@ -43,6 +49,19 @@ export const ProjectNextTaskReadiness = z
     judged: z.number().int().nonnegative(),
     candidates: z.number().int().nonnegative(),
     complete: z.boolean(),
+    /**
+     * ADR-0187: "Check more employees". A signed position (`?cursor=`) bound to the reader, the
+     * project, the chosen task, the choice's version and the scan's fingerprint; null once an
+     * employee can start it or every candidate was judged. `continued`: this answer continues
+     * an earlier page; `restarted`: the continuation no longer matched (the choice, an employee
+     * or the policy changed), so this is a fresh check of the current choice. `recovered`:
+     * employees an earlier page ruled out whose blocker cleared (a pool came online).
+     * Optional so a client reads a server from before ADR-0187.
+     */
+    cursor: z.string().nullable().optional(),
+    continued: z.boolean().optional(),
+    restarted: z.boolean().optional(),
+    recovered: z.array(z.object({ id: Uuid, name: z.string() }).strict()).optional(),
   })
   .strict()
   .meta({ id: 'ProjectNextTaskReadiness' });

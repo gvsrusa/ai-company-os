@@ -416,6 +416,12 @@ export const PlanLaunchItem = z
      */
     publishOnlyIfGreen: z.boolean().optional(),
     /**
+     * ADR-0185: "Repository change required" (ADR-0179) for the run this item starts, now or when
+     * its dependencies clear (default false). A task with a repository and an employee that may
+     * write workspace files, or this item alone is refused with nothing changed for it.
+     */
+    repositoryChangeRequired: z.boolean().optional(),
+    /**
      * ADR-0133: start this item now from a passing baseline check (ADR-0128), by its id only. The
      * API reads the provider head before the launch transaction and re-checks the check under the
      * item's task lock, as a direct start does. An item that would wait for other work, or whose
@@ -458,6 +464,11 @@ export const PlanLaunchOutcome = z
      * run or run intent; absent otherwise.
      */
     publishOnlyIfGreen: z.boolean().optional(),
+    /**
+     * ADR-0185: on a started or authorized item, the "repository change required" choice
+     * recorded on its run or run intent; absent otherwise.
+     */
+    repositoryChangeRequired: z.boolean().optional(),
   })
   .strict()
   .meta({ id: 'PlanLaunchOutcome' });
@@ -489,6 +500,8 @@ export const PlanLaunchTask = z
         testRepair: z.boolean(),
         /** ADR-0174: the publish-only-if-green choice recorded on the run or run intent. */
         publishOnlyIfGreen: z.boolean(),
+        /** ADR-0185: the "repository change required" choice recorded on the run or run intent. */
+        repositoryChangeRequired: z.boolean(),
         /** ADR-0133: the tested commit the started run is pinned to, or null. */
         baselineSha: z.string().nullable(),
         createdBy: Uuid,

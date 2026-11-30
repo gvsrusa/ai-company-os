@@ -138,6 +138,7 @@ import * as m0161 from './0161_review_question_returns.js';
 import * as m0162 from './0162_repository_change_required.js';
 import * as m0165 from './0165_project_next_tasks.js';
 import * as m0166 from './0166_review_question_returned_push.js';
+import * as m0169 from './0169_knowledge_reopened_push.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -280,4 +281,5 @@ export const migrations: Record<string, Migration> = {
   '0162_repository_change_required': m0162,
   '0165_project_next_tasks': m0165,
   '0166_review_question_returned_push': m0166,
+  '0169_knowledge_reopened_push': m0169,
 };

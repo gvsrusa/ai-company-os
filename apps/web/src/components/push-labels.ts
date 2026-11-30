@@ -22,7 +22,8 @@ export type Kind =
   | 'tracker_conflict'
   | 'review_question'
   | 'review_answer'
-  | 'review_returned';
+  | 'review_returned'
+  | 'knowledge_reopened';
 /** `optIn`: never chosen for you; a new subscription starts without it (ADR-0134). */
 export const KINDS: { value: Kind; label: string; optIn?: true }[] = [
   { value: 'approval', label: 'Approvals' },
@@ -54,6 +55,12 @@ export const KINDS: { value: Kind; label: string; optIn?: true }[] = [
   { value: 'review_answer', label: 'Answers to your review questions', optIn: true },
   // ADR-0183: off unless chosen; opens the returned question and its "Ask someone else" control.
   { value: 'review_returned', label: 'Review questions returned to you', optIn: true },
+  // ADR-0186: off unless chosen; opens the corrected version's undecided accepted work.
+  {
+    value: 'knowledge_reopened',
+    label: 'Accepted work you reviewed, reopened by a knowledge correction',
+    optIn: true,
+  },
 ];
 
 export const KIND_LABELS: Record<string, string> = Object.fromEntries(

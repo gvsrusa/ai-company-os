@@ -133,6 +133,9 @@ export class FirstDeliverableService {
             (s.steps.some((x) => x.state === 'todo')
               ? null
               : (s.steps.find((x) => x.state === 'done' && x.nextAction) ?? null)),
+          // ADR-0187: the checklist read above follows the project's Next task before a delivery
+          // attempt, so Home names the task it recommends from.
+          nextTask: s.nextTask ?? null,
         };
       }
     }

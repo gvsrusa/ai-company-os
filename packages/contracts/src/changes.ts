@@ -61,6 +61,14 @@ export const ChangeKind = z.enum([
   'plan_review_requested',
   /** ADR-0158: that teammate's answer and the return it committed ("Answered and returned"). */
   'plan_review_returned',
+  /** ADR-0188: a task's named reviewer asked a teammate about one cited record. */
+  'task_review_asked',
+  /** ADR-0188: the reviewer asked the same question of someone else instead (one handoff). */
+  'task_review_redirected',
+  /** ADR-0188: the teammate answered, handing the decision back to the reviewer. */
+  'task_review_answered',
+  /** ADR-0188: the teammate returned the question to the reviewer as the wrong person. */
+  'task_review_returned',
 ]);
 
 /** The record an entry was read from; `(type, id)` is unique and never changes. */
@@ -82,6 +90,15 @@ export const ChangeSource = z
       'plan_review_question',
       /** ADR-0158: the immutable answer; its paired return handoff is not a second entry. */
       'plan_review_answer',
+      /**
+       * ADR-0188: a task review question as asked (id: the question). A redirect is the
+       * successor question only: the withdrawal it committed is not an entry of its own.
+       */
+      'task_review_question',
+      /** ADR-0188: the question's answer (id: the question; recorded once). */
+      'task_review_answer',
+      /** ADR-0188: the question's return to its reviewer (id: the question; recorded once). */
+      'task_review_return',
     ]),
     id: Uuid,
   })
@@ -92,6 +109,14 @@ const Ref = z.object({ id: Uuid, name: z.string() }).strict();
 const RequirementKeyRef = z.object({ id: Uuid, key: z.string() }).strict();
 const PullRequestState = z.enum(['open', 'closed', 'merged']);
 const Sha = z.string().regex(/^[0-9a-f]{40}$/);
+/** ADR-0188: what every task review question handoff names (see the entries below). */
+const TaskReviewHandoff = {
+  questionId: Uuid,
+  reviewTransitionId: Uuid,
+  from: Uuid,
+  to: Uuid,
+  current: z.boolean(),
+};
 
 export const ChangeDetail = z.discriminatedUnion('kind', [
   z
@@ -285,6 +310,25 @@ export const ChangeDetail = z.discriminatedUnion('kind', [
       askedAtVersion: Version,
     })
     .strict(),
+  /**
+   * ADR-0188: a task review question handoff, read from the question's own record: who handed
+   * the decision (`from`, the entry's actor) to whom (`to`), in which review episode
+   * (`reviewTransitionId`, the task's move into review it was asked in). The question, answer and
+   * return reason stay on the task. `current` says whether that review is still the one the task
+   * is in now (an earlier review's exchange is history on the task page).
+   */
+  z.object({ kind: z.literal('task_review_asked'), ...TaskReviewHandoff }).strict(),
+  z
+    .object({
+      kind: z.literal('task_review_redirected'),
+      ...TaskReviewHandoff,
+      /** The question withdrawn in the same transaction, and the teammate it had asked. */
+      replacesQuestionId: Uuid,
+      previousAssignee: Uuid,
+    })
+    .strict(),
+  z.object({ kind: z.literal('task_review_answered'), ...TaskReviewHandoff }).strict(),
+  z.object({ kind: z.literal('task_review_returned'), ...TaskReviewHandoff }).strict(),
 ]);
 
 export const ChangeItem = z

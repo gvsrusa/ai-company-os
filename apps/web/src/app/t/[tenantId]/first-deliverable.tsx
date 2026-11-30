@@ -28,6 +28,8 @@ export function FirstDeliverableSection({
   keep,
   canCreate,
   askedCompany,
+  objectives = [],
+  createdObjective,
 }: {
   tenantId: string;
   resume: Resume;
@@ -38,6 +40,13 @@ export function FirstDeliverableSection({
   canCreate: boolean;
   /** ADR-0171: the company the page asked to offer the first project of. */
   askedCompany?: string | undefined;
+  /** ADR-0188: the offered company's objectives, for the first project's optional link. */
+  objectives?: { id: string; title: string }[];
+  /**
+   * ADR-0188: the objective the project a teammate created first is actually linked to (null:
+   * none; undefined: not read).
+   */
+  createdObjective?: { id: string; title: string } | null | undefined;
 }) {
   const { selected, accepted, candidates, firstProject } = resume;
   // ADR-0171: a company that has never had a project is offered its first one when nothing is
@@ -91,8 +100,15 @@ export function FirstDeliverableSection({
       )}
       {created && (
         <p className="m-0 border-b px-4 py-2 break-words" role="status">
-          {created.company.name} already has a project, “{created.project.name}”, so no other one
-          was created.{' '}
+          {created.company.name} already has a project, “{created.project.name}”
+          {createdObjective === null && ', with no objective linked'}
+          {createdObjective && (
+            <>
+              , linked to the objective{' '}
+              <Link href={`${base}/o/${createdObjective.id}`}>“{createdObjective.title}”</Link>
+            </>
+          )}
+          , so no other one was created and your choices were not applied.{' '}
           <Link href={`${base}/p/${created.project.id}?tab=tasks#setup-h`}>
             Continue with “{created.project.name}”
           </Link>
@@ -129,6 +145,7 @@ export function FirstDeliverableSection({
                 tenantId={tenantId}
                 companyId={chosen.id}
                 idempotencyKey={randomUUID()}
+                objectives={objectives}
                 onlyIfFirst
               />
             </FormOverlay>
@@ -174,6 +191,16 @@ export function FirstDeliverableSection({
               {selected.delivering ? 'Delivering the first result' : 'Setting up coding'} ·{' '}
               {selected.done} of {selected.total} steps done
             </p>
+            {/* ADR-0187: the checklist follows the project's Next task before a delivery attempt. */}
+            {selected.nextTask?.followed && (
+              <p className="m-0 text-[13px] break-words text-muted-foreground">
+                Following the Next task{' '}
+                <Link href={`${base}/task/${selected.nextTask.taskId}`}>
+                  “{selected.nextTask.title}”
+                </Link>
+                .
+              </p>
+            )}
             {next && (
               <>
                 <p className="m-0 mt-1.5">

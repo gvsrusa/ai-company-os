@@ -7,6 +7,7 @@ import {
   type ModelResponse,
   type ToolCall,
 } from './model.js';
+import { assignToolCallIds } from './tool-call-ids.js';
 
 interface OllamaChatResponse {
   message?: {
@@ -103,8 +104,11 @@ export class OllamaAdapter implements ModelAdapter {
       throw new ModelError(`model endpoint returned ${res.status}`, transient);
     }
     const body = (await res.json()) as OllamaChatResponse;
-    const calls: ToolCall[] = (body.message?.tool_calls ?? []).map((c, i) => ({
-      id: c.id ?? `call_${i}`,
+    const raw = body.message?.tool_calls ?? [];
+    // ADR-0184: a generated ID never collides with an explicit one (duplicates stay visible).
+    const ids = assignToolCallIds(raw.map((c) => (typeof c.id === 'string' ? c.id : null)));
+    const calls: ToolCall[] = raw.map((c, i) => ({
+      id: ids[i] ?? `call_${i}`,
       name: typeof c.function?.name === 'string' ? c.function.name : '',
       arguments:
         c.function?.arguments && typeof c.function.arguments === 'object'

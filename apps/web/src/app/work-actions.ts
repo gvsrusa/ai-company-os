@@ -393,6 +393,24 @@ export async function transitionTaskAction(
       };
   }
   const reviewedRunId = text(fd, 'reviewedRunId');
+  // ADR-0186: "<run id>:<key>,<key>…" (the corrected knowledge shown for the selected run) or
+  // "none" (no specific run), written by the form's knowledge panel; empty while it is loading.
+  const knowledgeField = text(fd, 'reviewedKnowledge');
+  const knowledgeSep = knowledgeField.indexOf(':');
+  const knowledgeRun = knowledgeSep > 0 ? knowledgeField.slice(0, knowledgeSep) : '';
+  if (
+    accept &&
+    fd.has('reviewedKnowledge') &&
+    (reviewedRunId ? knowledgeRun !== reviewedRunId : knowledgeField !== 'none')
+  )
+    return {
+      error: 'Fix the highlighted fields and try again.',
+      fieldErrors: {
+        reviewedRunId:
+          'The knowledge check for this run has not finished. Wait for it (or try it again), then accept.',
+      },
+      values: values(fd),
+    };
   // ADR-0080: "<id>:<head>:sha256:<hex>" as shown in the form, or "none" (reviewed no pull request).
   const prField = text(fd, 'reviewedPullRequest');
   const [pullRequestId, headSha, ...digest] = prField.split(':');
@@ -404,6 +422,20 @@ export async function transitionTaskAction(
           ...(reviewedRunId ? { reviewedRunId } : {}),
           ...(evidenceIds.length ? { evidenceIds } : { noEvidenceCited: true }),
           ...(criterionAssessments.length ? { criterionAssessments } : {}),
+          ...(fd.has('reviewedKnowledge')
+            ? {
+                reviewedKnowledge: reviewedRunId
+                  ? {
+                      basis: 'run' as const,
+                      runId: reviewedRunId,
+                      correctionKeys: knowledgeField
+                        .slice(knowledgeSep + 1)
+                        .split(',')
+                        .filter(Boolean),
+                    }
+                  : { basis: 'no_run' as const },
+              }
+            : {}),
           ...(prField === 'none'
             ? { noPullRequestReviewed: true }
             : prField && pullRequestId && headSha
@@ -428,6 +460,10 @@ export async function transitionTaskAction(
   revalidatePath(`/t/${tenantId}/task/${taskId}`);
   if (!r.ok) {
     if (r.status === 412) return staleWithCurrent(values(fd), () => currentTask(tenantId, taskId));
+    // ADR-0186: nothing was accepted; the form's knowledge panel reads the run again on its reset
+    // and marks what changed, so the reviewer can check it and accept deliberately.
+    if (r.problem.code === 'review_knowledge_changed')
+      return { error: r.problem.detail, values: values(fd) };
     return fromProblem(r.problem, values(fd));
   }
   if (r.data.unblockedDependents.length > 0)

@@ -99,8 +99,15 @@ export function runIntentRequest(
       ...(on(fd, 'testRepair') ? { testRepair: true } : {}),
       // ADR-0174: the publish gate, an immutable term of the intent and the run it starts.
       ...(on(fd, 'publishOnlyIfGreen') ? { publishOnlyIfGreen: true } : {}),
-      // ADR-0179 (stream A's term): passed through when the form offers it.
-      ...(on(fd, 'repositoryChangeRequired') ? { repositoryChangeRequired: true } : {}),
+      // ADR-0179/0185: ticked, the run must change its repository. A form that offered the
+      // choice (`repositoryChangeOffered`) while changing or renewing an authorization sends an
+      // unticked box as an explicit `false`, so turning it off is deliberate; the API keeps the
+      // replaced authorization's choice only when the value is omitted.
+      ...(on(fd, 'repositoryChangeRequired')
+        ? { repositoryChangeRequired: true }
+        : fd.has('repositoryChangeOffered') && str(fd, 'replacesIntentId') !== ''
+          ? { repositoryChangeRequired: false }
+          : {}),
       // ADR-0174: the pending authorization the form replaced, as shown (empty: none).
       ...(fd.has('replacesIntentId')
         ? { replacesIntentId: str(fd, 'replacesIntentId') || null }
@@ -119,9 +126,68 @@ export function runIntentRequest(
   };
 }
 
+/** ADR-0179/0185: the "Repository change required" choice, as every start path offers it. */
+export const REPOSITORY_CHANGE_LABEL = 'Repository change required';
+export const REPOSITORY_CHANGE_HELP =
+  'For implementation work. If the agent finishes without changing any file (or only reverts its own edits), it gets one correction within the same limits. If it finishes empty again, the run fails with its explanation instead of going to review. Leave it off for investigations that answer in text. On a private worker pool it needs a worker that supports it. The choice is fixed once the run starts.';
+
 /**
- * ADR-0180: the start terms beside a tested baseline: the one-repair choice (ADR-0122) and the
- * publish gate (ADR-0169), exactly as the direct start offers them.
+ * ADR-0185: the help of the authorization form's choice. Changing or renewing an authorization
+ * shows its stored value, and says what keeping or clearing the box does to it.
+ */
+export function repositoryChangeIntentHelp(stored: boolean | null): string {
+  if (stored === true)
+    return `This authorization requires a repository change now. Leave it ticked to keep that; untick it to turn the requirement off for the run it starts. ${REPOSITORY_CHANGE_HELP}`;
+  if (stored === false)
+    return `This authorization does not require a repository change now. Tick it to require one. ${REPOSITORY_CHANGE_HELP}`;
+  return REPOSITORY_CHANGE_HELP;
+}
+
+/**
+ * ADR-0128/0174/0185: the term fields of the authorization form (task page), shared with the
+ * integration tests so they submit exactly what the page renders. Offered for a task with a
+ * repository. A change or renewal (`pending`) opens with the stored terms ticked as stored, and
+ * the `repositoryChangeOffered` marker makes an unticked "Repository change required" an explicit
+ * `false` (see runIntentRequest), never an omission that would keep the stored value.
+ */
+export function intentTermFields(
+  pending: Pick<
+    z.infer<typeof RunIntent>,
+    'testRepair' | 'publishOnlyIfGreen' | 'repositoryChangeRequired'
+  > | null,
+  hasRepository: boolean,
+): FieldSpec[] {
+  if (!hasRepository) return [];
+  return [
+    {
+      kind: 'checkbox',
+      name: 'testRepair',
+      label: 'Let the agent fix a failing final test once',
+      help: 'If the tests before publishing fail with a readable assertion failure, the report goes back to that run for one repair attempt within the same limits. Needs an AI employee with workspace tools. The choice is fixed when you authorize.',
+      defaultChecked: pending?.testRepair === true,
+    },
+    {
+      kind: 'checkbox',
+      name: 'publishOnlyIfGreen',
+      label: 'Publish only if the final tests pass',
+      help: 'If the final tests fail, time out or do not run, the run ends with their report and nothing is written to the repository: no branch, no pull request. Needs an AI employee with workspace tools and, on a private worker pool, a worker that supports it, both now and when the run starts.',
+      defaultChecked: pending?.publishOnlyIfGreen === true,
+    },
+    { kind: 'hidden', name: 'repositoryChangeOffered', value: '1' },
+    {
+      kind: 'checkbox',
+      name: 'repositoryChangeRequired',
+      label: REPOSITORY_CHANGE_LABEL,
+      help: repositoryChangeIntentHelp(pending ? pending.repositoryChangeRequired : null),
+      defaultChecked: pending?.repositoryChangeRequired === true,
+    },
+  ];
+}
+
+/**
+ * ADR-0180: the start terms beside a tested baseline: the one-repair choice (ADR-0122), the
+ * publish gate (ADR-0169) and (ADR-0185) "Repository change required" (ADR-0179), exactly as
+ * the direct start offers them.
  */
 export const BASELINE_START_FIELDS: FieldSpec[] = [
   {
@@ -136,6 +202,12 @@ export const BASELINE_START_FIELDS: FieldSpec[] = [
     label: 'Publish only if final tests pass',
     help: 'If the final tests of the run’s last files fail, time out, find no tests or cannot be read, nothing is pushed: no branch and no pull request. On a private worker pool it needs a worker that supports it. The choice is fixed once the run starts.',
   },
+  {
+    kind: 'checkbox',
+    name: 'repositoryChangeRequired',
+    label: REPOSITORY_CHANGE_LABEL,
+    help: REPOSITORY_CHANGE_HELP,
+  },
 ];
 
 /** The direct-start body of "Start from this tested baseline", with the chosen terms. */
@@ -149,5 +221,6 @@ export function baselineStartBody(
     baselineCheckId: ids.checkId,
     ...(on(fd, 'testRepair') ? { testRepair: true } : {}),
     ...(on(fd, 'publishOnlyIfGreen') ? { publishOnlyIfGreen: true } : {}),
+    ...(on(fd, 'repositoryChangeRequired') ? { repositoryChangeRequired: true } : {}),
   };
 }

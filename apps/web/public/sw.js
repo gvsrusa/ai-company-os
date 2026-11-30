@@ -5,7 +5,7 @@
  */
 /* global self */
 const APP_PATH =
-  /^\/t\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\/[A-Za-z0-9_-]+)*(\?(tab=[a-z_]{1,30}|draft=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))?(#[a-z][a-z0-9-]{0,79})?$/;
+  /^\/t\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\/[A-Za-z0-9_-]+)*(\?(tab=[a-z_]{1,30}|draft=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|review=undecided))?(#[a-z][a-z0-9-]{0,79})?$/;
 const safePath = (v) => (typeof v === 'string' && v.length <= 300 && APP_PATH.test(v) ? v : '/');
 const text = (v, max, fallback) => (typeof v === 'string' && v ? v.slice(0, max) : fallback);
 

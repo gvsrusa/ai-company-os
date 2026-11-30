@@ -66,6 +66,15 @@ describe('runFailureText', () => {
       'The model’s answer was incomplete: the model stopped at its output limit (finish reason "length") before finishing its answer; nothing was published.',
     );
   });
+  it('explains an ambiguous tool batch with its call positions (ADR-0184)', () => {
+    expect(
+      runFailureText(
+        "ambiguous_tool_batch: the model's answer gave more than one of its 3 tool calls the same call ID (calls 1 and 3), so their results could not be told apart; none of its tool calls ran and nothing was published",
+      ),
+    ).toBe(
+      'The model gave more than one tool call in one answer the same call ID (calls 1 and 3), so their results could not be told apart. None of its tool calls ran and nothing was published.',
+    );
+  });
   it('explains a provider content-filter stop (ADR-0113)', () => {
     expect(
       runFailureText(

@@ -135,6 +135,7 @@ export class InsightsController {
       uuidParam('projectId', id),
       q.task,
       q.cursor,
+      q.scan === 'all',
     );
   }
 

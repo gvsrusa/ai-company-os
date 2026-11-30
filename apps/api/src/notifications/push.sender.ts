@@ -51,6 +51,7 @@ import {
   reviewQuestionEpisode,
   reviewReturnAlert,
 } from './review-question-push.js';
+import { knowledgeReopenedAlert, knowledgeReopenedTag } from './knowledge-reopened-push.js';
 
 type Item = z.infer<typeof WorkQueueItem>;
 type QueueKind = z.infer<typeof WorkQueueKind>;
@@ -151,6 +152,11 @@ const TEXT: Record<QueueKind, string> = {
 const ANSWER_TEXT = 'A teammate answered your review question in';
 /** ADR-0183: "Question returned" for the reviewer who asked; the reason stays on the task page. */
 const RETURNED_TEXT = 'A teammate returned your review question to you in';
+/**
+ * ADR-0186: "Accepted work reopened" for a reviewer named on an affected acceptance; the version,
+ * its correction and the task titles stay on the authenticated page.
+ */
+const REOPENED_TEXT = 'Accepted work you reviewed needs a look after a knowledge correction in';
 /** ADR-0178: the recorded skip reason once the reviewer marked that answer seen. */
 export const ALREADY_SEEN = 'already seen';
 /** A `verification_due` item whose deciding check failed (ADR-0076, link anchor `recovery`). */
@@ -183,7 +189,10 @@ export function takeoverOf(episode: string): { suspensionId: string; taskEpisode
 export function queueKindOf(kind: PushKind, episode: string): QueueKind | null {
   // ADR-0168: an answer for its reviewer is no work-queue item (`reviewAnswerAlert`); nor is a
   // returned question (ADR-0183, `reviewReturnAlert`): it is on the reviewer's review row.
-  if (kind === 'review_answer' || kind === 'review_returned') return null;
+  // ADR-0186: nor is "Accepted work reopened" (`knowledgeReopenedAlert`): the shared
+  // `knowledge_correction` item stays for teammates; this alert is the reviewer's own.
+  if (kind === 'review_answer' || kind === 'review_returned' || kind === 'knowledge_reopened')
+    return null;
   if (kind === 'failed_run' && episode.startsWith('run_intent:')) return 'failed_handoff';
   // ADR-0130: a stranded question is an owner's recovery item, under the question opt-in.
   if (kind === 'capability_question' && isStrandedEpisode(episode))
@@ -550,7 +559,8 @@ export class PushSender {
 
   /**
    * ADR-0168, ADR-0183: the destination of a review question alert that is no queue item ("Answer
-   * ready", "Question returned") for its subscriber now, or null once it is obsolete.
+   * ready", "Question returned") for its subscriber now, or null once it is obsolete. ADR-0186:
+   * likewise an "Accepted work reopened" alert.
    */
   private questionAlert(
     scope: TenantScope,
@@ -559,6 +569,7 @@ export class PushSender {
   ): Promise<{ path: string; companyName: string } | null> {
     if (d.kind === 'review_answer') return reviewAnswerAlert(this.db, scope, role, d);
     if (d.kind === 'review_returned') return reviewReturnAlert(this.db, scope, role, d);
+    if (d.kind === 'knowledge_reopened') return knowledgeReopenedAlert(this.db, scope, role, d);
     return Promise.resolve(null);
   }
 
@@ -659,10 +670,16 @@ export class PushSender {
     if (!d.kinds.includes(d.kind)) outcome = { status: 'skipped', reason: 'kind turned off' };
     else if (Date.now() - d.created_at.getTime() > MAX_AGE_MS)
       outcome = { status: 'skipped', reason: 'expired before sending' };
-    else if (d.kind === 'review_answer' || d.kind === 'review_returned') {
+    else if (
+      d.kind === 'review_answer' ||
+      d.kind === 'review_returned' ||
+      d.kind === 'knowledge_reopened'
+    ) {
       // ADR-0168: "Answer ready" is no queue item: the reviewer, the review and the answer are
       // rechecked as the subscriber on every attempt, then the opt-in right before the request.
       // ADR-0183: so is "Question returned": the reviewer, the review and the unresolved return.
+      // ADR-0186: so is "Accepted work reopened": membership, decision permission, the whole
+      // lineage's visibility, the episode's correction and an undecided acceptance of theirs.
       const role = await withUserTx(this.db, d.user_id, (trx) => membershipRole(trx, c.tenant_id));
       const alert =
         role && isRole(role) && can(role, 'tenant.read')
@@ -692,9 +709,18 @@ export class PushSender {
             JSON.stringify(
               PushPayload.parse({
                 title: 'AI Company OS',
-                body: `${d.kind === 'review_answer' ? ANSWER_TEXT : RETURNED_TEXT} ${company(alert.companyName)}.`,
+                body: `${
+                  d.kind === 'review_answer'
+                    ? ANSWER_TEXT
+                    : d.kind === 'review_returned'
+                      ? RETURNED_TEXT
+                      : REOPENED_TEXT
+                } ${company(alert.companyName)}.`,
                 url: alert.path,
-                tag: reviewQuestionEpisode(d.kind, d.record_id),
+                tag:
+                  d.kind === 'knowledge_reopened'
+                    ? knowledgeReopenedTag(d.record_id)
+                    : reviewQuestionEpisode(d.kind, d.record_id),
               }),
             ),
           );

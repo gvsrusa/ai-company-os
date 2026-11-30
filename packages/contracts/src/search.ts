@@ -245,6 +245,11 @@ export const RUN_STOP_CAUSES = [
   'jobTooLarge',
   // ADR-0183: a run stopped for reading the same workspace page again (ADR-0169, ADR-0177).
   'repeatedRead',
+  // ADR-0184: a run that had to change the repository and whose final files changed nothing
+  // (ADR-0179), and one whose final tests withheld its publication (ADR-0169), each with the
+  // deciding event recorded on its terminal event.
+  'repositoryChangeMissing',
+  'publicationWithheld',
   'unavailable',
 ] as const;
 export type RunStopCause = (typeof RUN_STOP_CAUSES)[number];
@@ -293,6 +298,22 @@ export const SearchRunStop = z
       })
       .strict()
       .nullable(),
+    /**
+     * ADR-0184: for `repositoryChangeMissing` and `publicationWithheld` only: the deciding event
+     * (this run's own REPOSITORY_CHANGE_MISSING or PUBLICATION_WITHHELD), with the recorded base
+     * commit and changed-path count of an empty change, or the withheld final test result and
+     * the revision it tested (each null when not recorded in that shape).
+     */
+    publication: z
+      .object({
+        decided: z.object({ seq: z.number().int(), place: SearchEventPlace.nullable() }).strict(),
+        baseSha: z.string().nullable(),
+        paths: z.number().int().min(0).nullable(),
+        testResult: z.enum(TEST_OUTCOMES).nullable(),
+        revision: z.string().nullable(),
+      })
+      .strict()
+      .optional(),
   })
   .strict()
   .meta({ id: 'SearchRunStop' });

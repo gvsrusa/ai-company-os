@@ -27,6 +27,7 @@ import {
 import { DB } from '../tokens.js';
 import { recordChange } from '../audit/record.js';
 import type { Ctx } from './knowledge.service.js';
+import { runCorrections } from './review-knowledge.js';
 
 type In<T extends z.ZodType> = z.infer<T>;
 type Trx = Transaction<Schema>;
@@ -295,6 +296,8 @@ export class KnowledgeReceiptsService {
          ORDER BY e.seq`.execute(trx);
       const unrecorded = searches.filter((c) => !c.recorded).map((c) => c.seq);
       const unrecordedPlaces = await this.places(trx, t, runId, unrecorded.slice(0, 20));
+      // ADR-0186: the whole set's keys (listed or not), which an acceptance names.
+      const correctionKeys = await runCorrections(trx, t, runId, false);
       const iso = (d: Date) => new Date(d).toISOString();
       const items: In<typeof RunKnowledgeChanges>['items'] = [];
       for (const r of rows) {
@@ -355,6 +358,7 @@ export class KnowledgeReceiptsService {
         taskId: run.task_id,
         companyId: run.company_id,
         total: rows[0]?.total ?? 0,
+        correctionKeys,
         items,
         searches: searches.length,
         unrecordedSearches: unrecorded.length,

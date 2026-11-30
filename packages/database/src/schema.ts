@@ -2670,7 +2670,9 @@ export type PushKind =
   | 'review_question'
   | 'review_answer'
   /** ADR-0183, migration 0166: a review question its teammate returned, for its reviewer. */
-  | 'review_returned';
+  | 'review_returned'
+  /** ADR-0186, migration 0169: accepted work a knowledge correction reopened, for its reviewer. */
+  | 'knowledge_reopened';
 
 /** One push per (subscription, queue-item episode), planned by the relay (ADR-0058). */
 export interface PushDeliveriesTable {
@@ -2690,7 +2692,9 @@ export interface PushDeliveriesTable {
     | 'plan_draft'
     | 'agent_run'
     | 'tracker_conflict'
-    | 'review_question';
+    | 'review_question'
+    /** ADR-0186, migration 0169: a corrected knowledge version (`knowledge_reopened`). */
+    | 'knowledge_item';
   record_id: string;
   episode: string;
   event_id: string;

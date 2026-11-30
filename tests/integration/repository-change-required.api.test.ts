@@ -248,8 +248,18 @@ async function expectFailedEmpty(r: AgentRun, s: RepoStandIn, explanation: strin
   );
   expect((await detail(r.taskId)).task.state).toBe('failed');
   await nothingWritten(s, r.id);
-  return missingOf(r.id);
+  const missing = await missingOf(r.id);
+  // ADR-0184: the terminal event cites the decision that ended the run (this run's own).
+  const terminal = (await eventsOf(r.id)).filter((e) => e.type === 'RUN_FAILED');
+  expect(terminal).toHaveLength(1);
+  expect(terminal[0]?.payload.repositoryChangeMissing).toEqual({ seq: missing.at(-1)?.seq });
+  expect(missing.at(-1)?.payload.correction).toBe('none');
+  expect(terminal[0]?.payload).not.toHaveProperty('publicationWithheld');
+  failedEmpty.push(r.id);
+  return missing;
 }
+/** ADR-0184: the runs that ended with a missing repository change, in start order. */
+const failedEmpty: string[] = [];
 
 async function pool(name: string, version: string) {
   const issued = WorkerPoolIssued.parse(
@@ -759,6 +769,45 @@ describe.skipIf(!dockerUp)('an empty deliverable is caught before review (ADR-01
       `UPDATE pool_jobs SET status = 'cancelled', lease_expires_at = NULL, finished_at = now() WHERE id = $1`,
       [job?.id],
     );
+  }, 60_000);
+});
+
+describe.skipIf(!dockerUp)('the run finder (ADR-0184)', () => {
+  it('Stopped because "Required repository change missing" finds exactly the runs that ended so', async () => {
+    const found: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const page = (
+        await alice
+          .get(
+            `/v1/tenants/${tenant}/run-search?${new URLSearchParams({
+              cause: 'repositoryChangeMissing',
+              limit: '5',
+              ...(cursor ? { cursor } : {}),
+            })}`,
+          )
+          .expect(200)
+      ).body as {
+        items: {
+          id: string;
+          run?: { stoppedBecause?: { publication?: { decided: { seq: number } } } };
+        }[];
+        nextCursor: string | null;
+      };
+      for (const i of page.items) {
+        found.push(i.id);
+        const last = (await missingOf(i.id)).at(-1);
+        expect(i.run?.stoppedBecause?.publication?.decided.seq).toBe(last?.seq);
+      }
+      cursor = page.nextCursor;
+    } while (cursor);
+    // Corrected successes, the cancellation and runs without the option are not among them.
+    expect(failedEmpty.length).toBeGreaterThanOrEqual(7);
+    expect([...found].sort()).toEqual([...failedEmpty].sort());
+    const withheld = (
+      await alice.get(`/v1/tenants/${tenant}/run-search?cause=publicationWithheld`).expect(200)
+    ).body as { items: unknown[] };
+    expect(withheld.items).toEqual([]);
   }, 60_000);
 });
 

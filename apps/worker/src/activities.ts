@@ -3359,6 +3359,10 @@ export function createActivities(deps: Deps) {
       repeatedRead?: { tool: string; path: string; seqs: number[] };
       /** ADR-0137: the indispensable model-step job was over the pool job limit. */
       jobTooLarge?: { bytes: number; limitBytes: number; messages: number };
+      /** ADR-0184: the calls of the answer that ended the run sharing one ID (positions). */
+      ambiguousToolCalls?: { calls: number; positions: number[][] };
+      /** ADR-0184: the event that decided an empty-change or withheld ending. */
+      decidedBy?: { kind: 'repositoryChangeMissing' | 'publicationWithheld'; seq: number };
     }): Promise<void> {
       const env = envelope(input.token, envelopeKey);
       // ADR-0069: a hold still open at the end may have been sent (a crash after authorization).
@@ -3405,6 +3409,26 @@ export function createActivities(deps: Deps) {
           failureReason: reason ?? null,
         });
         if (!ended) return;
+        // ADR-0184: the deciding event is cited only when this run recorded it, of that kind
+        // (for an empty change: the decision that ended the run, with no correction offered).
+        const decided = input.decidedBy
+          ? await trx
+              .selectFrom('run_events')
+              .select('seq')
+              .where('run_id', '=', env.runId)
+              .where('seq', '=', input.decidedBy.seq)
+              .where(
+                'type',
+                '=',
+                input.decidedBy.kind === 'repositoryChangeMissing'
+                  ? 'REPOSITORY_CHANGE_MISSING'
+                  : 'PUBLICATION_WITHHELD',
+              )
+              .where(
+                sql<boolean>`${input.decidedBy.kind === 'publicationWithheld'} OR payload->>'correction' = 'none'`,
+              )
+              .executeTakeFirst()
+          : undefined;
         const eventType: RunEventType =
           outcome === 'completed_unverified'
             ? 'RUN_COMPLETED'
@@ -3447,6 +3471,19 @@ export function createActivities(deps: Deps) {
               }
             : {}),
           ...(input.jobTooLarge ? { jobTooLarge: input.jobTooLarge } : {}),
+          ...(input.ambiguousToolCalls
+            ? {
+                ambiguousToolCalls: {
+                  calls: input.ambiguousToolCalls.calls,
+                  positions: input.ambiguousToolCalls.positions
+                    .slice(0, 32)
+                    .map((g) => g.slice(0, 32)),
+                },
+              }
+            : {}),
+          ...(decided && input.decidedBy && outcome === 'failed'
+            ? { [input.decidedBy.kind]: { seq: decided.seq } }
+            : {}),
           usage: input.usage,
         });
         const task = await trx

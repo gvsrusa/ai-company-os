@@ -994,9 +994,36 @@ export const CodingSetupPairing = z
   .strict()
   .meta({ id: 'CodingSetupPairing' });
 export const CodingSetupQuery = z
-  .object({ task: Uuid.optional(), cursor: z.string().min(1).max(4096).optional() })
+  .object({
+    task: Uuid.optional(),
+    cursor: z.string().min(1).max(4096).optional(),
+    /**
+     * ADR-0187: `all` looks for other work: the scan over every ready task instead of following
+     * the project's Next task.
+     */
+    scan: z.enum(['all']).optional(),
+  })
   .strict()
   .meta({ id: 'CodingSetupQuery' });
+/**
+ * ADR-0187: the project's Next task (ADR-0182) as the first-run checklist treats it. Before a
+ * delivery attempt is underway, a chosen task that names one of the project's repositories is
+ * what steps 1–8 judge (`followed`). Not followed: `requested`, another task was asked for
+ * (`?task=`); `other_work`, the caller looks for other work (`?scan=all`); `delivery`, a coding
+ * attempt is underway and the checklist follows its evidence and review; `not_coding`, the
+ * chosen task names no repository of an application the project owns.
+ */
+export const CodingSetupNextTask = z
+  .object({
+    taskId: Uuid,
+    title: z.string(),
+    /** The choice's compare-and-set version (`ProjectNextTask.version`). */
+    version: z.number().int().positive(),
+    followed: z.boolean(),
+    notFollowed: z.enum(['requested', 'other_work', 'delivery', 'not_coding']).nullable(),
+  })
+  .strict()
+  .meta({ id: 'CodingSetupNextTask' });
 export const CodingSetup = z
   .object({
     projectId: Uuid,
@@ -1077,13 +1104,18 @@ export const CodingSetup = z
      */
     repositoryBasis: z
       .object({
-        source: z.enum(['requested', 'pair', 'ready_task', 'run', 'project']),
+        source: z.enum(['requested', 'next_task', 'pair', 'ready_task', 'run', 'project']),
         taskId: Uuid.nullable(),
         taskTitle: z.string().nullable(),
         repositoryId: Uuid.nullable(),
       })
       .strict()
       .optional(),
+    /**
+     * ADR-0187: the project's Next task and whether these steps follow it; null when none is
+     * chosen. Optional so a client reads a server from before ADR-0187.
+     */
+    nextTask: CodingSetupNextTask.nullable().optional(),
     generatedAt: Timestamp,
   })
   .strict()

@@ -116,6 +116,9 @@ const STOP_CAUSES: { value: RunStopCause; text: string }[] = [
   { value: 'tokenLimit', text: 'Token limit reached' },
   { value: 'jobTooLarge', text: 'Step too large for the private worker' },
   { value: 'repeatedRead', text: 'Repeated workspace read' },
+  // ADR-0184
+  { value: 'repositoryChangeMissing', text: 'Required repository change missing' },
+  { value: 'publicationWithheld', text: 'Final tests withheld publication' },
   { value: 'unavailable', text: 'Cause unavailable' },
 ];
 

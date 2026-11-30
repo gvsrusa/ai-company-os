@@ -72,6 +72,9 @@ export const ERROR_CODES = {
   /** The knowledge correction shown on an accepted-work row changed (a new lineage head, or the
    * head invalidated) before the decision was submitted (ADR-0176). */
   knowledge_correction_changed: 409,
+  /** The corrected knowledge of the reviewed run changed (another version corrected, a new
+   * lineage head, a head invalidated) since the acceptance form showed it (ADR-0186). */
+  review_knowledge_changed: 409,
   /** A baseline check of this repository on this execution environment is still open (ADR-0118). */
   baseline_check_in_progress: 409,
   /** The repository or the employee's execution environment cannot run a baseline check now:

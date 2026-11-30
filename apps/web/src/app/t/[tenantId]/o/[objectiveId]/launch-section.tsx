@@ -47,6 +47,10 @@ function Execution({
   const gate = l?.publishOnlyIfGreen ? (
     <span className="text-muted-foreground">Publishes only if the final tests pass</span>
   ) : null;
+  // ADR-0185: the "repository change required" choice recorded for the run or the authorization.
+  const change = l?.repositoryChangeRequired ? (
+    <span className="text-muted-foreground">Must change the repository</span>
+  ) : null;
   if (l?.outcome === 'started')
     return (
       <span className="inline-flex flex-wrap items-center gap-x-2">
@@ -60,6 +64,7 @@ function Execution({
         )}
         {repair}
         {gate}
+        {change}
       </span>
     );
   if (l?.outcome === 'authorized') {
@@ -78,6 +83,7 @@ function Execution({
         <StatusBadge status="pending" text="Starts when ready" />
         {repair}
         {gate}
+        {change}
       </span>
     );
   }

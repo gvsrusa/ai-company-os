@@ -1,6 +1,6 @@
-import { Body, Controller, Get, Inject, Param, Put, Req, Res } from '@nestjs/common';
+import { Body, Controller, Get, Inject, Param, Put, Query, Req, Res } from '@nestjs/common';
 import type { Response } from 'express';
-import { ProjectNextTaskUpdate } from '@aicos/contracts';
+import { ProjectNextTaskQuery, ProjectNextTaskUpdate } from '@aicos/contracts';
 import { DomainError } from '@aicos/domain';
 import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
 import { parse, uuidParam } from '../common/validation.js';
@@ -36,11 +36,15 @@ export class NextTaskController {
     @Req() req: AppRequest,
     @Res({ passthrough: true }) res: Response,
     @Param('projectId') id: string,
+    @Query() raw: unknown,
   ) {
+    const projectId = uuidParam('projectId', id);
+    const q = parse(ProjectNextTaskQuery, raw);
     const view = await this.nextTask.get(
       this.scope(req),
       requireTenant(req).role,
-      uuidParam('projectId', id),
+      projectId,
+      q.cursor,
     );
     return send(res, { status: 200, body: view });
   }

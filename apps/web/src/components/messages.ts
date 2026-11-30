@@ -86,6 +86,10 @@ export function runFailureText(reason: string): string {
     return /none of its tool calls ran/.test(r)
       ? 'The model provider’s content filter stopped the answer (finish reason "content_filter"). None of its tool calls ran and nothing was published.'
       : 'The model provider’s content filter stopped the answer (finish reason "content_filter"). Nothing was published.';
+  // ADR-0184: tool calls of one answer sharing a call ID; the positions are the platform's.
+  const ambiguous = /^ambiguous_tool_batch: .*?the same call ID \(([^()]+)\)/.exec(r)?.[1];
+  if (ambiguous)
+    return `The model gave more than one tool call in one answer the same call ID (${ambiguous}), so their results could not be told apart. None of its tool calls ran and nothing was published.`;
   // ADR-0102: an answer over the token limit, and a queued run whose employee changed.
   const overLimit =
     /^token_limit_exceeded: the model's answer brought the run to (\d+) tokens, over its limit of (\d+)/.exec(

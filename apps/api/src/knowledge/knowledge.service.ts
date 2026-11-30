@@ -204,6 +204,8 @@ export class KnowledgeService {
     trx: Trx,
     ctx: Ctx,
     values: Omit<Insertable<KnowledgeItemsTable>, 'tenant_id' | 'author_type' | 'author_id'>,
+    /** ADR-0186: a successor is timed when it is written (after the lock), not at BEGIN. */
+    timedNow = false,
   ) {
     return trx
       .insertInto('knowledge_items')
@@ -212,6 +214,10 @@ export class KnowledgeService {
         tenant_id: ctx.scope.tenantId,
         author_type: 'human',
         author_id: ctx.scope.userId,
+        // created_at is not insertable in the typed schema (it defaults to now()).
+        ...(timedNow
+          ? ({ created_at: sql`clock_timestamp()` } as unknown as Record<never, never>)
+          : {}),
       })
       .returning('id')
       .executeTakeFirstOrThrow()
@@ -267,6 +273,7 @@ export class KnowledgeService {
   /** An edit is a new version: a new row that supersedes this one (content is immutable). */
   async update(ctx: Ctx, id: string, expected: number, input: In<typeof KnowledgeUpdate>) {
     return withTenantTx(this.db, ctx.scope, async (trx) => {
+      await lockForCorrection(trx, [id]);
       const cur = await this.load(trx, id, ctx.role);
       if (!cur) throw notFound();
       if (cur.version !== expected) throw stale();
@@ -295,23 +302,28 @@ export class KnowledgeService {
       const kind = input.kind ?? cur.kind;
       const classification = input.classification ?? cur.classification;
       this.check(ctx, { kind, sourceType, sourceUri, classification, capturedAt, validUntil }, now);
-      const next = await this.insert(trx, ctx, {
-        company_id: cur.company_id,
-        scope_type: cur.scope_type,
-        scope_id: cur.scope_id,
-        kind,
-        title: input.title ?? cur.title,
-        body: input.body ?? cur.body,
-        source_type: sourceType,
-        source_uri: sourceUri,
-        source_revision: sourceRevision,
-        captured_at: capturedAt,
-        valid_until: validUntil,
-        classification,
-        // A new version is still about what the old one came from.
-        origin_task_id: cur.origin_task_id,
-        origin_interface_version_id: cur.origin_interface_version_id,
-      });
+      const next = await this.insert(
+        trx,
+        ctx,
+        {
+          company_id: cur.company_id,
+          scope_type: cur.scope_type,
+          scope_id: cur.scope_id,
+          kind,
+          title: input.title ?? cur.title,
+          body: input.body ?? cur.body,
+          source_type: sourceType,
+          source_uri: sourceUri,
+          source_revision: sourceRevision,
+          captured_at: capturedAt,
+          valid_until: validUntil,
+          classification,
+          // A new version is still about what the old one came from.
+          origin_task_id: cur.origin_task_id,
+          origin_interface_version_id: cur.origin_interface_version_id,
+        },
+        true,
+      );
       if (cur.evidence_ids.length)
         await trx
           .insertInto('knowledge_evidence')
@@ -350,6 +362,7 @@ export class KnowledgeService {
 
   async invalidate(ctx: Ctx, id: string, expected: number, reason: string) {
     return withTenantTx(this.db, ctx.scope, async (trx) => {
+      await lockForCorrection(trx, [id]);
       const cur = await this.load(trx, id, ctx.role);
       if (!cur) throw notFound();
       if (cur.version !== expected) throw stale();
@@ -362,7 +375,8 @@ export class KnowledgeService {
           status: 'invalidated',
           invalidation_reason: reason,
           invalidated_by: ctx.scope.userId,
-          invalidated_at: now,
+          // ADR-0186: timed after the row lock (see lockForCorrection), not at BEGIN.
+          invalidated_at: sql<Date>`clock_timestamp()`,
         })
         .where('id', '=', id)
         .where('version', '=', expected)
@@ -421,4 +435,17 @@ export class KnowledgeService {
       };
     });
   }
+}
+
+/**
+ * ADR-0186: a correction (supersession or invalidation) first takes the corrected rows' lock, and
+ * only then its time (`clock_timestamp()`: the successor's `created_at`, the `invalidated_at`).
+ * An acceptance that holds those rows `FOR SHARE` (review-knowledge.ts) is thereby ordered with
+ * it: either the correction committed first and the acceptance sees it, or it waits for the
+ * acceptance to commit and is timed after it, so "the acceptance predates the correction" (the
+ * ADR-0173 cutoff) agrees with commit order.
+ */
+export async function lockForCorrection(trx: Trx, ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  await trx.selectFrom('knowledge_items').select('id').where('id', 'in', ids).forUpdate().execute();
 }

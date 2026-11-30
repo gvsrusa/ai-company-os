@@ -16,6 +16,7 @@ import type {
   AgentRun,
   AgentUpdate,
   CriterionAssessmentInput,
+  ReviewedKnowledge,
   ExecutionPolicy,
   ExecutionPolicyUpdate,
   ModelEndpoint,
@@ -107,6 +108,7 @@ import { recordReviewerChange } from '../notifications/review-handoff.js';
 import type { CursorCodec } from '../common/cursor.js';
 import { cycle } from '../common/members.js';
 import { KnowledgeIngestService } from '../knowledge/knowledge-ingest.service.js';
+import { assertReviewedKnowledge } from '../knowledge/review-knowledge.js';
 import { assertDesignAcceptance } from '../design/impl-review.service.js';
 import {
   firstOpenDependency,
@@ -1391,6 +1393,7 @@ export class RuntimeService {
       reviewedPullRequest?: PullRequestSelection | undefined;
       noPullRequestReviewed?: boolean | undefined;
       criterionAssessments?: In<typeof CriterionAssessmentInput>[] | undefined;
+      reviewedKnowledge?: In<typeof ReviewedKnowledge> | undefined;
     } = {},
   ): Promise<In<typeof TaskTransitionResult>> {
     const { result, starts } = await withTenantTx(this.db, ctx.scope, async (trx) => {
@@ -1482,6 +1485,15 @@ export class RuntimeService {
             review.reviewedPullRequest,
           )
         : null;
+      // ADR-0186: the reviewed run's corrected knowledge as the reviewer saw it, rechecked under
+      // lock before anything is written.
+      await assertReviewedKnowledge(
+        trx,
+        ctx.scope.tenantId,
+        accept,
+        review.reviewedRunId ?? null,
+        review.reviewedKnowledge,
+      );
       // Marking work ready is the one rule plan launch and run intents also use.
       if (to === 'ready' && !rework) {
         const row = await this.markReadyTx(trx, ctx, t, reason);
@@ -2518,14 +2530,18 @@ export class RuntimeService {
       // tell a stale form from a current one. The pending row is locked: a cancellation waits for
       // (and then finds nothing to cancel) or beats this, and a clearance holds the task lock.
       const replaces = input.replacesIntentId;
+      // ADR-0185: the replaced authorization's "repository change required" choice, kept when
+      // the replacement omits it (an explicit false turns it off; a new one defaults to false).
+      let kept = false;
       if (replaces !== undefined) {
         const pending = await trx
           .selectFrom('task_run_intents')
-          .select(['id', 'run_id'])
+          .select(['id', 'run_id', 'repository_change_required'])
           .where('task_id', '=', taskId)
           .where('state', '=', 'active')
           .forUpdate()
           .executeTakeFirst();
+        kept = pending?.repository_change_required === true;
         if ((pending?.id ?? null) !== replaces || (pending && pending.run_id !== null))
           throw new DomainError(
             'precondition_failed',
@@ -2544,7 +2560,8 @@ export class RuntimeService {
           expiresAt: new Date(input.expiresAt),
           testRepair: input.testRepair === true,
           publishOnlyIfGreen: input.publishOnlyIfGreen === true,
-          repositoryChangeRequired: input.repositoryChangeRequired === true,
+          repositoryChangeRequired:
+            input.repositoryChangeRequired ?? (typeof replaces === 'string' && kept),
           ...(input.startFrom ? { startFrom: input.startFrom } : {}),
         },
         {

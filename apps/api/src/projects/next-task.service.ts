@@ -39,7 +39,12 @@ export class NextTaskService {
     @Inject(CodingSetupService) private readonly codingSetup: CodingSetupService,
   ) {}
 
-  async get(scope: TenantScope, role: Role, projectId: string): Promise<View> {
+  /**
+   * ADR-0187: `cursor` continues the chosen task's employee check ("Check more employees"); it
+   * is this reader's, for this project (else `invalid_cursor`), and restarts the check when the
+   * choice changed since. Continuing starts, authorizes and reserves nothing.
+   */
+  async get(scope: TenantScope, role: Role, projectId: string, cursor?: string): Promise<View> {
     const r = await withTenantTx(this.db, scope, async (trx) => {
       const project = await trx
         .selectFrom('projects')
@@ -73,6 +78,8 @@ export class NextTaskService {
       return { project, row, member };
     });
     const { project, row, member } = r;
+    // A choice cleared since (accepted, cancelled, by hand) leaves nothing to continue.
+    if (cursor && !row?.task_id) this.codingSetup.checkNextTaskCursor(scope, projectId, cursor);
     const permitted = can(role, 'task.write');
     const task =
       row?.task_id && row.title !== null && row.state !== null && row.task_version !== null
@@ -99,7 +106,10 @@ export class NextTaskService {
         ? 'Choose the next task'
         : 'Owners, admins and members can choose the next task',
       readiness: task
-        ? await this.codingSetup.nextTaskReadiness(scope, role, projectId, task.id)
+        ? await this.codingSetup.nextTaskReadiness(scope, role, projectId, task.id, {
+            version: row?.version ?? 0,
+            ...(cursor ? { cursor } : {}),
+          })
         : null,
       generatedAt: new Date().toISOString(),
     } as View;

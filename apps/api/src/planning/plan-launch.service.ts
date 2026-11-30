@@ -137,6 +137,8 @@ export class PlanLaunchService {
           'r.test_repair as run_test_repair',
           'i.publish_only_if_green as intent_publish_only_if_green',
           'r.publish_only_if_green as run_publish_only_if_green',
+          'i.repository_change_required as intent_repository_change_required',
+          'r.repository_change_required as run_repository_change_required',
           'r.baseline_sha',
         ])
         .where('l.draft_id', '=', draftId)
@@ -166,6 +168,10 @@ export class PlanLaunchService {
                 // ADR-0174: the publish-only-if-green choice recorded on the run or intent.
                 publishOnlyIfGreen:
                   (l.intent_publish_only_if_green ?? l.run_publish_only_if_green) === true,
+                // ADR-0185: the "repository change required" choice recorded on it.
+                repositoryChangeRequired:
+                  (l.intent_repository_change_required ?? l.run_repository_change_required) ===
+                  true,
                 baselineSha: l.baseline_sha ?? null,
                 createdBy: l.created_by,
                 createdAt: iso(l.created_at),
@@ -531,6 +537,8 @@ export class PlanLaunchService {
           testRepair: input.items.find((i) => i.taskId === x.taskId)?.testRepair === true,
           publishOnlyIfGreen:
             input.items.find((i) => i.taskId === x.taskId)?.publishOnlyIfGreen === true,
+          repositoryChangeRequired:
+            input.items.find((i) => i.taskId === x.taskId)?.repositoryChangeRequired === true,
           baselineCheckId: input.items.find((i) => i.taskId === x.taskId)?.baselineCheckId ?? null,
         })),
       },
@@ -628,6 +636,8 @@ export class PlanLaunchService {
         testRepair: item.testRepair === true,
         // ADR-0174: and the item's publish-only-if-green choice, checked as at a direct start.
         publishOnlyIfGreen: item.publishOnlyIfGreen === true,
+        // ADR-0185: and its "repository change required" choice, checked as at a direct start.
+        repositoryChangeRequired: item.repositoryChangeRequired === true,
         ...(item.baselineCheckId
           ? { baseline: { checkId: item.baselineCheckId, observedHeadSha } }
           : {}),
@@ -641,6 +651,7 @@ export class PlanLaunchService {
         intentId: null,
         reasons: [],
         publishOnlyIfGreen: run.publishOnlyIfGreen,
+        repositoryChangeRequired: run.repositoryChangeRequired,
       };
     }
     // It waits for other work: authorize one run in advance (ADR-0056), bound to this version.
@@ -657,6 +668,8 @@ export class PlanLaunchService {
         testRepair: item.testRepair === true,
         // ADR-0174: an immutable term of the intent, re-checked when the last blocker clears.
         publishOnlyIfGreen: item.publishOnlyIfGreen === true,
+        // ADR-0185: an immutable term too; the run creator re-checks it when the intent is used.
+        repositoryChangeRequired: item.repositoryChangeRequired === true,
       },
       { replace: false, meta: { draftId: d.id } },
     );
@@ -673,6 +686,7 @@ export class PlanLaunchService {
         },
       ],
       publishOnlyIfGreen: intent.publishOnlyIfGreen,
+      repositoryChangeRequired: intent.repositoryChangeRequired,
     };
   }
 }

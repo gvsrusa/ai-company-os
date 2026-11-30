@@ -8,6 +8,7 @@ import {
   sleep,
 } from '@temporalio/workflow';
 import {
+  ambiguousToolBatch,
   exhaustedBudget,
   filteredAnswer,
   incompleteAnswer,
@@ -223,6 +224,13 @@ const READ_CYCLE_PATCH = 'workspace-read-cycle-v1';
  * the choice) never offered a correction and replay as recorded.
  */
 const REQUIRED_CHANGE_PATCH = 'required-repository-change-v1';
+/**
+ * ADR-0184: a model answer whose tool calls do not each have their own call ID ends the run
+ * failed before the first of them runs and before anything is published (hosted and private
+ * alike; the step's usage is already recorded). Gated so that histories recorded before it
+ * (where such a batch ran call by call) replay as recorded.
+ */
+const UNIQUE_CALL_IDS_PATCH = 'unique-tool-call-ids-v1';
 /** The largest window record a hosted step carries (measured with the input it goes in). */
 const WINDOW_RECORD_MAX = {
   messages: 999_999_999,
@@ -472,6 +480,10 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
       repeatedRefusal?: { tool: string; code: string; seqs: number[] };
       repeatedRead?: { tool: string; path: string; seqs: number[] };
       jobTooLarge?: { bytes: number; limitBytes: number; messages: number };
+      /** ADR-0184: the calls of the answer that ended the run sharing one ID (positions). */
+      ambiguousToolCalls?: { calls: number; positions: number[][] };
+      /** ADR-0184: the event that decided an empty-change or withheld ending (same run). */
+      decidedBy?: { kind: 'repositoryChangeMissing' | 'publicationWithheld'; seq: number };
     } = {},
   ) =>
     CancellationScope.nonCancellable(() =>
@@ -510,12 +522,17 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
    * One publication attempt (two sequence numbers); `repair`: the one repair may be offered;
    * `correct` (ADR-0179): the one correction of an empty deliverable may be offered.
    */
+  /** ADR-0184: the latest publication attempt's decision event (its sequence + 1). */
+  let decisionSeq: number | null = null;
   const publish = async (
     repair: boolean,
     correct = false,
   ): Promise<Published | Withheld | NoChange | { repair: { message: string } }> => {
     const publishSeq = seq;
     seq += 2;
+    // Both publication paths record an empty change or a withholding at the attempt's sequence
+    // + 1; a workflow without the fence (older histories) may not pin the pool plan's sequence.
+    decisionSeq = fence ? publishSeq + 1 : null;
     const ask = { ...(repair ? { repair: true } : {}), ...(correct ? { correct: true } : {}) };
     if (!pool)
       return code.publishChanges({ token, seq: publishSeq, taskTitle: ctx.taskTitle, ...ask });
@@ -545,6 +562,9 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
   const endUnchanged = async (output: string, u: NoChange, extra: Parameters<typeof finish>[1]) => {
     await finish('failed', {
       ...extra,
+      ...(decisionSeq !== null
+        ? { decidedBy: { kind: 'repositoryChangeMissing' as const, seq: decisionSeq } }
+        : {}),
       output: `${output}\n\nNo repository change was made, so nothing was published and the task did not go to review.`,
       reason: u.unchanged.reason,
     });
@@ -560,6 +580,9 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
   const endWithheld = async (output: string, w: Withheld, extra: Parameters<typeof finish>[1]) => {
     await finish('failed', {
       ...extra,
+      ...(decisionSeq !== null
+        ? { decidedBy: { kind: 'publicationWithheld' as const, seq: decisionSeq } }
+        : {}),
       output: `${output}\n\nThe final tests did not pass, so nothing was published: this run publishes only if they pass.`,
       reason: w.withheld.reason,
     });
@@ -671,6 +694,16 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
         await finish('failed', {
           reason: incomplete.reason,
           incomplete: { kind: incomplete.kind, finishReason: incomplete.finishReason },
+        });
+        return 'failed';
+      }
+      // ADR-0184: the whole batch is judged before its first tool and before any publication;
+      // only call positions are recorded (no IDs, no arguments). Usage is already recorded.
+      const ambiguous = ambiguousToolBatch(res.toolCalls);
+      if (ambiguous && patched(UNIQUE_CALL_IDS_PATCH)) {
+        await finish('failed', {
+          reason: ambiguous.reason,
+          ambiguousToolCalls: { calls: ambiguous.calls, positions: ambiguous.positions },
         });
         return 'failed';
       }

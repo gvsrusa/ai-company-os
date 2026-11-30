@@ -454,6 +454,9 @@ const STOP_CAUSE: Record<RunStopCause, string> = {
   tokenLimit: 'token limit reached',
   jobTooLarge: 'step too large for the private worker',
   repeatedRead: 'repeated workspace read',
+  // ADR-0184
+  repositoryChangeMissing: 'required repository change missing',
+  publicationWithheld: 'final tests withheld publication',
   unavailable: 'cause unavailable',
 };
 
@@ -473,6 +476,26 @@ function stopText(stop: SearchRunStop): string {
       ? ` · repeated reads: events ${events(stop.read.cited)}`
       : '';
     return `${head}${stop.read.path ? ` of ${stop.read.path}` : ''}${at}${reads}`;
+  }
+  // ADR-0184: the deciding event, with the empty change's base and path count, or the withheld
+  // final test result and the revision it tested (recorded values, shown as text).
+  const pub = stop.publication;
+  if (pub) {
+    const decided = ` · decided at event ${events([pub.decided])}`;
+    const facts =
+      stop.cause === 'repositoryChangeMissing'
+        ? [
+            pub.baseSha ? `base ${pub.baseSha.slice(0, 12)}` : null,
+            pub.paths === null
+              ? null
+              : `${pub.paths.toLocaleString('en')} changed ${pub.paths === 1 ? 'path' : 'paths'} recorded`,
+          ]
+        : [
+            pub.testResult ? `final test result: ${TEST_RESULT[pub.testResult]}` : null,
+            pub.revision ? `tested revision ${pub.revision.slice(0, 12)}` : null,
+          ];
+    const more = facts.filter(Boolean).join(' · ');
+    return `${head}${at}${decided}${more ? ` · ${more}` : ''}`;
   }
   if (!stop.refusal) return `${head}${at}`;
   const what = [stop.refusal.tool, stop.refusal.code].filter(Boolean).join(', ');
@@ -561,14 +584,17 @@ export async function findRuns(
       // ADR-0162: a failed run opens at the terminal event that records why it stopped; a
       // repeated refusal opens at "Why it stopped", which links each cited call and that event
       // (ADR-0183: so does a repeated workspace read, for its cited reads).
+      // ADR-0184: an empty change or a withheld publication opens at the deciding event.
       return stop
         ? {
             ...rec,
-            ...((stop.refusal ?? stop.read)?.cited.some((c) => c.place)
-              ? { href: `/t/${tenantId}/run/${i.id}#output-h` }
-              : stop.terminal
-                ? { href: eventHref(tenantId, i.id, stop.terminal) }
-                : {}),
+            ...(stop.publication?.decided.place
+              ? { href: eventHref(tenantId, i.id, stop.publication.decided.place) }
+              : (stop.refusal ?? stop.read)?.cited.some((c) => c.place)
+                ? { href: `/t/${tenantId}/run/${i.id}#output-h` }
+                : stop.terminal
+                  ? { href: eventHref(tenantId, i.id, stop.terminal) }
+                  : {}),
             excerpt: stopText(stop),
           }
         : rec;

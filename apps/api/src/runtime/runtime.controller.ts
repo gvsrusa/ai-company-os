@@ -337,6 +337,7 @@ export class RuntimeController {
           reviewedPullRequest: input.reviewedPullRequest,
           noPullRequestReviewed: input.noPullRequestReviewed,
           criterionAssessments: input.criterionAssessments,
+          reviewedKnowledge: input.reviewedKnowledge,
         },
       ),
     });

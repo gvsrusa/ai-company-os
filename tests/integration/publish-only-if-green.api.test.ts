@@ -310,8 +310,16 @@ async function expectWithheld(r: AgentRun, s: RepoStandIn, outcomeName: string) 
     [held.payload.artifactId],
   );
   expect(log).toMatchObject({ kind: 'test_log', sha256: held.payload.logSha256 });
+  // ADR-0184: the terminal event cites this run's withholding as the deciding event.
+  const terminal = o.ev.filter((e) => e.type === 'RUN_FAILED');
+  expect(terminal).toHaveLength(1);
+  expect(terminal[0]?.payload.publicationWithheld).toEqual({ seq: held.seq });
+  expect(terminal[0]?.payload).not.toHaveProperty('repositoryChangeMissing');
+  withheldRuns.push(r.id);
   return held;
 }
+/** ADR-0184: the runs that ended with a withheld publication. */
+const withheldRuns: string[] = [];
 
 /** The three-step script that edits one file, deletes another and finishes. */
 const editAndDelete =
@@ -757,6 +765,49 @@ describe.skipIf(!dockerUp)('publish only if the final tests pass', () => {
     expect(source.source.eligible).toBe(false);
     expect(source.source.refusal?.code).toBe('publication_unresolved');
   }, 240_000);
+});
+
+describe.skipIf(!dockerUp)('the run finder (ADR-0184)', () => {
+  it('Stopped because "Final tests withheld publication" finds exactly the withheld runs', async () => {
+    const found: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const page = (
+        await alice
+          .get(
+            `/v1/tenants/${tenant}/run-search?${new URLSearchParams({
+              cause: 'publicationWithheld',
+              limit: '5',
+              ...(cursor ? { cursor } : {}),
+            })}`,
+          )
+          .expect(200)
+      ).body as {
+        items: {
+          id: string;
+          run?: {
+            stoppedBecause?: {
+              publication?: { decided: { seq: number }; testResult: string | null };
+            };
+          };
+        }[];
+        nextCursor: string | null;
+      };
+      for (const i of page.items) {
+        found.push(i.id);
+        const held = (await outcome(i.id)).withheld[0];
+        expect(i.run?.stoppedBecause?.publication?.decided.seq).toBe(held?.seq);
+        expect(i.run?.stoppedBecause?.publication?.testResult).toBe(
+          (held?.payload.report as { outcome?: string } | undefined)?.outcome,
+        );
+      }
+      cursor = page.nextCursor;
+    } while (cursor);
+    // Repairs to green, ungated publications, the refused worker's run and the older pool's
+    // run are not among them.
+    expect(withheldRuns.length).toBeGreaterThanOrEqual(6);
+    expect([...found].sort()).toEqual([...withheldRuns].sort());
+  }, 60_000);
 });
 
 describe.skipIf(!dockerUp)('workflow replay (ADR-0169)', () => {

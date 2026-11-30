@@ -94,7 +94,7 @@ const CHECK: Record<string, string> = {
 function href(base: string, i: Item) {
   switch (i.subject.type) {
     case 'task':
-      return `${base}/task/${i.subject.id}`;
+      return questionHref(base, i) ?? `${base}/task/${i.subject.id}`;
     case 'agent_run':
       return `${base}/run/${i.subject.id}`;
     case 'pull_request':
@@ -121,6 +121,22 @@ function planHref(base: string, i: Item, exchange = true): string | null {
   return `${base}/o/${d.objective.id}?${q}#${exchange ? `exchange-${d.assignmentId}` : 'plan-h'}`;
 }
 
+/**
+ * ADR-0188: a task review handoff opens its exact question on the task: in the review section
+ * while that review is the task's current one, else in the task's history (an earlier review).
+ */
+function questionHref(base: string, i: Item): string | null {
+  const d = i.detail;
+  if (
+    d.kind !== 'task_review_asked' &&
+    d.kind !== 'task_review_redirected' &&
+    d.kind !== 'task_review_answered' &&
+    d.kind !== 'task_review_returned'
+  )
+    return null;
+  return `${base}/task/${i.subject.id}${d.current ? '' : '?tab=history'}#review-question-${d.questionId}`;
+}
+
 /** ADR-0126: a requirement's key as its entries name it (the group heading leads with it). */
 function requirementKey(i: Item): string | null {
   const d = i.detail;
@@ -135,6 +151,9 @@ function requirementKey(i: Item): string | null {
       return null;
   }
 }
+
+/** ADR-0188: an exchange of a review the task is no longer in. */
+const earlier = (current: boolean) => (current ? '' : ' · an earlier review');
 
 const versions = (from: number | null, to: number) =>
   from === null ? `Now at version ${to}` : `Version ${from} → ${to}`;
@@ -269,6 +288,27 @@ function describe(
       return {
         text: 'Answered and returned',
         note: `${personLabel(d.answeredBy, people)} reviewed plan v${d.reviewedVersion} (asked on v${d.askedAtVersion}) and returned it to ${personLabel(d.returnedTo, people)}`,
+      };
+    // ADR-0188: who handed the decision to whom; the question, answer and reason stay on the task.
+    case 'task_review_asked':
+      return {
+        text: `Review question asked of ${personLabel(d.to, people)}`,
+        note: `${personLabel(d.from, people)} asked about the task’s evidence${earlier(d.current)}`,
+      };
+    case 'task_review_redirected':
+      return {
+        text: `Review question asked of ${personLabel(d.to, people)} instead`,
+        note: `${personLabel(d.from, people)} withdrew it from ${personLabel(d.previousAssignee, people)} and asked ${personLabel(d.to, people)}${earlier(d.current)}`,
+      };
+    case 'task_review_answered':
+      return {
+        text: 'Review question answered',
+        note: `${personLabel(d.from, people)} answered ${personLabel(d.to, people)}${earlier(d.current)}`,
+      };
+    case 'task_review_returned':
+      return {
+        text: 'Review question returned to the reviewer',
+        note: `${personLabel(d.from, people)} returned it to ${personLabel(d.to, people)} to ask someone else${earlier(d.current)}`,
       };
   }
 }

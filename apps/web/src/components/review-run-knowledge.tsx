@@ -10,6 +10,16 @@ import type { ReviewRunKnowledgeResult } from '@/app/attempt-actions';
 
 type Loader = (runId: string) => Promise<ReviewRunKnowledgeResult>;
 type Place = z.infer<typeof RunEventPlace>;
+type Changes = Extract<ReviewRunKnowledgeResult, { kind: 'changes' }>['changes'];
+/** What the reviewer was first shown for one run: its correction keys and the listed versions. */
+type Seen = { keys: string[]; items: string[] };
+
+/** One listed version with the correction it shows (head and invalidation, or invalidated). */
+const itemKey = (c: Changes['items'][number]) =>
+  c.correction.kind === 'superseded'
+    ? `${c.version.id}:${c.correction.current.id}:${c.correction.current.status}`
+    : `${c.version.id}:invalidated`;
+const seenOf = (d: Changes): Seen => ({ keys: d.correctionKeys, items: d.items.map(itemKey) });
 
 const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
 
@@ -20,6 +30,12 @@ const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
  * corrected version the run received is listed once, with links to every retrieval; searches
  * recorded before receipts are labelled unknown. Titles and reasons are plain text. Reading it
  * changes nothing: the decision is the reviewer's.
+ *
+ * ADR-0186: the form submits what was shown for the selected run (`reviewedKnowledge`: the run and
+ * the keys of every corrected version, listed or not; "none" with no specific run; empty while
+ * loading). The acceptance refuses a set that changed since. After every submission (the form's
+ * reset) the selected run is read again; what is new compared with what the form first showed is
+ * marked, so the reviewer inspects it before accepting again.
  */
 export function ReviewRunKnowledge({
   tenantId,
@@ -42,6 +58,10 @@ export function ReviewRunKnowledge({
     initial && initialRunId ? { [initialRunId]: initial } : {},
   );
   const asked = useRef(new Set<string>(initial && initialRunId ? [initialRunId] : []));
+  // The first answer read for each run: the baseline a later read is compared with.
+  const [firstSeen, setFirstSeen] = useState<Record<string, Seen>>(
+    initial?.kind === 'changes' && initialRunId ? { [initialRunId]: seenOf(initial.changes) } : {},
+  );
 
   const fetchFor = useCallback(
     (runId: string) => {
@@ -50,17 +70,34 @@ export function ReviewRunKnowledge({
       load(runId)
         .catch((): ReviewRunKnowledgeResult => ({ kind: 'unavailable' }))
         // Stored under the run it was asked for: never under whichever run is selected now.
-        .then((r) => setResults((prev) => ({ ...prev, [runId]: r })));
+        .then((r) => {
+          setResults((prev) => ({ ...prev, [runId]: r }));
+          if (r.kind === 'changes')
+            setFirstSeen((prev) => (prev[runId] ? prev : { ...prev, [runId]: seenOf(r.changes) }));
+        });
     },
     [load],
+  );
+  /** Reads a run again (after a submission), keeping its first answer as the baseline. */
+  const refresh = useCallback(
+    (runId: string) => {
+      if (!runId) return;
+      asked.current.delete(runId);
+      setResults((prev) => Object.fromEntries(Object.entries(prev).filter(([k]) => k !== runId)));
+      fetchFor(runId);
+    },
+    [fetchFor],
   );
 
   useEffect(() => {
     const form = ref.current?.closest('form');
     if (!form) return;
-    const read = () => {
+    const value = () => {
       const el = form.elements.namedItem(field);
-      const v = el instanceof HTMLSelectElement ? el.value : '';
+      return el instanceof HTMLSelectElement ? el.value : '';
+    };
+    const read = () => {
+      const v = value();
       setSelected(v);
       fetchFor(v);
     };
@@ -68,14 +105,20 @@ export function ReviewRunKnowledge({
     const onChange = (e: Event) => {
       if (e.target instanceof HTMLSelectElement && e.target.name === field) read();
     };
-    const onReset = () => setTimeout(read, 0);
+    // A reset follows every submission: read the selected run again (ADR-0186).
+    const onReset = () =>
+      setTimeout(() => {
+        const v = value();
+        setSelected(v);
+        refresh(v);
+      }, 0);
     form.addEventListener('change', onChange);
     form.addEventListener('reset', onReset);
     return () => {
       form.removeEventListener('change', onChange);
       form.removeEventListener('reset', onReset);
     };
-  }, [field, fetchFor]);
+  }, [field, fetchFor, refresh]);
 
   const retry = () => {
     asked.current.delete(selected);
@@ -85,6 +128,13 @@ export function ReviewRunKnowledge({
 
   const result = selected ? results[selected] : undefined;
   const d = result?.kind === 'changes' ? result.changes : null;
+  // ADR-0186: corrections the form did not show when it was first read for this run.
+  const base = selected ? firstSeen[selected] : undefined;
+  const unseen = d && base ? d.correctionKeys.filter((k) => !base.keys.includes(k)).length : 0;
+  const isNew = (c: Changes['items'][number]) =>
+    unseen > 0 && !!base && !base.items.includes(itemKey(c));
+  const newListed = d ? d.items.filter(isNew).length : 0;
+  const bound = !selected ? 'none' : d ? `${selected}:${d.correctionKeys.join(',')}` : '';
   const entry = (id: string) => (d ? `/t/${tenantId}/c/${d.companyId}/knowledge/${id}` : '#');
   const event = (p: Place, text: string) => (
     <Link
@@ -102,6 +152,7 @@ export function ReviewRunKnowledge({
       className="grid gap-2 border-b py-3"
       data-knowledge-for={selected || 'none'}
     >
+      <input type="hidden" name="reviewedKnowledge" value={bound} />
       <h3 id={`${field}-knowledge-h`} className="m-0 text-sm font-semibold">
         Knowledge changed since this run
       </h3>
@@ -126,7 +177,28 @@ export function ReviewRunKnowledge({
             </div>
           </div>
         ) : (
-          <div className="grid gap-2" data-knowledge-state="read" data-knowledge-changed={d.total}>
+          <div
+            className="grid gap-2"
+            data-knowledge-state="read"
+            data-knowledge-changed={d.total}
+            data-knowledge-unseen={unseen}
+          >
+            {unseen > 0 && (
+              <p className="m-0 text-warning" role="note" data-knowledge-refreshed>
+                <strong>Changed while this form was open:</strong>{' '}
+                {unseen === 1
+                  ? 'one more version this run received was corrected'
+                  : `${unseen} more versions this run received were corrected`}{' '}
+                (or corrected again) since the form first showed it.{' '}
+                {newListed < unseen
+                  ? newListed > 0
+                    ? `${newListed} ${plural(newListed, 'is', 'are')} marked below; the rest ${plural(unseen - newListed, 'is', 'are')} not listed here. `
+                    : `${plural(unseen, 'It is', 'They are')} not listed here; see all knowledge the run received. `
+                  : `${plural(unseen, 'It is', 'They are')} marked below. `}
+                Check whether the output depends on {plural(unseen, 'it', 'them')} before you accept
+                again.
+              </p>
+            )}
             {d.total > 0 ? (
               <p className="m-0 text-warning" role="note">
                 {d.total} knowledge {plural(d.total, 'version', 'versions')} this run received{' '}
@@ -150,7 +222,13 @@ export function ReviewRunKnowledge({
                     key={c.version.id}
                     className="grid gap-0.5"
                     data-knowledge-version={c.version.id}
+                    data-knowledge-new={isNew(c) || undefined}
                   >
+                    {isNew(c) && (
+                      <span className="text-[13px] font-semibold">
+                        New since you opened this form
+                      </span>
+                    )}
                     <span>
                       Returned version: <Link href={entry(c.version.id)}>{c.version.title}</Link>
                     </span>

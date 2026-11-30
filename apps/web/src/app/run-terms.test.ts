@@ -3,7 +3,10 @@ import {
   BASELINE_START_FIELDS,
   baselineStartBody,
   intentSourceInputs,
+  intentTermFields,
   keptSource,
+  REPOSITORY_CHANGE_HELP,
+  repositoryChangeIntentHelp,
   runIntentRequest,
   type SourceAnswer,
   type StoredSource,
@@ -123,7 +126,11 @@ describe('intentSourceInputs + runIntentRequest (ADR-0170/0180)', () => {
 
 describe('baselineStartBody (ADR-0180)', () => {
   it('carries the chosen terms with the check id', () => {
-    expect(BASELINE_START_FIELDS.map((f) => f.name)).toEqual(['testRepair', 'publishOnlyIfGreen']);
+    expect(BASELINE_START_FIELDS.map((f) => f.name)).toEqual([
+      'testRepair',
+      'publishOnlyIfGreen',
+      'repositoryChangeRequired',
+    ]);
     const ids = { agentId: 'a', repositoryId: 'r', checkId: 'c' };
     expect(baselineStartBody(form([]), ids)).toEqual({
       agentId: 'a',
@@ -135,9 +142,79 @@ describe('baselineStartBody (ADR-0180)', () => {
         form([
           ['testRepair', 'true'],
           ['publishOnlyIfGreen', 'true'],
+          ['repositoryChangeRequired', 'true'],
         ]),
         ids,
       ),
-    ).toMatchObject({ testRepair: true, publishOnlyIfGreen: true });
+    ).toMatchObject({ testRepair: true, publishOnlyIfGreen: true, repositoryChangeRequired: true });
+  });
+});
+
+describe('repository change required on the authorization form (ADR-0185)', () => {
+  const now = Date.parse('2026-11-29T00:00:00.000Z');
+  const body = (pairs: [string, string][]) => {
+    const r = runIntentRequest(form([['agentId', 'a'], ['expiresInDays', '3'], ...pairs]), now);
+    if (!('body' in r)) throw new Error(r.error);
+    return r.body;
+  };
+
+  it('ticked: required, on a new authorization and on a change', () => {
+    expect(body([['repositoryChangeRequired', 'true']]).repositoryChangeRequired).toBe(true);
+    expect(
+      body([
+        ['replacesIntentId', 'i'],
+        ['repositoryChangeOffered', '1'],
+        ['repositoryChangeRequired', 'true'],
+      ]).repositoryChangeRequired,
+    ).toBe(true);
+  });
+
+  it('unticked on a change or renewal that offered it: an explicit false, never an omission', () => {
+    const b = body([
+      ['replacesIntentId', 'i'],
+      ['repositoryChangeOffered', '1'],
+    ]);
+    expect(b).toHaveProperty('repositoryChangeRequired', false);
+  });
+
+  it('a new authorization, or a form that did not offer it, omits it', () => {
+    expect(
+      body([
+        ['replacesIntentId', ''],
+        ['repositoryChangeOffered', '1'],
+      ]),
+    ).not.toHaveProperty('repositoryChangeRequired');
+    expect(body([['replacesIntentId', 'i']])).not.toHaveProperty('repositoryChangeRequired');
+  });
+
+  it('the authorization form opens with the stored terms; renewing it unchanged keeps them all', () => {
+    expect(intentTermFields(null, false)).toEqual([]);
+    const stored = { testRepair: true, publishOnlyIfGreen: false, repositoryChangeRequired: true };
+    const fields = intentTermFields(stored, true);
+    expect(fields.map((f) => f.name)).toEqual([
+      'testRepair',
+      'publishOnlyIfGreen',
+      'repositoryChangeOffered',
+      'repositoryChangeRequired',
+    ]);
+    // Submitted as rendered (ticked boxes and hidden inputs only), an expiry-only renewal.
+    const pairs: [string, string][] = [['replacesIntentId', 'i']];
+    for (const f of fields)
+      if (f.kind === 'hidden') pairs.push([f.name, f.value]);
+      else if (f.kind === 'checkbox' && f.defaultChecked) pairs.push([f.name, 'true']);
+    expect(body(pairs)).toMatchObject({ testRepair: true, repositoryChangeRequired: true });
+    expect(body(pairs)).not.toHaveProperty('publishOnlyIfGreen');
+    // A new authorization opens with every box clear.
+    expect(
+      intentTermFields(null, true).some((f) => f.kind === 'checkbox' && f.defaultChecked),
+    ).toBe(false);
+  });
+
+  it('the help shows the stored value and what keeping or clearing it does', () => {
+    expect(repositoryChangeIntentHelp(true)).toMatch(
+      /requires a repository change now\. Leave it ticked to keep that; untick it to turn the requirement off/,
+    );
+    expect(repositoryChangeIntentHelp(false)).toMatch(/does not require a repository change now/);
+    expect(repositoryChangeIntentHelp(null)).toBe(REPOSITORY_CHANGE_HELP);
   });
 });

@@ -288,7 +288,7 @@ export async function setRunIntentAction(
   revalidatePath(`/t/${tenantId}/task/${taskId}`);
   if (!r.ok) return fromProblem(r.problem, values(fd));
   return {
-    done: `${r.data.agentName} starts as soon as the dependencies clear, if nothing changes first.${r.data.testRepair ? ' The run may repair one failing final test.' : ''}${r.data.publishOnlyIfGreen ? ' It publishes only if the final tests pass.' : ''}${r.data.startFrom ? ` It starts from run ${r.data.startFrom.runId.slice(0, 8)}’s files at ${r.data.startFrom.baseSha.slice(0, 12)}.` : ''}`,
+    done: `${r.data.agentName} starts as soon as the dependencies clear, if nothing changes first.${r.data.testRepair ? ' The run may repair one failing final test.' : ''}${r.data.publishOnlyIfGreen ? ' It publishes only if the final tests pass.' : ''}${r.data.repositoryChangeRequired ? ' It must change the repository before review.' : fd.has('repositoryChangeOffered') ? ' A repository change is not required.' : ''}${r.data.startFrom ? ` It starts from run ${r.data.startFrom.runId.slice(0, 8)}’s files at ${r.data.startFrom.baseSha.slice(0, 12)}.` : ''}`,
   };
 }
 

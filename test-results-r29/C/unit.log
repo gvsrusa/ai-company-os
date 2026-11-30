@@ -1,0 +1,13 @@
+$ vitest run --project unit
+
+ RUN  v5.0.5 /Users/gvsrusa/PWA/ai-company-os
+
+
+ Test Files  104 passed (104)
+      Tests  1694 passed | 1 skipped (1695)
+   Start at  19:06:18
+   Duration  6.22s (tests 60%, import 26%, transform 13%, worker 1%)
+
+    Isolate  104 workers spawned · ~66ms startup each (spawn + environment, per file)
+             at least ~459ms faster with isolate: false — reuses workers across files instead of one per file
+
