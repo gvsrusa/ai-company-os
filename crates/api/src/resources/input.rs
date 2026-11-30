@@ -107,14 +107,7 @@ pub(super) fn fields(
         };
         let text = match field {
             "slug" => {
-                if !(3..=63).contains(&s.len())
-                    || s.starts_with('-')
-                    || !s
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-                {
-                    errors.push(issue("slug","must be 3-63 chars: lowercase letters, digits, hyphen; not starting with hyphen"));
-                }
+                check_slug(s, &mut errors);
                 s
             }
             "name" | "description" => {
@@ -227,4 +220,18 @@ pub(super) fn text<'a>(
         ));
     }
     Some(s)
+}
+
+pub(super) fn check_slug(s: &str, errors: &mut Vec<Value>) {
+    if !(3..=63).contains(&s.len())
+        || s.starts_with('-')
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        errors.push(issue(
+            "slug",
+            "must be 3-63 chars: lowercase letters, digits, hyphen; not starting with hyphen",
+        ));
+    }
 }

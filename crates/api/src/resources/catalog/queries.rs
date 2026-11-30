@@ -200,3 +200,18 @@ pub(super) const UPDATE_DEPARTMENT: &str=concat!("WITH d AS (
 pub(super) const UPDATE_APPLICATION: &str=concat!("WITH a AS (
   UPDATE applications SET lifecycle_state=$3::text::jsonb->>'lifecycleState' WHERE id=$1::text::uuid AND version=$2::bigint RETURNING *)
   SELECT ",doc!(application),"::text FROM a");
+pub(super) const CREATE_INTERFACE: &str=concat!("WITH i AS (
+  INSERT INTO interfaces(tenant_id,company_id,application_id,slug,name,description,classification,protocol)
+  SELECT $1::text::uuid,$2::text::uuid,$3::text::uuid,b->>'slug',b->>'name',b->>'description',b->>'classification',b->>'protocol'
+  FROM (SELECT $4::text::jsonb b) input RETURNING *) SELECT ",doc!(interface),"::text FROM i");
+pub(super) const CREATE_ASSET: &str=concat!("WITH s AS (
+  INSERT INTO data_assets(tenant_id,company_id,owning_application_id,slug,name,description,schema_ref,classification,supported_access_methods)
+  SELECT $1::text::uuid,$2::text::uuid,$3::text::uuid,b->>'slug',b->>'name',b->>'description',b->>'schemaRef',b->>'classification',
+      ARRAY(SELECT value FROM jsonb_array_elements_text(b->'supportedAccessMethods') WITH ORDINALITY e(value,pos) GROUP BY value ORDER BY min(pos))
+  FROM (SELECT $4::text::jsonb b) input RETURNING *) SELECT ",doc!(asset),"::text FROM s");
+pub(super) const REGISTER: &str=concat!("WITH r AS (
+  INSERT INTO repositories(tenant_id,company_id,application_id,provider,owner_name,repo_name,source_system,source_uri,created_by)
+  VALUES ($1::text::uuid,$2::text::uuid,$3::text::uuid,$4,$5,$6,'manual',$7,$8::text::uuid) RETURNING *)
+  SELECT ",doc!(repository),"::text FROM r");
+pub(super) const SET_SOURCE: &str=concat!("WITH i AS (UPDATE interfaces SET source_repository_id=$2::text::uuid,source_path=$3 WHERE id=$1::text::uuid RETURNING *)
+    SELECT ",doc!(interface),"::text FROM i");

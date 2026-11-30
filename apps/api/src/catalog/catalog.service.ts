@@ -641,6 +641,7 @@ export class CatalogService {
         .selectFrom('interfaces')
         .selectAll()
         .where('id', '=', interfaceId)
+        .forUpdate()
         .executeTakeFirst();
       if (!i) throw notFound();
       if (input.sourceRepositoryId) {

@@ -1,3 +1,4 @@
+pub mod entries;
 mod queries;
 pub mod write;
 use super::{Page, PageKind, Position, Tx, scope, uuid_param};

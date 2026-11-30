@@ -113,14 +113,7 @@ fn input(req: &Request, kind: Kind, creating: bool) -> Result<Value, Problem> {
             }
             "slug" => {
                 if let Some(s) = v.and_then(Value::as_str) {
-                    if !(3..=63).contains(&s.len())
-                        || s.starts_with('-')
-                        || !s
-                            .bytes()
-                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-                    {
-                        errors.push(issue(field,"must be 3-63 chars: lowercase letters, digits, hyphen; not starting with hyphen"));
-                    }
+                    crate::resources::input::check_slug(s, &mut errors);
                     out[field] = json!(s);
                 } else {
                     errors.push(issue(

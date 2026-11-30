@@ -18,6 +18,7 @@ use tokio::net::TcpListener;
 
 #[derive(Clone)]
 struct App {
+    local_git_root: Option<Arc<str>>,
     metrics: Arc<std::sync::Mutex<aicos_api_core::metrics::HttpMetrics>>,
     waiting: Arc<std::sync::atomic::AtomicU32>,
     redeem_limit: Arc<std::sync::Mutex<RateLimiter>>,
@@ -75,7 +76,19 @@ async fn main() -> Result<()> {
         cursor_key.encode_utf16().count() >= 32,
         "CURSOR_HMAC_KEY must be at least 32 characters"
     );
+    let local_git_enabled = match env::var("ALLOW_LOCAL_GIT_REPOSITORIES").as_deref() {
+        Ok("true") => true,
+        Ok("false") => false,
+        Err(_) => matches!(env::var("NODE_ENV").as_deref(), Ok("development" | "test")),
+        _ => anyhow::bail!("invalid ALLOW_LOCAL_GIT_REPOSITORIES"),
+    };
+    let root = env::var("LOCAL_GIT_ROOT").ok();
+    ensure!(
+        root.as_ref().is_none_or(|s| s.starts_with('/')),
+        "LOCAL_GIT_ROOT must be an absolute path"
+    );
     let state = App {
+        local_git_root: root.filter(|_| local_git_enabled).map(Arc::from),
         metrics: Default::default(),
         waiting: Default::default(),
         cursors: Arc::new(aicos_api_core::CursorCodec::new(cursor_key.as_bytes())),
@@ -88,7 +101,11 @@ async fn main() -> Result<()> {
             env::var("OIDC_JWKS_URL")?,
         )?),
     };
-    use resources::catalog::{self, View, write::Kind};
+    use resources::catalog::{
+        self, View,
+        entries::{self, Entry},
+        write::Kind,
+    };
     use resources::membership::{self, Transition};
     let router = Router::new()
         .route(
@@ -188,7 +205,9 @@ async fn main() -> Result<()> {
         )
         .route(
             "/v1/interfaces/{interface_id}",
-            get(catalog::read).layer(axum::Extension(View::Interface)),
+            get(catalog::read)
+                .layer(axum::Extension(View::Interface))
+                .merge(axum::routing::patch(entries::source)),
         )
         .route(
             "/v1/interface-versions/{version_id}",
@@ -201,6 +220,18 @@ async fn main() -> Result<()> {
         .route(
             "/v1/companies/{company_id}/catalog/search",
             get(catalog::read).layer(axum::Extension(View::Search)),
+        )
+        .route(
+            "/v1/applications/{application_id}/interfaces",
+            axum::routing::post(entries::create).layer(axum::Extension(Entry::Interface)),
+        )
+        .route(
+            "/v1/applications/{application_id}/repositories",
+            axum::routing::post(entries::create).layer(axum::Extension(Entry::Repository)),
+        )
+        .route(
+            "/v1/applications/{application_id}/data-assets",
+            axum::routing::post(entries::create).layer(axum::Extension(Entry::Asset)),
         )
         .fallback(http::missing)
         .method_not_allowed_fallback(http::missing)

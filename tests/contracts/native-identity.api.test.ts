@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer, type AddressInfo } from 'node:net';
 import { createMgmtServer } from '../../apps/api/src/health/mgmt-server.js';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -32,7 +33,7 @@ beforeAll(async () => {
   management = app.managementUrl;
 });
 
-async function startNative(databaseUrl: string) {
+async function startNative(databaseUrl: string, env: Record<string, string> = {}) {
   const binary = process.env.AICOS_API_BIN;
   const child = spawn(
     binary || 'cargo',
@@ -50,6 +51,7 @@ async function startNative(databaseUrl: string) {
         OIDC_ISSUER: OIDC.issuer,
         OIDC_AUDIENCE: OIDC.audience,
         OIDC_JWKS_URL: OIDC.jwksUrl,
+        ...env,
       },
     },
   );
@@ -1057,7 +1059,17 @@ it('preserves catalog write retries, lifecycle preconditions, graph links and au
     const first = await mutate(native, 'post', route, data, h).expect(201);
     const replay = await mutate(!native, 'post', route, data, h).expect(201);
     expect(replay.body).toEqual(first.body);
-    expect(replay.get('etag')).toBe(first.get('etag'));
+    if (first.body.version !== undefined) expect(replay.get('etag')).toBe(first.get('etag'));
+    else {
+      const digest = createHash('sha1').update(first.text).digest('base64').slice(0, 27);
+      expect(first.get('etag')).toBe(
+        'W/"' + Buffer.byteLength(first.text).toString(16) + '-' + digest + '"',
+      );
+      // PostgreSQL JSONB returns stored fields in its own order on replay.
+      const sameRuntimeReplay = await mutate(native, 'post', route, data, h).expect(201);
+      expect(sameRuntimeReplay.text).toBe(replay.text);
+      expect(sameRuntimeReplay.get('etag')).toBe(replay.get('etag'));
+    }
     return first.body;
   };
   const department = await create(
@@ -1091,6 +1103,86 @@ it('preserves catalog write retries, lifecycle preconditions, graph links and au
     expect(b.body).toEqual(a.body);
     expect(b.get('etag')).toBe(a.get('etag'));
   };
+  const contents = '/v1/applications/' + app.id;
+  const repo = await create(
+    contents + '/repositories',
+    { url: 'https://github.com/acme-demo/catalog.git/' },
+    true,
+  );
+  expect(repo).toMatchObject({
+    repoName: 'catalog',
+    ownerName: 'acme-demo',
+    sourceSystem: 'manual',
+    verificationStatus: 'unverified',
+  });
+  const iface = await create(contents + '/interfaces', { slug: 'orders', name: 'Orders' }, true);
+  const asset = await create(
+    contents + '/data-assets',
+    { slug: 'sales', name: 'Sales', supportedAccessMethods: ['export', 'api', 'export'] },
+    true,
+  );
+  expect(asset.supportedAccessMethods).toEqual(['export', 'api']);
+  const endpoint = '/v1/interfaces/' + iface.id;
+  const linked = await mutate(true, 'patch', endpoint, {
+    sourceRepositoryId: repo.id,
+    sourcePath: 'api/orders.JSON',
+  }).expect(200);
+  expect(linked.body).toMatchObject({ sourcePath: 'api/orders.JSON', sourceRepositoryId: repo.id });
+  await mutate(false, 'patch', endpoint, { sourceRepositoryId: null, sourcePath: null }).expect(
+    200,
+  );
+  await fail(
+    'patch',
+    endpoint,
+    { sourceRepositoryId: crypto.randomUUID(), sourcePath: 'api/orders.json' },
+    404,
+  );
+  await fail('patch', endpoint, { sourceRepositoryId: null, sourcePath: '../orders.yaml' }, 400);
+  await fail(
+    'post',
+    contents + '/repositories',
+    { url: 'https://github.com/acme-demo/catalog' },
+    409,
+  );
+  await fail('post', contents + '/repositories', { url: 'https://unrelated.example/catalog' }, 400);
+  await fail(
+    'post',
+    contents + '/data-assets',
+    { slug: 'more', name: 'More', supportedAccessMethods: [] },
+    400,
+  );
+  const childEdges = await db.su.query(
+    'SELECT to_type,relation FROM asset_relations WHERE from_id=$1 AND to_id=ANY($2::uuid[]) ORDER BY to_type',
+    [app.id, [asset.id, iface.id, repo.id]],
+  );
+  expect(childEdges.rows).toEqual([
+    { to_type: 'data_asset', relation: 'produces' },
+    { to_type: 'interface', relation: 'produces' },
+    { to_type: 'repository', relation: 'contains' },
+  ]);
+  const root = '/tmp/native-catalog-fixtures';
+  const local = await startNative(db.runtimeUrl, {
+    ALLOW_LOCAL_GIT_REPOSITORIES: 'true',
+    LOCAL_GIT_ROOT: root,
+  });
+  try {
+    const add = (url: string) =>
+      request(local.publicUrl)
+        .post(contents + '/repositories')
+        .set(headers)
+        .send({ url });
+    const localRepo = await add('file://' + root + '/acme/project.git/').expect(201);
+    expect(localRepo.body).toMatchObject({
+      provider: 'local_git',
+      ownerName: 'acme',
+      repoName: 'project',
+      sourceUri: 'file://' + root + '/acme/project',
+    });
+    await add('file://' + root + '/../outside/project').expect(400);
+    await add('file://' + root + '/acme/deeper/project').expect(400);
+  } finally {
+    await stopNative(local.child);
+  }
   await fail('post', path + '/applications', input, 409);
   await fail(
     'post',
