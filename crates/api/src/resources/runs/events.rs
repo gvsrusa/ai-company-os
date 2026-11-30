@@ -5,7 +5,7 @@ use sqlx::{Row, postgres::PgRow};
 
 pub(super) const PAGE_SIZE: i64 = 500;
 
-pub(super) fn page_query(raw: &str) -> Result<(i64, i64), Problem> {
+pub(super) fn fields(raw: &str) -> Map<String, Value> {
     let mut fields = Map::new();
     for (name, value) in url::form_urlencoded::parse(raw.as_bytes()) {
         if fields.contains_key(name.as_ref()) {
@@ -14,55 +14,67 @@ pub(super) fn page_query(raw: &str) -> Result<(i64, i64), Problem> {
             fields.insert(name.into_owned(), json!(value));
         }
     }
-    let mut errors = Vec::new();
-    let mut parse = |field: &str, default: i64, min: i64, max: Option<i64>| {
-        let Some(raw) = fields.get(field) else {
-            return default;
-        };
-        let n = match raw.as_str().map(str::trim) {
-            Some("") => 0.0,
-            Some(s) => js_number(s),
-            None => f64::NAN,
-        };
-        if n.is_nan() {
-            errors.push(issue(field, "Invalid input: expected number, received NaN"));
-        } else if !n.is_finite() {
+    fields
+}
+
+pub(super) fn integer(
+    fields: &Map<String, Value>,
+    field: &str,
+    default: i64,
+    min: i64,
+    max: Option<i64>,
+    errors: &mut Vec<Value>,
+) -> i64 {
+    let Some(raw) = fields.get(field) else {
+        return default;
+    };
+    let n = match raw.as_str().map(str::trim) {
+        Some("") => 0.0,
+        Some(s) => js_number(s),
+        None => f64::NAN,
+    };
+    if n.is_nan() {
+        errors.push(issue(field, "Invalid input: expected number, received NaN"));
+    } else if !n.is_finite() {
+        errors.push(issue(
+            field,
+            "Invalid input: expected number, received number",
+        ));
+    } else if n.fract() != 0.0 {
+        errors.push(issue(field, "Invalid input: expected int, received number"));
+    } else {
+        if n.abs() > 9_007_199_254_740_991.0 {
             errors.push(issue(
                 field,
-                "Invalid input: expected number, received number",
+                if n < 0.0 {
+                    "Too small: expected int to be >=-9007199254740991"
+                } else {
+                    "Too big: expected int to be <=9007199254740991"
+                },
             ));
-        } else if n.fract() != 0.0 {
-            errors.push(issue(field, "Invalid input: expected int, received number"));
-        } else {
-            if n.abs() > 9_007_199_254_740_991.0 {
-                errors.push(issue(
-                    field,
-                    if n < 0.0 {
-                        "Too small: expected int to be >=-9007199254740991"
-                    } else {
-                        "Too big: expected int to be <=9007199254740991"
-                    },
-                ));
-            }
-            if n < min as f64 {
-                errors.push(issue(
-                    field,
-                    &format!("Too small: expected number to be >={min}"),
-                ));
-            }
-            if let Some(max) = max
-                && n > max as f64
-            {
-                errors.push(issue(
-                    field,
-                    &format!("Too big: expected number to be <={max}"),
-                ));
-            }
         }
-        n as i64
-    };
-    let after = parse("after", -1, -1, None);
-    let limit = parse("limit", PAGE_SIZE, 1, Some(PAGE_SIZE));
+        if n < min as f64 {
+            errors.push(issue(
+                field,
+                &format!("Too small: expected number to be >={min}"),
+            ));
+        }
+        if let Some(max) = max
+            && n > max as f64
+        {
+            errors.push(issue(
+                field,
+                &format!("Too big: expected number to be <={max}"),
+            ));
+        }
+    }
+    n as i64
+}
+pub(super) fn page_query(raw: &str) -> Result<(i64, i64), Problem> {
+    let fields = fields(raw);
+    let mut errors = Vec::new();
+    let after = integer(&fields, "after", -1, -1, None, &mut errors);
+    let limit = integer(&fields, "limit", PAGE_SIZE, 1, Some(PAGE_SIZE), &mut errors);
     input::check_keys(&fields, &["after", "limit"], &mut errors);
     if !errors.is_empty() {
         return Err(input::invalid(errors));

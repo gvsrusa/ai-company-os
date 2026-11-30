@@ -1,6 +1,7 @@
 //! Tenant-scoped run inspector reads.
 mod events;
 mod evidence;
+mod files;
 mod leases;
 
 use super::{TenantScope, scope, uuid_param};
@@ -78,4 +79,43 @@ pub async fn evidence(
     }
     .await;
     result.unwrap_or_else(|p: Problem| p.response(&id))
+}
+
+pub async fn files(
+    State(app): State<App>,
+    Extension(id): Extension<RequestId>,
+    Path(run): Path<String>,
+    RawQuery(raw): RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    inspect_files(&app, &id, &run, &headers, raw, false).await
+}
+pub async fn compare(
+    State(app): State<App>,
+    Extension(id): Extension<RequestId>,
+    Path(run): Path<String>,
+    RawQuery(raw): RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    inspect_files(&app, &id, &run, &headers, raw, true).await
+}
+async fn inspect_files(
+    app: &App,
+    id: &RequestId,
+    run: &str,
+    headers: &HeaderMap,
+    raw: Option<String>,
+    compare: bool,
+) -> Response {
+    let result = async {
+        let mut ctx = scope(app, headers, None, "run.read").await?;
+        let run = uuid_param("runId", run)?;
+        let query = files::Query::parse(raw.as_deref().unwrap_or(""), compare)?;
+        visible_run(&mut ctx, &run).await?;
+        let dto = files::view(&mut ctx, &run, query).await?;
+        ctx.tx.commit().await?;
+        Ok(Entity(dto).into_response())
+    }
+    .await;
+    result.unwrap_or_else(|p: Problem| p.response(id))
 }

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { workspaceTreeRevision } from '@aicos/backend-native';
 import {
   ProviderError,
   pullRequestProblem,
@@ -41,14 +41,11 @@ export function workspaceRevision(
   baseSha: string,
   files: readonly { path: string; content: string | null }[],
 ): string {
-  const h = createHash('sha256');
-  h.update(`base ${baseSha}\n`);
-  for (const f of [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
-    const c =
-      f.content === null ? 'absent' : createHash('sha256').update(f.content, 'utf8').digest('hex');
-    h.update(`${f.path}\0${c}\n`);
-  }
-  return `sha256:${h.digest('hex')}`;
+  return workspaceTreeRevision(
+    baseSha,
+    files.map(({ path, content }) => ({ path, value: content })),
+    true,
+  );
 }
 
 export const PUBLICATION_CONFLICT_KINDS = [

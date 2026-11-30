@@ -266,6 +266,15 @@ async fn main() -> Result<()> {
         )
         .merge(resources::pool::router())
         .route(
+            "/v1/artifacts/{artifact_id}",
+            get(resources::artifacts::read),
+        )
+        .route("/v1/agent-runs/{run_id}/files", get(resources::runs::files))
+        .route(
+            "/v1/agent-runs/{run_id}/files/compare",
+            get(resources::runs::compare),
+        )
+        .route(
             "/v1/agent-runs/{run_id}/events",
             get(resources::runs::events),
         )

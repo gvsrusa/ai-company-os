@@ -11,6 +11,29 @@ pub fn workspace_revision(bytes: Buffer) -> String {
 }
 
 #[napi(object)]
+pub struct RevisionEntry {
+    pub path: String,
+    pub value: Either<String, Null>,
+}
+#[napi]
+pub fn workspace_tree_revision(base: String, files: Vec<RevisionEntry>, contents: bool) -> String {
+    let digests: Vec<_> = files
+        .iter()
+        .map(|f| match &f.value {
+            Either::A(s) if contents => Some(std::borrow::Cow::Owned(revision(s.as_bytes()))),
+            Either::A(s) => Some(std::borrow::Cow::Borrowed(s.as_str())),
+            Either::B(_) => None,
+        })
+        .collect();
+    let paths = files
+        .iter()
+        .zip(&digests)
+        .map(|(f, d)| (f.path.as_str(), d.as_deref()))
+        .collect();
+    aicos_workspace::tree_revision(&base, paths)
+}
+
+#[napi(object)]
 pub struct WorkspaceEdit {
     pub revision: String,
     pub old_text: String,
@@ -110,4 +133,24 @@ pub fn workspace_file_revision(
             Operation::Write
         },
     })
+}
+
+#[napi]
+pub fn workspace_line_diff(
+    before: String,
+    after: String,
+    max_lines: u32,
+    max_chars: u32,
+    max_work: u32,
+    context: u32,
+) -> String {
+    aicos_workspace::diff::line_diff(
+        &before,
+        &after,
+        max_lines as usize,
+        max_chars as usize,
+        max_work as usize,
+        context as usize,
+    )
+    .to_string()
 }

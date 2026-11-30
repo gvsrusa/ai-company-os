@@ -8,7 +8,8 @@ import {
 } from '@aicos/contracts';
 import { workspaceRevision } from '../../apps/worker/src/publication.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -20,6 +21,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
 let bob: ApiClient; // owner of another tenant
@@ -40,10 +42,16 @@ const h = () => ({ 'X-Tenant-Id': tenant });
 const sha = (b: string | Buffer) => `sha256:${createHash('sha256').update(b).digest('hex')}`;
 const qs = (o: Record<string, string | number>) =>
   `?${new URLSearchParams(Object.entries(o).map(([k, v]) => [k, String(v)]))}`;
-const compare = async (run: string, q: Record<string, string | number>, c: ApiClient = alice) =>
-  RunFileComparison.parse(
-    (await c.get(`/v1/agent-runs/${run}/files/compare${qs(q)}`, h()).expect(200)).body,
-  );
+const compare = async (run: string, q: Record<string, string | number>, c: ApiClient = alice) => {
+  const path = `/v1/agent-runs/${run}/files/compare${qs(q)}`;
+  const old = await c.get(path, h()).expect(200);
+  const rust = await client(native.publicUrl, c === carol ? 'carol@alpha.test' : 'alice@alpha.test')
+    .get(path, h())
+    .expect(200);
+  expect(rust.body).toEqual(old.body);
+  expect(rust.headers.etag).toEqual(old.headers.etag);
+  return RunFileComparison.parse(rust.body);
+};
 
 async function run(t: string, company: string, project: string, task: string, agentId: string) {
   return (
@@ -96,6 +104,7 @@ async function write(
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     github: () => {
       githubBuilt += 1;
@@ -227,6 +236,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -350,8 +360,12 @@ describe('compare with previous write (ADR-0157)', () => {
   });
 
   it('validates the query', async () => {
-    const bad = (q: string) =>
-      alice.get(`/v1/agent-runs/${runs.repair}/files/compare${q}`, h()).expect(400);
+    const bad = async (q: string) => {
+      const path = `/v1/agent-runs/${runs.repair}/files/compare${q}`;
+      const legacy = await alice.get(path, h()).expect(400);
+      const rust = await client(native.publicUrl, 'alice@alpha.test').get(path, h()).expect(400);
+      expect(rust.body.errors).toEqual(legacy.body.errors);
+    };
     await bad('');
     await bad(`?path=${encodeURIComponent(P)}`);
     await bad(`?path=${encodeURIComponent(P)}&seq=-1`);
@@ -361,16 +375,18 @@ describe('compare with previous write (ADR-0157)', () => {
   });
 
   it('an auditor reads it; another tenant’s run is not found; a non-member is refused', async () => {
+    const reader = client(native.publicUrl, 'alice@alpha.test');
+    const outsider = client(native.publicUrl, 'bob@beta.test');
     expect((await compare(runs.repair!, { path: P, seq: 4 }, carol)).state).toBe('compared');
     const q = qs({ path: P, seq: 4 });
-    await alice.get(`/v1/agent-runs/${runs.foreign}/files/compare${q}`, h()).expect(404);
-    await bob
+    await reader.get(`/v1/agent-runs/${runs.foreign}/files/compare${q}`, h()).expect(404);
+    await outsider
       .get(`/v1/agent-runs/${runs.repair}/files/compare${q}`, { 'X-Tenant-Id': bobTenant })
       .expect(404);
-    const r = await bob.get(`/v1/agent-runs/${runs.repair}/files/compare${q}`, h());
+    const r = await outsider.get(`/v1/agent-runs/${runs.repair}/files/compare${q}`, h());
     expect([403, 404]).toContain(r.status);
     expect(r.body.diff).toBeUndefined();
-    await alice.get(`/v1/agent-runs/${randomUUID()}/files/compare${q}`, h()).expect(404);
+    await reader.get(`/v1/agent-runs/${randomUUID()}/files/compare${q}`, h()).expect(404);
   });
 
   it('opening a comparison makes no worker, pool, provider or GitHub call', async () => {

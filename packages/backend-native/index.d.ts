@@ -63,6 +63,11 @@ export function renderMetricGauges(
 ): string;
 
 export function workspaceRevision(bytes: Buffer): string;
+export function workspaceTreeRevision(
+  base: string,
+  files: { path: string; value: string | null }[],
+  contents: boolean,
+): string;
 export function editWorkspaceText(
   before: Buffer,
   request: { revision: string; oldText: string; newText: string; start: number | null },
@@ -112,3 +117,12 @@ export function verifyWorkEnvelope(
   key: string,
   now: number,
 ): { runId: string; tenantId: string; exp: number };
+
+export function workspaceLineDiff(
+  before: string,
+  after: string,
+  maxLines: number,
+  maxChars: number,
+  maxWork: number,
+  context: number,
+): string;

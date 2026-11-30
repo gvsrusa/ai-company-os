@@ -65,7 +65,11 @@ pub async fn headers(mut req: Request, next: Next) -> Response {
         None
     };
     let mut res = next.run(req).await;
-    if res.status().is_success()
+    if res
+        .extensions()
+        .get::<crate::resources::artifacts::RawArtifact>()
+        .is_none()
+        && res.status().is_success()
         && let Some(query) = conditional.as_ref().and_then(|v| v.to_str().ok())
         && let Some(etag) = res
             .headers()
@@ -91,8 +95,10 @@ pub async fn headers(mut req: Request, next: Next) -> Response {
         "x-request-id",
         HeaderValue::from_str(&id).expect("UUID is a header value"),
     );
+    headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
     for (key, value) in [
-        ("cache-control", "no-store"),
         ("x-content-type-options", "nosniff"),
         ("referrer-policy", "no-referrer"),
     ] {

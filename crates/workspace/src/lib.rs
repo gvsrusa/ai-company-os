@@ -1,4 +1,5 @@
 //! Revision-checked text changes shared by hosted execution, private pools and result verification.
+pub mod diff;
 pub mod file;
 use memchr::memmem::Finder;
 use ring::digest::{SHA256, digest};
@@ -8,6 +9,26 @@ pub const MAX_FILE_BYTES: usize = 200_000;
 pub fn revision(bytes: &[u8]) -> String {
     format!("sha256:{}", hex::encode(digest(&SHA256, bytes)))
 }
+/// Workspace state bound to a test report or a publication. Historical workers sort paths
+/// by UTF-16 code units. A deleted path participates as the literal "absent".
+pub fn tree_revision(base: &str, mut files: Vec<(&str, Option<&str>)>) -> String {
+    files.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
+    let mut hash = ring::digest::Context::new(&SHA256);
+    hash.update(b"base ");
+    hash.update(base.as_bytes());
+    hash.update(b"\n");
+    for (path, digest) in files {
+        hash.update(path.as_bytes());
+        hash.update(b"\0");
+        let content = digest
+            .map(|s| s.strip_prefix("sha256:").unwrap_or(s))
+            .unwrap_or("absent");
+        hash.update(content.as_bytes());
+        hash.update(b"\n");
+    }
+    format!("sha256:{}", hex::encode(hash.finish()))
+}
+
 pub struct Edit<'a> {
     pub revision: &'a str,
     pub old_text: &'a str,

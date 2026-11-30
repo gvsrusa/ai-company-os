@@ -26,6 +26,7 @@ dependencies = [
  "aicos-postgres",
  "aicos-stop-reports",
  "aicos-vault",
+ "aicos-workspace",
  "anyhow",
  "async-compression",
  "axum",

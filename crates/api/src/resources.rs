@@ -1,3 +1,4 @@
+pub mod artifacts;
 pub mod catalog;
 mod change;
 mod input;
@@ -38,6 +39,7 @@ fn uuid_param(name: &'static str, value: &str) -> Result<String, Problem> {
         "companyId" => "companyId must be a UUID",
         "departmentId" => "departmentId must be a UUID",
         "productId" => "productId must be a UUID",
+        "artifactId" => "artifactId must be a UUID",
         "applicationId" => "applicationId must be a UUID",
         "interfaceId" => "interfaceId must be a UUID",
         "versionId" => "versionId must be a UUID",

@@ -3,7 +3,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { InvitationCreated, RunFilesWritten, Task } from '@aicos/contracts';
 import { workspaceRevision } from '../../apps/worker/src/publication.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -16,6 +17,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
 let bob: ApiClient; // owner of another tenant
@@ -32,8 +34,16 @@ const V3 = 'export const greet = (n: string) => `héllo ${n}`;\n';
 
 const h = () => ({ 'X-Tenant-Id': tenant });
 const sha = (b: string | Buffer) => `sha256:${createHash('sha256').update(b).digest('hex')}`;
-const files = async (run: string, q = '', c: ApiClient = alice) =>
-  RunFilesWritten.parse((await c.get(`/v1/agent-runs/${run}/files${q}`, h()).expect(200)).body);
+const files = async (run: string, q = '', c: ApiClient = alice) => {
+  const path = `/v1/agent-runs/${run}/files${q}`;
+  const old = await c.get(path, h()).expect(200);
+  const rust = await client(native.publicUrl, c === carol ? 'carol@alpha.test' : 'alice@alpha.test')
+    .get(path, h())
+    .expect(200);
+  expect(rust.body).toEqual(old.body);
+  expect(rust.headers.etag).toEqual(old.headers.etag);
+  return RunFilesWritten.parse(rust.body);
+};
 
 async function agent(t: string, company: string, by: string) {
   return (
@@ -105,6 +115,7 @@ async function write(runId: string, seq: number, tool: string, path: string, con
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     github: () => {
       githubBuilt += 1;
@@ -248,6 +259,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -346,14 +358,51 @@ describe('files written (ADR-0152)', () => {
     expect((await files(runs.silent!)).upTo).toBeNull();
   });
 
+  it('serves exact artifact bytes, cache headers and owner-only CSV downloads across implementations', async () => {
+    const reader = client(native.publicUrl, 'alice@alpha.test');
+    const exports = await db.su.query<{ id: string }>(
+      `INSERT INTO artifacts(tenant_id,company_id,kind,content_type,sha256,size_bytes,bytes)
+      VALUES($1,$2,'data_export','text/csv; charset=utf-8',$3,3,$4) RETURNING id`,
+      [tenant, p.company, sha('a,b'), Buffer.from('a,b')],
+    );
+    const csv = exports.rows[0]!.id.toUpperCase();
+    for (const id of [ids.v1!, csv]) {
+      const path = `/v1/artifacts/${id}`;
+      const old = await alice.get(path, h()).expect(200);
+      for (const conditional of [{}, { 'If-None-Match': old.headers.etag }]) {
+        const headers = { ...h(), ...conditional } as Record<string, string>;
+        const incumbent = await alice.get(path, headers).expect(200);
+        const rust = await reader.get(path, headers).expect(incumbent.status);
+        expect(rust.text).toEqual(incumbent.text);
+        for (const key of [
+          'content-type',
+          'content-disposition',
+          'cache-control',
+          'etag',
+          'content-security-policy',
+          'x-content-type-options',
+        ])
+          expect(rust.headers[key]).toEqual(incumbent.headers[key]);
+      }
+    }
+    await client(native.publicUrl, 'carol@alpha.test').get(`/v1/artifacts/${csv}`, h()).expect(404);
+    await client(native.publicUrl, 'bob@beta.test')
+      .get(`/v1/artifacts/${ids.v3}`, { 'X-Tenant-Id': bobTenant })
+      .expect(404);
+  });
+
   it('an auditor reads it; another tenant’s run is not found; a non-member is refused', async () => {
+    const reader = client(native.publicUrl, 'alice@alpha.test');
+    const outsider = client(native.publicUrl, 'bob@beta.test');
     expect((await files(runs.worked!, '', carol)).files[0]!.versionCount).toBe(3);
-    await alice.get(`/v1/agent-runs/${runs.foreign}/files`, h()).expect(404);
-    await bob.get(`/v1/agent-runs/${runs.worked}/files`, { 'X-Tenant-Id': bobTenant }).expect(404);
-    const r = await bob.get(`/v1/agent-runs/${runs.worked}/files`, h());
+    await reader.get(`/v1/agent-runs/${runs.foreign}/files`, h()).expect(404);
+    await outsider
+      .get(`/v1/agent-runs/${runs.worked}/files`, { 'X-Tenant-Id': bobTenant })
+      .expect(404);
+    const r = await outsider.get(`/v1/agent-runs/${runs.worked}/files`, h());
     expect([403, 404]).toContain(r.status);
     expect(r.body.files).toBeUndefined();
-    await alice.get(`/v1/agent-runs/${randomUUID()}/files`, h()).expect(404);
+    await reader.get(`/v1/agent-runs/${randomUUID()}/files`, h()).expect(404);
     // Another tenant cannot open this run's artifact either.
     await bob.get(`/v1/artifacts/${ids.v3}`, { 'X-Tenant-Id': bobTenant }).expect(404);
   });
