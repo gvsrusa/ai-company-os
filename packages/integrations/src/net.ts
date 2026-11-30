@@ -128,6 +128,9 @@ export interface GuardedRequest {
 }
 
 let transport: NativeOutboundTransport | undefined;
+export function outboundTransport(): NativeOutboundTransport {
+  return (transport ??= new NativeOutboundTransport(getCACertificates('default')));
+}
 
 /**
  * Performs one HTTP(S) request under the network policy. Never follows redirects (a 3xx is
@@ -167,8 +170,7 @@ export async function guardedRequest(req: GuardedRequest): Promise<GuardedRespon
     }
     remaining = Math.max(0, Math.ceil(timeoutMs - (performance.now() - started)));
   }
-  transport ??= new NativeOutboundTransport(getCACertificates('default'));
-  const res = await transport.send({
+  const res = await outboundTransport().send({
     url: u.href,
     method: req.method,
     headers: Object.entries(req.headers ?? {}).map(([name, value]) => ({ name, value })),

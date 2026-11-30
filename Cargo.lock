@@ -69,10 +69,13 @@ name = "aicos-integrations"
 version = "0.1.0"
 dependencies = [
  "aicos-outbound",
+ "hex",
  "native-tls",
  "percent-encoding",
  "postgres-native-tls",
+ "ring",
  "ryu-js",
+ "subtle",
  "tokio",
  "tokio-postgres",
  "url",

@@ -1,6 +1,8 @@
 //! Read-only PostgreSQL integrations. Each session connects to a policy-checked address.
 mod credentials;
 pub mod data;
+pub mod events;
+pub mod rest;
 use aicos_outbound::{
     Failure as NetworkFailure,
     policy::{Class, Policy, classify},

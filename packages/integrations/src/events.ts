@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { signIntegrationEvent, verifyIntegrationEvent } from '@aicos/backend-native';
 
 /**
  * Signed event delivery (INT-012, ADR-0036). A subscriber verifies
@@ -15,11 +15,11 @@ export const EVENT_HEADERS = {
 } as const;
 
 export function signEvent(rawBody: Uint8Array | string, timestamp: number, secret: string): string {
-  const mac = createHmac('sha256', secret)
-    .update(`${timestamp}.`)
-    .update(typeof rawBody === 'string' ? Buffer.from(rawBody) : rawBody)
-    .digest('hex');
-  return `sha256=${mac}`;
+  return signIntegrationEvent(
+    typeof rawBody === 'string' ? Buffer.from(rawBody) : rawBody,
+    timestamp,
+    secret,
+  );
 }
 
 /** Receiver-side check: signature over timestamp + raw body, timestamp within the tolerance. */
@@ -29,13 +29,12 @@ export function verifyEventSignature(
   secret: string,
   opts: { toleranceSeconds?: number; now?: number } = {},
 ): boolean {
-  const { signature, timestamp } = headers;
-  if (!signature || !/^sha256=[0-9a-f]{64}$/.test(signature)) return false;
-  if (!timestamp || !/^[0-9]{1,12}$/.test(timestamp)) return false;
-  const ts = Number(timestamp);
-  const now = opts.now ?? Math.floor(Date.now() / 1000);
-  if (Math.abs(now - ts) > (opts.toleranceSeconds ?? 300)) return false;
-  const expected = Buffer.from(signEvent(rawBody, ts, secret));
-  const given = Buffer.from(signature);
-  return expected.length === given.length && timingSafeEqual(expected, given);
+  return verifyIntegrationEvent(
+    typeof rawBody === 'string' ? Buffer.from(rawBody) : rawBody,
+    headers.signature,
+    headers.timestamp,
+    secret,
+    opts.now ?? Math.floor(Date.now() / 1000),
+    opts.toleranceSeconds ?? 300,
+  );
 }

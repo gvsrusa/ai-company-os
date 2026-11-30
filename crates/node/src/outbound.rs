@@ -97,7 +97,7 @@ pub struct OutboundReply {
     pub message: Option<String>,
 }
 #[napi]
-pub struct NativeOutboundTransport(Transport);
+pub struct NativeOutboundTransport(pub(crate) Transport);
 #[napi]
 impl NativeOutboundTransport {
     #[napi(constructor)]

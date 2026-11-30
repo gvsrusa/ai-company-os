@@ -1,3 +1,4 @@
+pub mod integrations;
 pub mod metrics;
 pub mod model_http;
 pub mod outbound;

@@ -1,3 +1,4 @@
+import { createHash, createHmac } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { gzipSync } from 'node:zlib';
 import type { AddressInfo } from 'node:net';
@@ -267,7 +268,7 @@ describe('scoped REST', () => {
     });
     expect(r.status).toBe(200);
     expect(JSON.parse(r.body)).toEqual({ ok: '/api/v1/orders/9' });
-    expect(r.sha256).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(r.sha256).toBe(`sha256:${createHash('sha256').update(r.body).digest('hex')}`);
     const last = seen.at(-1)!;
     expect(last).toMatchObject({ method: 'POST', body: '{"qty":2}', auth: 'Bearer tok-123456' });
   });
@@ -346,6 +347,18 @@ describe('MCP client', () => {
 
 describe('event signatures', () => {
   const body = '{"id":"e1"}';
+  it('interoperates with an independent signer on raw binary slices and canonical timestamps', () => {
+    const raw = Uint8Array.from([64, 0, 255, 193, 0, 42]).subarray(1, 5);
+    const secret = 'fixture-π';
+    const sig = 'sha256=' + createHmac('sha256', secret).update('147.').update(raw).digest('hex');
+    expect(signEvent(raw, 147, secret)).toBe(sig);
+    expect(
+      verifyEventSignature(raw, { signature: sig, timestamp: '00147' }, secret, { now: 447 }),
+    ).toBe(true);
+    expect(
+      verifyEventSignature(raw, { signature: sig, timestamp: '00147' }, secret, { now: 448 }),
+    ).toBe(false);
+  });
   it('verifies at the receiver and rejects tampering, wrong secrets and stale timestamps', () => {
     const ts = 1_800_000_000;
     const sig = signEvent(body, ts, 'whsec-0123456789');

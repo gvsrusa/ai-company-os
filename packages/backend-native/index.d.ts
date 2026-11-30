@@ -236,3 +236,52 @@ export class NativeReadonlyPostgres {
 }
 
 export function integrationCsv(rows: string[][]): string;
+
+export function signIntegrationEvent(body: Uint8Array, timestamp: number, secret: string): string;
+export function verifyIntegrationEvent(
+  body: Uint8Array,
+  signature: string | undefined,
+  timestamp: string | undefined,
+  secret: string,
+  now: number,
+  tolerance: number,
+): boolean;
+
+interface NativeRestReply {
+  status: number;
+  contentType?: string;
+  body: string;
+  sha256: string;
+  truncated: boolean;
+  host?: string;
+  failure?: 'refused' | 'transient' | 'overflow' | 'credential' | 'url';
+  message?: string;
+}
+export class NativeScopedCall {
+  constructor(
+    base: string,
+    globs: string[],
+    method: string,
+    path: string,
+    query: { key: string; value: string }[],
+  );
+  readonly url: string;
+  send(
+    transport: NativeOutboundTransport,
+    options: {
+      allowLoopback: boolean;
+      allowPrivate: boolean;
+      token: string | null;
+      json?: string;
+      hasJson: boolean;
+      timeoutMs: number;
+    },
+  ): Promise<NativeRestReply>;
+}
+export function probeRestConnection(
+  transport: NativeOutboundTransport,
+  base: string,
+  allowLoopback: boolean,
+  allowPrivate: boolean,
+  token: string | null,
+): Promise<NativeRestReply>;
