@@ -1,5 +1,6 @@
 pub mod metrics;
 pub mod model_http;
+pub mod push;
 pub mod runner;
 pub mod stop_reports;
 pub mod workspace;

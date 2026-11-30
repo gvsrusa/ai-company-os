@@ -113,6 +113,7 @@ pub async fn headers(mut req: Request, next: Next) -> Response {
 pub enum Problem {
     Unauthorized,
     PoolUnauthorized,
+    PushDisabled,
     Missing,
     Internal,
     Unavailable,
@@ -163,6 +164,11 @@ impl Problem {
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal_error",
                 "An unexpected error occurred.",
+            ),
+            Self::PushDisabled => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "push_not_configured",
+                "Browser notifications are not set up on this deployment (no VAPID keys).",
             ),
             Self::StoreDisabled => (
                 StatusCode::SERVICE_UNAVAILABLE,

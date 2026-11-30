@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { pushEndpointDigest } from '@aicos/backend-native';
 import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely } from 'kysely';
 import type { z } from 'zod';
@@ -36,8 +36,7 @@ interface Row {
  * ADR-0141: SHA-256 of the endpoint, base64url. The browser holding the endpoint computes the same
  * digest to mark "this browser"; the list itself never carries endpoint URLs.
  */
-export const endpointDigest = (endpoint: string) =>
-  createHash('sha256').update(endpoint, 'utf8').digest('base64url');
+export const endpointDigest = pushEndpointDigest;
 
 const toSub = (r: Row): Sub => ({
   id: r.id,
@@ -223,6 +222,11 @@ export class NotificationsService {
         'Browser notifications are not set up on this deployment (no VAPID keys).',
       );
     return withTenantTx(this.db, scope, async (trx) => {
+      // Serialize subscriptions for this person across both API runtimes so concurrent
+      // browsers cannot both consume the last available slot.
+      await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`push:${scope.tenantId}:${scope.userId}`}::text, 0))`.execute(
+        trx,
+      );
       const existing = await trx
         .selectFrom('push_subscriptions')
         .select('id')

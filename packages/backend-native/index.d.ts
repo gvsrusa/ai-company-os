@@ -151,3 +151,30 @@ interface NativeModelCall {
     failure?: 'aborted' | 'not_sent' | 'unknown';
   }>;
 }
+
+interface NativeVapid {
+  readonly publicKey: string;
+  readonly subject: string;
+  authorization(endpoint: string, now: number): string;
+}
+export function loadPushVapid(
+  publicKey: string,
+  privateKey: string,
+  subject: string,
+): NativeVapid | null;
+export function encryptPushPayload(
+  plaintext: Buffer,
+  point: string,
+  auth: string,
+  salt?: Buffer,
+  sender?: Buffer,
+): Buffer;
+
+export function pushDeliveryState(
+  status: string,
+  attempts: number,
+  retry: boolean,
+  response: number | null,
+  reason: string | null,
+): string;
+export function pushEndpointDigest(endpoint: string): string;

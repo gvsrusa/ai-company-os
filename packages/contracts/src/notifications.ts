@@ -1,3 +1,4 @@
+import explanations from './push-delivery-explanations.json' with { type: 'json' };
 import { z } from 'zod';
 import { Timestamp, Uuid } from './common.js';
 import type { WorkQueueLink } from './operations.js';
@@ -214,29 +215,10 @@ export const PushDeliveryState = z.enum([
 ]);
 
 /** ADR-0142: the plain-language sentence for each delivery state (shared by API and web). */
-export const PUSH_DELIVERY_EXPLANATION: Record<z.infer<typeof PushDeliveryState>, string> = {
-  accepted:
-    'Accepted by the push service. Whether the browser then showed it depends on the browser and the device.',
-  waiting: 'Waiting to be sent; not attempted yet.',
-  retry_scheduled: 'The push service asked to try again later; a retry is scheduled.',
-  retries_exhausted:
-    'The push service kept asking to try again later; it was not delivered before the retries ran out.',
-  rejected: 'Refused by the push service; not retried.',
-  network_uncertain:
-    'The connection to the push service failed; it may or may not have arrived, so it was not retried.',
-  skipped_work_moved:
-    'Skipped because the work moved: by sending time it was handled, reassigned or superseded.',
-  skipped_already_alerted: 'Skipped because this browser was already alerted about the same work.',
-  skipped_kind_off: 'Skipped because this kind of notification was turned off for this browser.',
-  skipped_already_seen:
-    'Skipped because you had already marked that answer seen, on this or another device.',
-  skipped_expired: 'Skipped because it waited more than an hour to be sent and was no longer news.',
-  skipped_not_member: 'Skipped because you were not an active member of this organization then.',
-  skipped_device_paused:
-    'Skipped because this browser was paused then. The work itself stays in My Work; resuming does not resend it.',
-  skipped_not_configured: 'Skipped because browser notifications were not set up on the server.',
-  skipped: 'Skipped; it was not sent.',
-};
+export const PUSH_DELIVERY_EXPLANATION: Record<
+  z.infer<typeof PushDeliveryState>,
+  string
+> = explanations;
 
 /** ADR-0142: a browser's most recent recorded delivery (null on the device: no recorded attempt). */
 export const PushLastDelivery = z

@@ -1,7 +1,8 @@
+import { pushDeliveryState } from '@aicos/backend-native';
 import type { z } from 'zod';
 import {
   PUSH_DELIVERY_EXPLANATION,
-  type PushDeliveryState,
+  PushDeliveryState,
   type PushLastDelivery,
 } from '@aicos/contracts';
 import type { PushKind } from '@aicos/database';
@@ -22,50 +23,13 @@ export interface DeliveryRow {
   last_attempt_at: Date | null;
 }
 
-/**
- * The sender's recorded skip reasons (push.sender.ts) by what they mean to the subscriber. Any
- * reason not listed here is reported as a plain `skipped`: the stored text is never returned.
- */
-const SKIP = new Map<string, State>(
-  Object.entries({
-    'kind turned off': 'skipped_kind_off',
-    'expired before sending': 'skipped_expired',
-    'not an active member': 'skipped_not_member',
-    'push is not configured': 'skipped_not_configured',
-    'not actionable by the subscriber': 'skipped_work_moved',
-    'its episode is no longer current': 'skipped_work_moved',
-    'a later verification episode replaced it': 'skipped_work_moved',
-    'superseded by the takeover alert': 'skipped_work_moved',
-    'the suspension it hands over no longer applies': 'skipped_work_moved',
-    'already alerted for this episode': 'skipped_already_alerted',
-    'already alerted for this review': 'skipped_already_alerted',
-    // ADR-0178: the reviewer marked that answer seen before it was sent.
-    'already seen': 'skipped_already_seen',
-    // ADR-0193: the subscriber had paused this browser at sending time.
-    'device paused': 'skipped_device_paused',
-  } satisfies Record<string, State>),
-);
-/** The push service's explicit "try again later" answers (ADR-0109). */
-const TRANSIENT = new Set([429, 503]);
-
 /** ADR-0142: the allowlisted state of one delivery. */
 export function deliveryState(
   r: Pick<DeliveryRow, 'status' | 'reason' | 'response_status' | 'attempts' | 'not_before'>,
 ): State {
-  switch (r.status) {
-    case 'sent':
-      return 'accepted';
-    case 'pending':
-      return r.attempts > 0 && r.not_before ? 'retry_scheduled' : 'waiting';
-    case 'skipped':
-      return (r.reason !== null && SKIP.get(r.reason)) || 'skipped';
-    case 'failed':
-      if (r.response_status === null) return 'network_uncertain';
-      return TRANSIENT.has(r.response_status) ? 'retries_exhausted' : 'rejected';
-    case 'gone':
-      // The subscription (and so this row) is deleted in the same transaction; not reachable.
-      return 'rejected';
-  }
+  return PushDeliveryState.parse(
+    pushDeliveryState(r.status, r.attempts, r.not_before !== null, r.response_status, r.reason),
+  );
 }
 
 /** ADR-0142: one delivery as its subscriber sees it; no reason text, endpoint or record. */

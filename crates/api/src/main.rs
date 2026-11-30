@@ -18,6 +18,7 @@ use tokio::net::TcpListener;
 
 #[derive(Clone)]
 struct App {
+    push_public_key: Option<Arc<str>>,
     pools: Arc<resources::pool::Access>,
     keyring: Option<Arc<aicos_vault::Keyring>>,
     local_git_root: Option<Arc<str>>,
@@ -100,7 +101,13 @@ async fn main() -> Result<()> {
             |key| env::var(key).ok(),
         )?))
     };
+    let push = aicos_push::Vapid::load(
+        &env::var("VAPID_PUBLIC_KEY").unwrap_or_default(),
+        &env::var("VAPID_PRIVATE_KEY").unwrap_or_default(),
+        &env::var("VAPID_SUBJECT").unwrap_or_default(),
+    )?;
     let state = App {
+        push_public_key: push.map(|key| Arc::from(key.public_key)),
         pools: Arc::new(resources::pool::Access::from_env()?),
         keyring,
         local_git_root: root.filter(|_| local_git_enabled).map(Arc::from),
@@ -265,6 +272,7 @@ async fn main() -> Result<()> {
             get(resources::profiles::read).put(resources::profiles::update),
         )
         .merge(resources::pool::router())
+        .merge(resources::notifications::router())
         .route(
             "/v1/artifacts/{artifact_id}",
             get(resources::artifacts::read),

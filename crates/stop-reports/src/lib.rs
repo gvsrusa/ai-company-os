@@ -14,7 +14,11 @@ use std::{
 use uuid::Uuid;
 
 pub fn valid_report_timestamp(s: &str) -> bool {
-    timestamp(s).is_ok()
+    report_timestamp_millis(s).is_some()
+}
+
+pub fn report_timestamp_millis(s: &str) -> Option<i64> {
+    timestamp(s).ok()
 }
 
 pub struct Store {

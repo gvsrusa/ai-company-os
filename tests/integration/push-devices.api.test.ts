@@ -1,4 +1,4 @@
-import { createECDH, createHash } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { pino } from 'pino';
 import pg from 'pg';
@@ -9,8 +9,14 @@ import { createOutboxRelay } from '../../apps/worker/src/relay.js';
 import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
 import { WorkQueueService } from '../../apps/api/src/operations/work-queue.service.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
-import { browser, startPushReceiver, type PushReceiver } from '../support/push-receiver.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import {
+  browser,
+  pushTestEnv,
+  startPushReceiver,
+  type PushReceiver,
+} from '../support/push-receiver.js';
 
 /**
  * ADR-0141 "My notification devices": a person lists, names and revokes any of their own push
@@ -23,6 +29,8 @@ import { browser, startPushReceiver, type PushReceiver } from '../support/push-r
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let taskOwner: ApiClient;
 let relayDb: Kysely<DB>;
 let push: PushReceiver;
 let alice: ApiClient; // owner: creates tasks
@@ -88,7 +96,7 @@ const hits = (name: string) => push.seen.filter((s) => s.path === `/${name}`);
 async function reviewForDave(title: string) {
   const id = Task.parse(
     (
-      await alice
+      await taskOwner
         .post(`/v1/projects/${project}/tasks`, { title, reviewerUserId: daveId }, h)
         .expect(201)
     ).body,
@@ -111,21 +119,15 @@ async function reviewForDave(title: string) {
 
 beforeAll(async () => {
   push = await startPushReceiver();
-  const vapid = createECDH('prime256v1');
-  vapid.generateKeys();
+  const env = pushTestEnv();
   db = await createTestDatabase();
-  api = await startApi(db, {
-    env: {
-      VAPID_PUBLIC_KEY: vapid.getPublicKey().toString('base64url'),
-      VAPID_PRIVATE_KEY: vapid.getPrivateKey().toString('base64url'),
-      VAPID_SUBJECT: 'mailto:ops@example.test',
-      ALLOW_LOOPBACK_INTEGRATION_TARGETS: 'true',
-    },
-  });
+  api = await startApi(db, { env });
+  native = await startNative(db.runtimeUrl, env);
+  taskOwner = await api.as('alice@alpha.test');
   relayDb = createDb(db.runtimeUrl, { max: 2 });
-  alice = await api.as('alice@alpha.test');
-  dave = await api.as('dave@alpha.test');
-  bob = await api.as('bob@beta.test');
+  alice = client(native.publicUrl, 'alice@alpha.test');
+  dave = client(native.publicUrl, 'dave@alpha.test');
+  bob = client(native.publicUrl, 'bob@beta.test');
   tenant = await createTenant(alice, 'push-devices');
   bobTenant = await createTenant(bob, 'push-devices-bob');
   h = { 'X-Tenant-Id': tenant };
@@ -147,6 +149,7 @@ beforeAll(async () => {
   await drain();
 }, 120_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await relayDb?.destroy();
   await api?.close();
   await db?.drop();
@@ -276,12 +279,20 @@ describe('revoking another of my browsers', () => {
 
   it('recovers a slot at the 20-browser cap', async () => {
     const ids: string[] = [];
-    for (let i = 0; i < 20; i += 1) ids.push(await subscribe(`cap${i}`));
+    for (let i = 0; i < 19; i += 1) ids.push(await subscribe(`cap${i}`));
     const extra = {
       endpoint: 'https://push.example.test/cap-extra',
       keys: dv.keys,
       kinds: ['task_review'],
     };
+    // The incumbent and Rust servers share the last slot in a rolling deployment.
+    const previous = await api.as('dave@alpha.test');
+    const race = await Promise.all(
+      [dave, previous].map((c, i) =>
+        c.post('/v1/me/push-subscriptions', { ...extra, endpoint: extra.endpoint + i }, h),
+      ),
+    );
+    expect(race.map((r) => r.status).sort()).toEqual([201, 409]);
     const full = await dave.post('/v1/me/push-subscriptions', extra, h).expect(409);
     expect(full.body).toMatchObject({ code: 'conflict' });
     expect(full.body.detail).toMatch(/My notification devices/);

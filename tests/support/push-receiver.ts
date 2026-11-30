@@ -8,6 +8,17 @@ import type { AddressInfo } from 'node:net';
  * browser key pair that decrypts what it receives (RFC 8291 aes128gcm, one record).
  */
 
+export function pushTestEnv() {
+  const vapid = createECDH('prime256v1');
+  vapid.generateKeys();
+  return {
+    VAPID_PUBLIC_KEY: vapid.getPublicKey().toString('base64url'),
+    VAPID_PRIVATE_KEY: vapid.getPrivateKey().toString('base64url'),
+    VAPID_SUBJECT: 'mailto:ops@example.test',
+    ALLOW_LOOPBACK_INTEGRATION_TARGETS: 'true',
+  };
+}
+
 export function browser() {
   const ecdh = createECDH('prime256v1');
   ecdh.generateKeys();

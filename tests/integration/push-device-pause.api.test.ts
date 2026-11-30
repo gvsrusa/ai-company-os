@@ -1,4 +1,3 @@
-import { createECDH } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { pino } from 'pino';
 import type { Kysely } from 'kysely';
@@ -15,9 +14,11 @@ import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
 import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import {
   browser,
+  pushTestEnv,
   startPushReceiver,
   type Browser,
   type PushReceiver,
@@ -34,6 +35,8 @@ import {
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let taskOwner: ApiClient;
 let relayDb: Kysely<DB>;
 let push: PushReceiver;
 let alice: ApiClient; // owner: creates tasks, hands reviews over
@@ -128,7 +131,7 @@ const version = async (id: string) =>
 async function handoffToDave(title: string) {
   const id = Task.parse(
     (
-      await alice
+      await taskOwner
         .post(`/v1/projects/${project}/tasks`, { title, reviewerUserId: ids.carol }, h)
         .expect(201)
     ).body,
@@ -146,7 +149,7 @@ async function handoffToDave(title: string) {
     [tenant, id, JSON.stringify({ taskId: id, to: 'in_review' })],
   );
   await settle(); // Carol's own review alert (she has no device here)
-  await alice
+  await taskOwner
     .patch(
       `/v1/tasks/${id}`,
       { reviewerUserId: ids.dave },
@@ -159,22 +162,16 @@ async function handoffToDave(title: string) {
 
 beforeAll(async () => {
   push = await startPushReceiver();
-  const vapid = createECDH('prime256v1');
-  vapid.generateKeys();
+  const env = pushTestEnv();
   db = await createTestDatabase();
-  api = await startApi(db, {
-    env: {
-      VAPID_PUBLIC_KEY: vapid.getPublicKey().toString('base64url'),
-      VAPID_PRIVATE_KEY: vapid.getPrivateKey().toString('base64url'),
-      VAPID_SUBJECT: 'mailto:ops@example.test',
-      ALLOW_LOOPBACK_INTEGRATION_TARGETS: 'true',
-    },
-  });
+  api = await startApi(db, { env });
+  native = await startNative(db.runtimeUrl, env);
+  taskOwner = await api.as('alice@alpha.test');
   relayDb = createDb(db.runtimeUrl, { max: 2 });
-  alice = await api.as('alice@alpha.test');
-  carol = await api.as('carol@alpha.test');
-  dave = await api.as('dave@alpha.test');
-  bob = await api.as('bob@beta.test');
+  alice = client(native.publicUrl, 'alice@alpha.test');
+  carol = client(native.publicUrl, 'carol@alpha.test');
+  dave = client(native.publicUrl, 'dave@alpha.test');
+  bob = client(native.publicUrl, 'bob@beta.test');
   tenant = await createTenant(alice, 'push-pause');
   bobTenant = await createTenant(bob, 'push-pause-other');
   h = { 'X-Tenant-Id': tenant };
@@ -202,6 +199,7 @@ beforeAll(async () => {
   await drain();
 }, 120_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await relayDb?.destroy();
   await api?.close();
   await db?.drop();
@@ -245,7 +243,9 @@ describe('pausing one of two devices (ADR-0193)', () => {
     });
     expect(list.find((d) => d.id === phone.id)?.pausedUntil).toBeNull();
     // The review stays actionable in Dave's queue.
-    expect((await queue(dave)).some((i) => i.record.id === taskId)).toBe(true);
+    expect((await queue(await api.as('dave@alpha.test'))).some((i) => i.record.id === taskId)).toBe(
+      true,
+    );
   });
 
   it('tells a paused skip from a refused send in the same handoff', async () => {
