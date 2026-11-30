@@ -298,6 +298,7 @@ async fn main() -> Result<()> {
         .merge(resources::objectives::router())
         .merge(resources::task_dependencies::router())
         .merge(resources::project_insights::router())
+        .merge(resources::requirements::router())
         .merge(resources::merge_mode::router())
         .merge(resources::pool::router())
         .merge(resources::notifications::router())

@@ -493,25 +493,48 @@ describe('requirements and traceability (WORK-004)', () => {
   const trace = async (id: string) =>
     RequirementTrace.parse((await carol.get(`/v1/requirements/${id}/trace`, h).expect(200)).body);
 
+  const listRequirements = async () => {
+    const path = `/v1/projects/${p.commerceProject}/requirements`;
+    const [nest, rust] = await Promise.all(
+      [carol, client(native.publicUrl, 'carol@alpha.test')].map((who) =>
+        who.get(path, h).expect(200),
+      ),
+    );
+    expect(rust.text).toBe(nest.text);
+    expect(rust.headers.etag).toBe(nest.headers.etag);
+    return RequirementList.parse(rust.body);
+  };
+
   it('numbers requirements REQ-n per project; creates are idempotent', async () => {
     r1 = Requirement.parse(
       (await create('Orders expose refunds').set('Idempotency-Key', 'req-create-0001').expect(201))
         .body,
     );
-    const replay = await create('Orders expose refunds')
+    const replay = await create(
+      'Orders expose refunds',
+      p.commerceProject,
+      client(native.publicUrl, 'dave@alpha.test'),
+    )
       .set('Idempotency-Key', 'req-create-0001')
       .expect(201);
     expect(replay.body.id).toBe(r1.id);
-    r2 = Requirement.parse((await create('Refunds are audited').expect(201)).body);
+    const rustMember = client(native.publicUrl, 'dave@alpha.test');
+    const nativeCreate = await create('Refunds are audited', p.commerceProject, rustMember)
+      .set('Idempotency-Key', 'req-create-0002')
+      .expect(201);
+    r2 = Requirement.parse(nativeCreate.body);
+    const retried = await create('Refunds are audited')
+      .set('Idempotency-Key', 'req-create-0002')
+      .expect(201);
+    expect(retried.body).toEqual(r2);
+    expect(nativeCreate.headers.etag).toBe(retried.headers.etag);
     const other = Requirement.parse(
       (await create('Insights show net revenue', p.analyticsProject).expect(201)).body,
     );
     expect([r1.key, r2.key, other.key]).toEqual(['REQ-1', 'REQ-2', 'REQ-1']);
     expect(r1).toMatchObject({ status: 'draft', version: 1, createdBy: ids.dave });
     await create('auditor', p.commerceProject, carol).expect(403);
-    const list = RequirementList.parse(
-      (await carol.get(`/v1/projects/${p.commerceProject}/requirements`, h).expect(200)).body,
-    );
+    const list = await listRequirements();
     expect(list.items.map((x) => [x.key, x.trace, x.linkCount])).toEqual([
       ['REQ-1', 'unverified', 0],
       ['REQ-2', 'unverified', 0],
@@ -519,19 +542,27 @@ describe('requirements and traceability (WORK-004)', () => {
   });
 
   it('updates with If-Match and enforces the status rules', async () => {
-    await dave.patch(`/v1/requirements/${r2.id}`, { rationale: 'x' }, h).expect(428);
-    await dave.patch(`/v1/requirements/${r2.id}`, { rationale: 'x' }, ifm(9)).expect(412);
+    const rustMember = client(native.publicUrl, 'dave@alpha.test');
+    await rustMember.patch(`/v1/requirements/${r2.id}`, { rationale: 'x' }, h).expect(428);
+    await rustMember.patch(`/v1/requirements/${r2.id}`, { rationale: 'x' }, ifm(9)).expect(412);
     await carol.patch(`/v1/requirements/${r2.id}`, { rationale: 'x' }, ifm(1)).expect(403);
     const agreed = Requirement.parse(
-      (await dave.patch(`/v1/requirements/${r2.id}`, { status: 'agreed' }, ifm(1)).expect(200))
-        .body,
+      (
+        await rustMember
+          .patch(`/v1/requirements/${r2.id}`, { status: 'agreed' }, ifm(1))
+          .expect(200)
+      ).body,
     );
     expect(agreed).toMatchObject({ status: 'agreed', version: 2 });
     // An agreed statement is frozen; going back to draft is illegal.
-    await dave.patch(`/v1/requirements/${r2.id}`, { statement: 'changed' }, ifm(2)).expect(409);
-    await dave.patch(`/v1/requirements/${r2.id}`, { status: 'draft' }, ifm(2)).expect(409);
+    await rustMember
+      .patch(`/v1/requirements/${r2.id}`, { statement: 'changed' }, ifm(2))
+      .expect(409);
+    await rustMember.patch(`/v1/requirements/${r2.id}`, { status: 'draft' }, ifm(2)).expect(409);
     // ADR-0111: superseding goes through Replace or Drop, with a reason, never a bare status.
-    await dave.patch(`/v1/requirements/${r2.id}`, { status: 'superseded' }, ifm(2)).expect(409);
+    await rustMember
+      .patch(`/v1/requirements/${r2.id}`, { status: 'superseded' }, ifm(2))
+      .expect(409);
     const superseded = Requirement.parse(
       (
         await dave
@@ -543,7 +574,7 @@ describe('requirements and traceability (WORK-004)', () => {
           .expect(200)
       ).body.requirement,
     );
-    await dave
+    await rustMember
       .patch(`/v1/requirements/${r2.id}`, { rationale: 'late' }, ifm(superseded.version))
       .expect(409);
     await dave
@@ -552,9 +583,10 @@ describe('requirements and traceability (WORK-004)', () => {
   });
 
   it('links work, refuses foreign or missing subjects, and removes links', async () => {
+    const rustMember = client(native.publicUrl, 'dave@alpha.test');
     link = RequirementLink.parse(
       (
-        await dave
+        await rustMember
           .post(
             `/v1/requirements/${r1.id}/links`,
             { subjectType: 'task', subjectId: t.schema.id },
@@ -564,27 +596,32 @@ describe('requirements and traceability (WORK-004)', () => {
           .expect(201)
       ).body,
     );
-    await dave
+    const replay = await dave
+      .post(`/v1/requirements/${r1.id}/links`, { subjectType: 'task', subjectId: t.schema.id }, h)
+      .set('Idempotency-Key', 'req-link-0001')
+      .expect(201);
+    expect(replay.body).toEqual(link);
+    await rustMember
       .post(`/v1/requirements/${r1.id}/links`, { subjectType: 'task', subjectId: t.schema.id }, h)
       .expect(409);
-    await dave
+    await rustMember
       .post(`/v1/requirements/${r1.id}/links`, { subjectType: 'task', subjectId: ids.bobTask }, h)
       .expect(404);
-    await dave
+    await rustMember
       .post(
         `/v1/requirements/${r1.id}/links`,
         { subjectType: 'interface_version', subjectId: t.schema.id },
         h,
       )
       .expect(404);
-    await dave
+    await rustMember
       .post(
         `/v1/requirements/${r1.id}/links`,
         { subjectType: 'pull_req', subjectId: t.schema.id },
         h,
       )
       .expect(400);
-    await dave
+    await rustMember
       .post(
         `/v1/requirements/${r1.id}/links`,
         { subjectType: 'pull_request', subjectId: t.schema.id },
@@ -593,7 +630,7 @@ describe('requirements and traceability (WORK-004)', () => {
       .expect(404);
     const iv = RequirementLink.parse(
       (
-        await dave
+        await rustMember
           .post(
             `/v1/requirements/${r1.id}/links`,
             { subjectType: 'interface_version', subjectId: p.ordersV1 },
@@ -603,11 +640,11 @@ describe('requirements and traceability (WORK-004)', () => {
       ).body,
     );
     await carol.delete(`/v1/requirements/${r1.id}/links/${iv.id}`, h).expect(403);
-    await dave.delete(`/v1/requirements/${r1.id}/links/${iv.id}`, h).expect(204);
-    await dave.delete(`/v1/requirements/${r1.id}/links/${iv.id}`, h).expect(404);
+    await rustMember.delete(`/v1/requirements/${r1.id}/links/${iv.id}`, h).expect(204);
+    await rustMember.delete(`/v1/requirements/${r1.id}/links/${iv.id}`, h).expect(404);
     // A link id from another requirement is not found under this one.
     const r3 = Requirement.parse((await create('Refunds are idempotent').expect(201)).body);
-    await dave.delete(`/v1/requirements/${r3.id}/links/${link.id}`, h).expect(404);
+    await rustMember.delete(`/v1/requirements/${r3.id}/links/${link.id}`, h).expect(404);
   });
 
   it('stays unverified until a linked task is accepted with evidence', async () => {
@@ -635,9 +672,7 @@ describe('requirements and traceability (WORK-004)', () => {
     expect(tr.tasks[0]?.evidenceCount).toBe(1);
     expect(tr.evidence.map((e) => [e.id, e.linkId])).toEqual([[ev, null]]);
     expect(tr.tests.map((e) => e.evidenceType)).toEqual(['provider_test']);
-    const list = RequirementList.parse(
-      (await dave.get(`/v1/projects/${p.commerceProject}/requirements`, h).expect(200)).body,
-    );
+    const list = await listRequirements();
     expect(list.items.map((x) => [x.key, x.trace, x.linkCount])).toEqual([
       ['REQ-1', 'verified', 1],
       ['REQ-2', 'unverified', 0],

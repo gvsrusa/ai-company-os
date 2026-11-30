@@ -10,7 +10,8 @@ import {
   TaskDetail,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -20,6 +21,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let nativeDave: ApiClient;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member: reviews and supersedes
 let carol: ApiClient; // auditor: reads only
@@ -48,7 +51,7 @@ const agree = async (r: Requirement) =>
   );
 const trace = async (id: string, c: ApiClient = carol) =>
   RequirementTrace.parse((await c.get(`/v1/requirements/${id}/trace`, h).expect(200)).body);
-const supersede = (id: string, version: number, body: Record<string, unknown>, c = dave) =>
+const supersede = (id: string, version: number, body: Record<string, unknown>, c = nativeDave) =>
   c.post(`/v1/requirements/${id}/supersede`, body, ifm(version));
 const replace = (id: string, version: number, statement = 'The replacement statement') =>
   supersede(id, version, { kind: 'replace', reason: 'Scope narrowed', statement });
@@ -119,6 +122,8 @@ const a = (
 beforeAll(async () => {
   db = await createTestDatabase();
   api = await startApi(db, { taskQueue: `test-req-successors-${randomUUID()}` });
+  native = await startNative(db.runtimeUrl);
+  nativeDave = client(native.publicUrl, 'dave@alpha.test');
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -158,6 +163,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -213,7 +219,12 @@ describe('superseding with a reason: negative cases first (ADR-0111)', () => {
     const before = await count();
     const results = await Promise.all([
       replace(r.id, r.version, 'First replacement'),
-      replace(r.id, r.version, 'Second replacement'),
+      supersede(
+        r.id,
+        r.version,
+        { kind: 'replace', reason: 'Scope narrowed', statement: 'Second replacement' },
+        dave,
+      ),
     ]);
     const statuses = results.map((x) => x.status).sort();
     expect(statuses[0]).toBe(200);
@@ -279,16 +290,20 @@ describe('replacing and dropping (ADR-0111)', () => {
     const receipt = (await trace(r.id)).tasks[0]!.acceptance;
     expect(receipt).not.toBeNull();
 
+    const input = {
+      kind: 'replace',
+      reason: 'Tax rules changed for EU',
+      statement: 'Totals include VAT by country',
+      rationale: 'EU rules',
+    };
+    const key = randomUUID();
     const res = RequirementSupersedeResult.parse(
-      (
-        await supersede(r.id, r.version, {
-          kind: 'replace',
-          reason: 'Tax rules changed for EU',
-          statement: 'Totals include VAT by country',
-          rationale: 'EU rules',
-        }).expect(200)
-      ).body,
+      (await supersede(r.id, r.version, input).set('Idempotency-Key', key).expect(200)).body,
     );
+    const replay = await supersede(r.id, r.version, input, dave)
+      .set('Idempotency-Key', key)
+      .expect(200);
+    expect(replay.body).toEqual(res);
     const next = res.successor!;
     expect(res.requirement).toMatchObject({
       id: r.id,

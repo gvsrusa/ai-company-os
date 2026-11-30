@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
 
 pub struct PostKey<'a> {
-    user: &'a str,
+    user: String,
     key: Option<&'a str>,
     path: &'a str,
     hash: String,
@@ -14,7 +14,7 @@ pub struct PostKey<'a> {
 impl<'a> PostKey<'a> {
     pub fn new(
         headers: &'a HeaderMap,
-        user: &'a str,
+        user: &str,
         tenant: Option<&str>,
         path: &'a str,
         body: &Value,
@@ -43,7 +43,7 @@ impl<'a> PostKey<'a> {
         let hash =
             hex::encode(ring::digest::digest(&ring::digest::SHA256, identity.as_bytes()).as_ref());
         Ok(Self {
-            user,
+            user: user.to_owned(),
             key,
             path,
             hash,
@@ -59,7 +59,7 @@ impl<'a> PostKey<'a> {
             .execute(&mut **tx)
             .await?;
         let row=sqlx::query("SELECT request_hash,status_code,response_body::text FROM idempotency_keys WHERE user_id=$1::text::uuid AND key=$2")
-            .bind(self.user).bind(key).fetch_optional(&mut **tx).await?;
+            .bind(&self.user).bind(key).fetch_optional(&mut **tx).await?;
         let Some(row) = row else { return Ok(None) };
         if row.try_get::<String, _>("request_hash")? != self.hash {
             return Err(Problem::KeyReuse);
@@ -80,10 +80,19 @@ impl<'a> PostKey<'a> {
         tx: &mut Transaction<'_, Postgres>,
         result: &Value,
     ) -> Result<(), Problem> {
+        self.store_status(tx, StatusCode::CREATED, result).await
+    }
+
+    pub async fn store_status(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        status: StatusCode,
+        result: &Value,
+    ) -> Result<(), Problem> {
         if let Some(key) = self.key {
             sqlx::query("INSERT INTO idempotency_keys (user_id,key,method,path,request_hash,status_code,response_body)
-                    VALUES ($1::text::uuid,$2,'POST',$3,$4,201,$5::text::jsonb)")
-                .bind(self.user).bind(key).bind(self.path).bind(&self.hash).bind(result.to_string()).execute(&mut **tx).await?;
+                    VALUES ($1::text::uuid,$2,'POST',$3,$4,$5,$6::text::jsonb)")
+                .bind(&self.user).bind(key).bind(self.path).bind(&self.hash).bind(i32::from(status.as_u16())).bind(result.to_string()).execute(&mut **tx).await?;
         }
         Ok(())
     }

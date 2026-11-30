@@ -16,6 +16,7 @@ pub mod pool;
 pub mod profiles;
 pub mod project_insights;
 pub mod required_checks;
+pub mod requirements;
 pub mod runs;
 pub mod secrets;
 pub mod subscriptions;
@@ -80,12 +81,14 @@ fn uuid_param(name: &'static str, value: &str) -> Result<String, Problem> {
         "artifactId" => "artifactId must be a UUID",
         "applicationId" => "applicationId must be a UUID",
         "interfaceId" => "interfaceId must be a UUID",
+        "linkId" => "linkId must be a UUID",
         "versionId" => "versionId must be a UUID",
         "runId" => "runId must be a UUID",
         "poolId" => "poolId must be a UUID",
         "jobId" => "jobId must be a UUID",
         "objectiveId" => "objectiveId must be a UUID",
         "requestId" => "requestId must be a UUID",
+        "requirementId" => "requirementId must be a UUID",
         "repositoryId" => "repositoryId must be a UUID",
         "projectId" => "projectId must be a UUID",
         "subscriptionId" => "subscriptionId must be a UUID",
