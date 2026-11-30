@@ -1,3 +1,4 @@
+pub mod dependencies;
 pub mod entries;
 mod queries;
 pub mod write;

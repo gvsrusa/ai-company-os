@@ -1033,6 +1033,7 @@ export class CatalogService {
       .selectFrom('interface_versions')
       .select(['id', 'application_id', 'company_id', 'environments', 'interface_id', 'lifecycle'])
       .where('id', '=', input.interfaceVersionId)
+      .forShare()
       .executeTakeFirst();
     if (!v) throw notFound();
     // CAP-015: a retired version takes no new consumers (also refused by the database).

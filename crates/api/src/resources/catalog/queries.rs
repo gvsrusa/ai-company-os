@@ -165,6 +165,7 @@ macro_rules! edges {
         WHERE e.retired_at IS NULL AND ",$field,"=$1::text::uuid ORDER BY e.created_at")};
 }
 pub(super) const CONSUMES: &str = edges!("e.consumer_application_id");
+pub(super) const EDGE: &str = edges!("e.id");
 pub(super) const CONSUMED_BY: &str = edges!("e.provider_application_id");
 pub(super) const CREATE_DEPARTMENT: &str=concat!("WITH d AS (
   INSERT INTO departments(tenant_id,company_id,slug,name,parent_department_id,manager_user_id)

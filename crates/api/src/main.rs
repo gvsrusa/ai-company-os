@@ -233,6 +233,10 @@ async fn main() -> Result<()> {
             "/v1/applications/{application_id}/data-assets",
             axum::routing::post(entries::create).layer(axum::Extension(Entry::Asset)),
         )
+        .route(
+            "/v1/applications/{application_id}/dependencies",
+            axum::routing::post(catalog::dependencies::create),
+        )
         .fallback(http::missing)
         .method_not_allowed_fallback(http::missing)
         .layer(middleware::from_fn(management::label));

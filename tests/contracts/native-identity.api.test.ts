@@ -968,13 +968,51 @@ it('matches catalog browsing, signed page cursors and conditional detail respons
       h,
     )
     .expect(201);
+  const sunsetDate = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
   await owner
     .post(
-      '/v1/applications/' + p.analyticsApp + '/dependencies',
-      { interfaceVersionId: p.ordersV1, environment: 'staging' },
-      h,
+      '/v1/interface-versions/' + p.ordersV1 + '/deprecate',
+      { sunsetDate, reason: 'Move to the supported interface' },
+      { ...h, 'if-match': '"1"' },
     )
-    .expect(201);
+    .expect(200);
+  const edgePath = '/v1/applications/' + p.analyticsApp + '/dependencies';
+  const pin = { interfaceVersionId: p.ordersV1, environment: 'staging' };
+  const replay = { ...h, 'idempotency-key': crypto.randomUUID() };
+  const postNative = (path: string, body: object, extra: Record<string, string> = {}) =>
+    request(base)
+      .post(path)
+      .set({ ...h, authorization: 'Bearer ' + alice, ...extra })
+      .send(body);
+  const declared = await postNative(edgePath, pin, replay).expect(201);
+  expect((await owner.post(edgePath, pin, replay).expect(201)).body).toEqual(declared.body);
+  expect((await postNative(edgePath, pin).expect(409)).body.detail).toBe(
+    'This dependency is already recorded.',
+  );
+  for (const [url, input] of [
+    [edgePath, { ...pin, environment: 'production' }],
+    ['/v1/applications/' + p.commerceApp + '/dependencies', pin],
+  ] as const) {
+    const correlation = { 'x-request-id': crypto.randomUUID() };
+    const prev = await owner.post(url, input, { ...h, ...correlation }).expect(400);
+    expect((await postNative(url, input, correlation).expect(400)).body).toEqual(prev.body);
+  }
+  const migration = await db.su.query(
+    `SELECT t.title,t.description,t.project_id::text,t.source_ref,e.origin,ar.evidence_id::text
+      FROM consumer_migrations m JOIN tasks t ON t.id=m.migration_task_id
+      JOIN evidence_records e ON e.subject_id=m.edge_id JOIN asset_relations ar ON ar.evidence_id=e.id WHERE m.edge_id=$1`,
+    [declared.body.id],
+  );
+  expect(migration.rows).toEqual([
+    {
+      title: 'Migrate Analytics Service off Orders API 1.0.0',
+      description: expect.stringContaining(sunsetDate),
+      project_id: p.analyticsProject,
+      source_ref: 'interface_version:' + p.ordersV1,
+      origin: 'api:declare',
+      evidence_id: declared.body.evidenceId,
+    },
+  ]);
   const compare = async (
     path: string,
     status = 200,
