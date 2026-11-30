@@ -5,6 +5,7 @@ Linux was verified in containers on this Mac (see [Linux verification](#linux-ve
 
 ## Prerequisites
 
+- Rust from `rust-toolchain.toml` (rustup selects the pinned version). Linux builds also need a C linker, pkg-config and OpenSSL development headers.
 - Node 24 LTS (`.nvmrc`), `corepack enable` (pins pnpm from `package.json`)
 - Docker with Compose v2; ports 55432 (Postgres), 8080 (Keycloak), 3000 (web), 4000/4001 (API) free
 

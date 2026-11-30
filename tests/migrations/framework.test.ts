@@ -32,6 +32,31 @@ describe('migration framework (M1-06)', () => {
     expect(rows.rows).toEqual([{ slug: 'legacy-tenant' }]);
   });
 
+  it('serializes concurrently started migration processes', async () => {
+    db = await createTestDatabase('0001_core');
+    const runs = await Promise.all([migrateToLatest(db.ownerUrl), migrateToLatest(db.ownerUrl)]);
+    expect(runs.map((r) => r.results?.length).sort((a, b) => Number(a) - Number(b))).toEqual([
+      0,
+      MIGRATION_NAMES.length - 1,
+    ]);
+  });
+
+  it('rejects a ledger with an unrecognized migration', async () => {
+    db = await createTestDatabase('0001_core');
+    await db.su.query("UPDATE kysely_migration SET name = 'unexpected'");
+    await expect(migrateToLatest(db.ownerUrl)).rejects.toThrow(/corrupted migrations/);
+  });
+
+  it('rolls back the whole pending batch when a later migration fails', async () => {
+    db = await createTestDatabase('0001_core');
+    await db.su.query('CREATE TABLE applications(id integer)');
+    await expect(migrateToLatest(db.ownerUrl)).rejects.toThrow(/0003_catalog/);
+    const rows = await db.su.query('SELECT name FROM kysely_migration');
+    expect(rows.rows).toEqual([{ name: '0001_core' }]);
+    const state = await db.su.query("SELECT to_regnamespace('auth') AS schema");
+    expect(state.rows).toEqual([{ schema: null }]);
+  });
+
   it('records applied migrations in the kysely ledger', async () => {
     db = await createTestDatabase('latest');
     const r = await db.su.query<{ name: string }>(

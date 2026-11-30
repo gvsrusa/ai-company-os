@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { NativeCursorCodec } from '@aicos/backend-native';
 import { DomainError } from '@aicos/domain';
 
 export interface CursorPosition {
@@ -13,25 +13,17 @@ export interface CursorPosition {
  * It contains only the last row's sort key, which the caller could already see.
  */
 export class CursorCodec {
-  constructor(private readonly key: string) {}
+  private readonly native: NativeCursorCodec;
+  constructor(key: string) {
+    this.native = new NativeCursorCodec(key);
+  }
 
   encode(scope: string, pos: CursorPosition): string {
-    const payload = Buffer.from(JSON.stringify(pos)).toString('base64url');
-    return `${payload}.${this.tag(scope, payload)}`;
+    return this.seal(scope, pos);
   }
 
   decode(scope: string, cursor: string): CursorPosition {
-    const [payload, tag] = cursor.split('.');
-    if (!payload || !tag) throw invalid();
-    const expected = Buffer.from(this.tag(scope, payload));
-    const given = Buffer.from(tag);
-    if (expected.length !== given.length || !timingSafeEqual(expected, given)) throw invalid();
-    let pos: unknown;
-    try {
-      pos = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-    } catch {
-      throw invalid();
-    }
+    const pos = this.open(scope, cursor);
     if (
       typeof pos !== 'object' ||
       pos === null ||
@@ -48,25 +40,17 @@ export class CursorCodec {
    * keyset (a checklist scan). `open` returns the parsed value; the caller validates its shape.
    */
   seal(scope: string, value: unknown): string {
-    const payload = Buffer.from(JSON.stringify(value)).toString('base64url');
-    return `${payload}.${this.tag(scope, payload)}`;
+    return this.native.seal(scope, JSON.stringify(value));
   }
 
   open(scope: string, token: string): unknown {
-    const [payload, tag, extra] = token.split('.');
-    if (!payload || !tag || extra !== undefined) throw invalid();
-    const expected = Buffer.from(this.tag(scope, payload));
-    const given = Buffer.from(tag);
-    if (expected.length !== given.length || !timingSafeEqual(expected, given)) throw invalid();
+    const json = this.native.open(scope, token);
+    if (json === null) throw invalid();
     try {
-      return JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as unknown;
+      return JSON.parse(json) as unknown;
     } catch {
       throw invalid();
     }
-  }
-
-  private tag(scope: string, payload: string): string {
-    return createHmac('sha256', this.key).update(`${scope}\n${payload}`).digest('base64url');
   }
 }
 

@@ -15,7 +15,8 @@
   },
   "dependencies": {
     "@aicos/domain": "workspace:*",
-    "pg": "8.23.1"
+    "pg": "8.23.1",
+    "@aicos/backend-native": "workspace:*"
   },
   "devDependencies": {
     "@types/pg": "8.23.1"

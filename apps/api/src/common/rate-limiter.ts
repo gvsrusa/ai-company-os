@@ -1,3 +1,4 @@
+import { NativeRateLimiter } from '@aicos/backend-native';
 import { DomainError } from '@aicos/domain';
 
 /**
@@ -6,28 +7,18 @@ import { DomainError } from '@aicos/domain';
  * when the API runs with more than one replica.
  */
 export class RateLimiter {
-  private readonly windows = new Map<string, { count: number; resetAt: number }>();
-
+  private readonly limiter: NativeRateLimiter;
   constructor(
-    private readonly limit: number,
-    private readonly windowMs: number,
+    limit: number,
+    windowMs: number,
     private readonly now: () => number = Date.now,
-  ) {}
-
-  consume(key: string): void {
-    const t = this.now();
-    const w = this.windows.get(key);
-    if (!w || w.resetAt <= t) {
-      if (this.windows.size > 10_000) this.sweep(t);
-      this.windows.set(key, { count: 1, resetAt: t + this.windowMs });
-      return;
-    }
-    if (w.count >= this.limit)
-      throw new DomainError('rate_limited', 'Too many requests. Retry later.');
-    w.count += 1;
+  ) {
+    this.limiter = new NativeRateLimiter(limit, windowMs);
   }
 
-  private sweep(t: number): void {
-    for (const [k, w] of this.windows) if (w.resetAt <= t) this.windows.delete(k);
+  consume(key: string): void {
+    if (!this.limiter.consume(key, this.now())) {
+      throw new DomainError('rate_limited', 'Too many requests. Retry later.');
+    }
   }
 }

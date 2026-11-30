@@ -641,9 +641,14 @@ describe('integrity', () => {
     }
     const cli = async (env: Record<string, string>) => {
       try {
-        const r = await execFileP('node_modules/.bin/tsx', ['apps/api/src/secrets/rotate-cli.ts'], {
-          env: { PATH: process.env.PATH ?? '', NODE_ENV: 'test', ...env },
-        });
+        const binary = process.env.AICOS_ROTATE_BIN;
+        const r = await execFileP(
+          binary ?? 'cargo',
+          binary ? [] : ['run', '--quiet', '--locked', '--bin', 'aicos-rotate-secrets', '--'],
+          {
+            env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME, NODE_ENV: 'test', ...env },
+          },
+        );
         sinks.logs.push(r.stdout, r.stderr);
         return { code: 0, out: r.stdout + r.stderr };
       } catch (e) {

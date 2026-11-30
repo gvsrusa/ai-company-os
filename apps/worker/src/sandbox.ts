@@ -1,5 +1,5 @@
-import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { TEST_RUNNER_SPECS, type TestRunner } from '@aicos/domain';
 
 /**
@@ -51,127 +51,51 @@ export class SandboxAborted extends Error {
   }
 }
 
-const KILL_RETRY_MS = 250;
+const manifest = fileURLToPath(new URL('../../../Cargo.toml', import.meta.url));
+type Reply = ({ status: 'completed' } & SandboxResult) | { status: 'aborted'; container: string };
 
-/** Runs `docker <args>` to completion, ignoring its outcome. */
-const docker = (args: string[]) =>
-  new Promise<void>((resolve) => {
-    const c = spawn('docker', args, { stdio: 'ignore' });
-    c.on('error', () => resolve());
-    c.on('close', () => resolve());
-  });
-
-const ENV_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
-const PINNED = /^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$/;
-
-const MAX_OUTPUT = 200_000;
-
-/** Only digest-pinned images run (a tag alone could change under the sandbox). */
-function image(i: string | undefined): string {
-  const v = i ?? SANDBOX_IMAGE;
-  if (!PINNED.test(v)) throw new Error('the sandbox image must be pinned by digest');
-  return v;
-}
-
-export function dockerArgs(name: string, o: SandboxOptions): string[] {
-  return [
-    'run',
-    '--rm',
-    '--name',
-    name,
-    '--network',
-    'none',
-    '--read-only',
-    '--tmpfs',
-    '/tmp:rw,nosuid,nodev,size=64m',
-    '--user',
-    '1000:1000',
-    '--cap-drop',
-    'ALL',
-    '--security-opt',
-    'no-new-privileges',
-    '--pids-limit',
-    '128',
-    '--memory',
-    `${o.memoryMb ?? 512}m`,
-    '--memory-swap',
-    `${o.memoryMb ?? 512}m`,
-    '--cpus',
-    String(o.cpus ?? 1),
-    '--env',
-    'HOME=/tmp',
-    '--env',
-    'NODE_OPTIONS=',
-    ...Object.entries(o.env ?? {}).flatMap(([k, v]) => {
-      if (!ENV_NAME.test(k) || /[\0\n]/.test(v)) throw new Error(`invalid sandbox variable ${k}`);
-      return ['--env', `${k}=${v}`];
-    }),
-    '-v',
-    `${o.workspaceDir}:/workspace:rw`,
-    '-w',
-    '/workspace',
-    image(o.image),
-    ...o.argv,
-  ];
-}
-
-export async function runInSandbox(o: SandboxOptions): Promise<SandboxResult> {
-  if (o.signal?.aborted) throw new SandboxAborted(null);
-  const name = `aicos-sbx-${randomUUID().slice(0, 12)}`;
-  const started = Date.now();
-  const timeoutMs = o.timeoutMs ?? 60_000;
-  const args = dockerArgs(name, o);
+/** The Rust supervisor owns Docker and watches this pipe for loss of job authority. */
+export async function runInSandbox(options: SandboxOptions): Promise<SandboxResult> {
+  const { signal, ...request } = options;
+  if (signal?.aborted) throw new SandboxAborted(null);
+  const input = JSON.stringify({ ...request, image: options.image ?? SANDBOX_IMAGE });
+  const binary = process.env.AICOS_SANDBOX_BIN;
+  const args = binary
+    ? []
+    : ['run', '--quiet', '--locked', '--manifest-path', manifest, '--bin', 'aicos-sandbox'];
   return new Promise((resolve, reject) => {
-    const child = spawn('docker', args, {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '' },
-    });
-    let stdout = '';
-    let stderr = '';
-    let timedOut = false;
-    let aborted = false;
-    let killer: ReturnType<typeof setInterval> | undefined;
-    child.stdout.on('data', (d: Buffer) => {
-      if (stdout.length < MAX_OUTPUT) stdout += d.toString('utf8');
-    });
-    child.stderr.on('data', (d: Buffer) => {
-      if (stderr.length < MAX_OUTPUT) stderr += d.toString('utf8');
-    });
-    const timer = setTimeout(() => {
-      timedOut = true;
-      spawn('docker', ['kill', name], { stdio: 'ignore' });
-    }, timeoutMs);
-    // A container still being created is not there to kill yet: the kill is repeated until the
-    // client exits, and the container is force-removed after (whatever state it reached).
-    const onAbort = () => {
-      aborted = true;
-      void docker(['kill', name]);
-      killer = setInterval(() => void docker(['kill', name]), KILL_RETRY_MS);
+    const child = execFile(
+      binary ?? 'cargo',
+      args,
+      {
+        encoding: 'utf8',
+        maxBuffer: 6 * 1024 * 1024,
+        env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '' },
+      },
+      (error, stdout, stderr) => {
+        signal?.removeEventListener('abort', abort);
+        if (error) return reject(new Error(stderr.trim() || error.message));
+        try {
+          const reply = JSON.parse(stdout) as Reply;
+          if (reply.status === 'aborted') return reject(new SandboxAborted(reply.container));
+          const { exitCode, stdout: output, stderr: errors, timedOut, durationMs } = reply;
+          resolve({ exitCode, stdout: output, stderr: errors, timedOut, durationMs });
+        } catch (cause) {
+          reject(cause);
+        }
+      },
+    );
+    const abort = () => {
+      child.stdin?.end();
     };
-    o.signal?.addEventListener('abort', onAbort, { once: true });
-    const settle = () => {
-      clearTimeout(timer);
-      clearInterval(killer);
-      o.signal?.removeEventListener('abort', onAbort);
-    };
-    child.on('error', (e) => {
-      settle();
-      reject(e);
+    // The native process may exit before consuming a write (e.g. an invalid request).
+    // execFile supplies its error and stderr after closing its output streams.
+    child.stdin?.on('error', (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'EPIPE') reject(error);
     });
-    child.on('close', (code) => {
-      settle();
-      if (aborted) {
-        void docker(['rm', '-f', name]).then(() => reject(new SandboxAborted(name)));
-        return;
-      }
-      resolve({
-        exitCode: code,
-        stdout: stdout.slice(0, MAX_OUTPUT),
-        stderr: stderr.slice(0, MAX_OUTPUT),
-        timedOut,
-        durationMs: Date.now() - started,
-      });
-    });
+    child.stdin?.write(input + '\n');
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) abort();
   });
 }
 

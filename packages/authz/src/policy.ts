@@ -1,3 +1,4 @@
+import { can as authorize } from '@aicos/backend-native';
 import type { PrincipalRole } from '@aicos/domain';
 
 export const ACTIONS = [
@@ -86,62 +87,9 @@ export const SERVICE_ACTIONS = [
   'releases.ingest',
   'tracker.sync',
 ] as const;
-const PEOPLE_ACTIONS = ACTIONS.filter((a) => !(SERVICE_ACTIONS as readonly string[]).includes(a));
 /** Actions only an owner performs (ADR-0096). */
 export const OWNER_ACTIONS = ['member.suspend', 'run.abandon'] as const;
-const ADMIN_ACTIONS = PEOPLE_ACTIONS.filter(
-  (a) => !(OWNER_ACTIONS as readonly string[]).includes(a),
-);
-
-/**
- * Role matrix. Deny by default: anything not listed is refused.
- * owner/admin: everything, including agent identities and the execution policy; only an owner
- * suspends a membership (OWNER_ACTIONS).
- * member: read, register catalog entries, plan objectives/projects, create/review tasks, start runs.
- * auditor: read-only.
- * service: the per-tenant service principal (ADR-0036), only SERVICE_ACTIONS.
- * Job titles grant nothing (SAD §5.2); only the verified tenant membership role is evaluated.
- */
-const MATRIX: Readonly<Record<PrincipalRole, ReadonlySet<Action>>> = {
-  owner: new Set(PEOPLE_ACTIONS),
-  admin: new Set(ADMIN_ACTIONS),
-  member: new Set<Action>([
-    'tenant.read',
-    'company.read',
-    'project.read',
-    'project.create',
-    'project.update',
-    'objective.write',
-    'requirement.write',
-    'knowledge.read',
-    'knowledge.write',
-    'catalog.read',
-    'catalog.write',
-    'task.write',
-    'task.review',
-    'run.start',
-    'run.read',
-    'design.write',
-    'design.review',
-    'approval.read',
-    'approval.request',
-    'approval.decide',
-    'signal.write',
-  ]),
-  auditor: new Set<Action>([
-    'tenant.read',
-    'company.read',
-    'project.read',
-    'knowledge.read',
-    'catalog.read',
-    'run.read',
-    'audit.read',
-    'approval.read',
-  ]),
-  /** The service principal: background work only, nothing a person does. */
-  service: new Set<Action>(SERVICE_ACTIONS),
-};
 
 export function can(role: PrincipalRole, action: Action): boolean {
-  return MATRIX[role]?.has(action) ?? false;
+  return typeof role === 'string' && typeof action === 'string' && authorize(role, action);
 }

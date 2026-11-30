@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { sealVault, openVault, rewrapVault } from '@aicos/backend-native';
 import {
   resolveSecret,
   resolveTenantEnvSecret,
@@ -7,7 +7,7 @@ import {
 } from './secrets.js';
 
 /**
- * Envelope encryption for the tenant secret store (INT-001, ADR-0047). node:crypto only.
+ * Envelope encryption for the tenant secret store (INT-001, ADR-0047). Rust AES-GCM.
  *
  * - Each secret value is encrypted with its own random 256-bit data key (AES-256-GCM, random
  *   96-bit IV, 128-bit tag).
@@ -19,8 +19,6 @@ import {
  * - Stored layout of both blobs: iv (12 bytes) || tag (16 bytes) || ciphertext.
  */
 
-const IV_BYTES = 12;
-const TAG_BYTES = 16;
 const KEY_BYTES = 32;
 
 /** Master keys by version; `current` is the newest one, used for every new wrap. */
@@ -111,31 +109,6 @@ export function masterKeyringFromEnv(
   return { current: Math.max(...keys.keys()), keys };
 }
 
-const valueAad = (b: SecretBinding): Buffer =>
-  Buffer.from(`aicos-vault-v1\nvalue\n${b.tenantId}\n${b.companyId}\n${b.name}\n${b.version}`);
-const keyAad = (b: SecretBinding, keyVersion: number): Buffer =>
-  Buffer.from(
-    `aicos-vault-v1\ndata-key\n${b.tenantId}\n${b.companyId}\n${b.name}\n${b.version}\n${keyVersion}`,
-  );
-
-function seal(key: Buffer, aad: Buffer, plaintext: Buffer): Buffer {
-  const iv = randomBytes(IV_BYTES);
-  const c = createCipheriv('aes-256-gcm', key, iv, { authTagLength: TAG_BYTES });
-  c.setAAD(aad);
-  const ct = Buffer.concat([c.update(plaintext), c.final()]);
-  return Buffer.concat([iv, c.getAuthTag(), ct]);
-}
-
-function open(key: Buffer, aad: Buffer, blob: Buffer): Buffer {
-  if (blob.length < IV_BYTES + TAG_BYTES) throw new Error('truncated');
-  const d = createDecipheriv('aes-256-gcm', key, blob.subarray(0, IV_BYTES), {
-    authTagLength: TAG_BYTES,
-  });
-  d.setAAD(aad);
-  d.setAuthTag(blob.subarray(IV_BYTES, IV_BYTES + TAG_BYTES));
-  return Buffer.concat([d.update(blob.subarray(IV_BYTES + TAG_BYTES)), d.final()]);
-}
-
 function masterKey(ring: MasterKeyring, version: number): Buffer {
   const k = ring.keys.get(version);
   if (!k)
@@ -154,26 +127,14 @@ export function sealSecret(
   binding: SecretBinding,
   plaintext: string,
 ): SealedSecret {
-  const dataKey = randomBytes(KEY_BYTES);
   const value = Buffer.from(plaintext, 'utf8');
   try {
     return {
-      valueCt: seal(dataKey, valueAad(binding), value),
-      dataKeyCt: seal(masterKey(ring, ring.current), keyAad(binding, ring.current), dataKey),
+      ...sealVault(binding, ring.current, masterKey(ring, ring.current), value),
       keyVersion: ring.current,
     };
   } finally {
-    dataKey.fill(0);
     value.fill(0);
-  }
-}
-
-function unwrap(ring: MasterKeyring, binding: SecretBinding, sealed: SealedSecret): Buffer {
-  const mk = masterKey(ring, sealed.keyVersion);
-  try {
-    return open(mk, keyAad(binding, sealed.keyVersion), sealed.dataKeyCt);
-  } catch {
-    throw undecryptable();
   }
 }
 
@@ -183,19 +144,16 @@ export function openSecret(
   binding: SecretBinding,
   sealed: SealedSecret,
 ): string {
-  const dataKey = unwrap(ring, binding, sealed);
+  const master = masterKey(ring, sealed.keyVersion);
   try {
-    const value = open(dataKey, valueAad(binding), sealed.valueCt);
+    const value = openVault(binding, sealed.keyVersion, master, sealed.dataKeyCt, sealed.valueCt);
     try {
       return new TextDecoder('utf-8', { fatal: true }).decode(value);
     } finally {
       value.fill(0);
     }
-  } catch (e) {
-    if (e instanceof SecretUnavailable) throw e;
+  } catch {
     throw undecryptable();
-  } finally {
-    dataKey.fill(0);
   }
 }
 
@@ -209,14 +167,22 @@ export function rewrapSecret(
   sealed: SealedSecret,
 ): Pick<SealedSecret, 'dataKeyCt' | 'keyVersion'> | null {
   if (sealed.keyVersion === ring.current) return null;
-  const dataKey = unwrap(ring, binding, sealed);
+  const oldKey = masterKey(ring, sealed.keyVersion);
+  const newKey = masterKey(ring, ring.current);
   try {
     return {
-      dataKeyCt: seal(masterKey(ring, ring.current), keyAad(binding, ring.current), dataKey),
+      dataKeyCt: rewrapVault(
+        binding,
+        sealed.keyVersion,
+        oldKey,
+        ring.current,
+        newKey,
+        sealed.dataKeyCt,
+      ),
       keyVersion: ring.current,
     };
-  } finally {
-    dataKey.fill(0);
+  } catch {
+    throw undecryptable();
   }
 }
 

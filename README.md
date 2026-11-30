@@ -19,17 +19,18 @@ agent activity in this milestone, and the UI does not pretend otherwise.
 
 ## Repository layout
 
-| Path                     | Purpose                                                                    |
-| ------------------------ | -------------------------------------------------------------------------- |
-| `apps/api`               | NestJS control-plane API (`/v1`), management port for readiness            |
-| `apps/web`               | Next.js App Router BFF + workspace UI                                      |
-| `packages/domain`        | Framework-free rules: slugs, roles, statuses, error codes                  |
-| `packages/contracts`     | Zod DTOs shared by API/web; OpenAPI 3.1 document                           |
-| `packages/authz`         | Role → action policy                                                       |
-| `packages/database`      | Kysely client, migrations, RLS transaction scope, identity functions       |
-| `infrastructure/compose` | Local Postgres + Keycloak (DEV-ONLY credentials)                           |
-| `tests/`                 | Real-database migration, security, integration, contract and browser tests |
-| `docs/`                  | PRD, SAD, ADRs, threat model, runbooks, design concepts, milestone reports |
+| Path                     | Purpose                                                                       |
+| ------------------------ | ----------------------------------------------------------------------------- |
+| `crates/`                | Rust backend libraries, database migration, key rotation and sandbox binaries |
+| `apps/api`               | NestJS control-plane API (`/v1`), management port for readiness               |
+| `apps/web`               | Next.js App Router BFF + workspace UI                                         |
+| `packages/domain`        | Framework-free rules: slugs, roles, statuses, error codes                     |
+| `packages/contracts`     | Zod DTOs shared by API/web; OpenAPI 3.1 document                              |
+| `packages/authz`         | Role → action policy                                                          |
+| `packages/database`      | Kysely client, migrations, RLS transaction scope, identity functions          |
+| `infrastructure/compose` | Local Postgres + Keycloak (DEV-ONLY credentials)                              |
+| `tests/`                 | Real-database migration, security, integration, contract and browser tests    |
+| `docs/`                  | PRD, SAD, ADRs, threat model, runbooks, design concepts, milestone reports    |
 
 Further packages from SAD §17 (agent runtime, catalog, integrations, knowledge) are created in
 their milestones, not as empty placeholders (ADR-0021).

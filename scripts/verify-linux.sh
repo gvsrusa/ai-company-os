@@ -12,6 +12,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 NODE_IMAGE='node:24.21.0-trixie@sha256:1278a37eb510ec1606fba0e80f554bcc941ae0b44f35ae373c4822ae7717c64d'
+RUST_IMAGE='rust:1.99.1-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c'
 PW_IMAGE='mcr.microsoft.com/playwright:v1.64.1-noble@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f'
 # docker:cli supplies the (static) Docker CLI the sandbox/private-pool tests spawn.
 DOCKER_CLI_IMAGE='docker:29-cli@sha256:34507eb5069d8be82c95dd3b6987d4250fd5fee49b82e2509b7d7a7030740d6d'
@@ -37,7 +38,8 @@ case "$PW_IMAGE" in *"v$PW_VER-"*) ;; *) echo "PW_IMAGE does not match @playwrig
 docker network inspect "$NETWORK" >/dev/null 2>&1 || { echo "network $NETWORK missing: run pnpm infra:up" >&2; exit 1; }
 
 NAME="aicos-linux-verify-$$"
-trap 'docker rm -f "$NAME" >/dev/null 2>&1 || true' EXIT
+BUILDER="$NAME-rust"
+trap 'docker rm -f "$NAME" "$BUILDER" >/dev/null 2>&1 || true' EXIT
 step() { printf '\n\033[1m==> [%s] %s\033[0m\n' "$PLATFORM" "$*"; }
 has() { case ",$SUITES," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
 
@@ -45,6 +47,10 @@ start() { # $1 = image
   docker rm -f "$NAME" >/dev/null 2>&1 || true
   docker run -d --name "$NAME" --platform "$PLATFORM" --network "$NETWORK" \
     -e CI=1 -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 -e "TMPDIR=$SHARED_TMP" \
+    -e AICOS_MIGRATOR_BIN=/usr/local/bin/aicos-migrate \
+    -e AICOS_NODE_BINDING=/usr/local/lib/libaicos_node.so \
+    -e AICOS_SANDBOX_BIN=/usr/local/bin/aicos-sandbox \
+    -e AICOS_ROTATE_BIN=/usr/local/bin/aicos-rotate-secrets \
     -v /var/run/docker.sock:/var/run/docker.sock -v "$SHARED_TMP:$SHARED_TMP" \
     --init "$1" sleep infinity >/dev/null
   # Pinned Docker CLI for this platform, copied out of the docker:cli image.
@@ -53,6 +59,10 @@ start() { # $1 = image
   docker rm "$cli" >/dev/null
   docker exec "$NAME" docker version --format '{{.Client.Version}} / server {{.Server.Version}}'
   git archive HEAD | docker exec -i "$NAME" sh -c 'mkdir -p /work && tar -x -C /work'
+  docker cp "$BUILDER:/work/target/release/aicos-migrate" - | docker cp - "$NAME:/usr/local/bin/"
+  docker cp "$BUILDER:/work/target/release/libaicos_node.so" - | docker cp - "$NAME:/usr/local/lib/"
+  docker cp "$BUILDER:/work/target/release/aicos-sandbox" - | docker cp - "$NAME:/usr/local/bin/"
+  docker cp "$BUILDER:/work/target/release/aicos-rotate-secrets" - | docker cp - "$NAME:/usr/local/bin/"
   docker exec "$NAME" uname -m
   docker exec -d -w /work "$NAME" node scripts/linux-forward.mjs
   for _ in $(seq 50); do # wait until all three forwarders listen
@@ -69,6 +79,12 @@ run() { docker exec -w /work "$NAME" bash -c "set -euo pipefail; set -a; . ./.en
 skipcheck() {
   run "node -e \"const r=require('/tmp/db.json');const sk=r.testResults.flatMap(f=>f.assertionResults.filter(t=>t.status==='skipped').map(t=>f.name.replace('/work/','')+' :: '+t.fullName));require('fs').writeFileSync('$SHARED_TMP/skipped-$(basename "$PLATFORM").txt',sk.sort().join('\n')+'\n');const d=sk.filter(x=>/^tests\\/security\\/sandbox\\.test\\.ts|:: coding run on a pool/.test(x));console.log('skipped:',sk.length,'docker-gated skipped:',d.length);process.exit(d.length?1:0)\""
 }
+
+step 'Build and test the Rust backend for the target platform'
+docker run -d --name "$BUILDER" --platform "$PLATFORM" "$RUST_IMAGE" sleep infinity >/dev/null
+git archive HEAD | docker exec -i "$BUILDER" sh -c 'mkdir -p /work && tar -x -C /work'
+docker exec -w /work "$BUILDER" cargo test --locked --workspace
+docker exec -w /work "$BUILDER" cargo build --release --locked --workspace
 
 if has unit || has db; then
   step "Container node: $NODE_IMAGE"
@@ -92,7 +108,7 @@ if has e2e; then
   step 'pnpm install --frozen-lockfile (fresh, in container)'
   run 'pnpm install --frozen-lockfile'
   step 'Migrate + production builds'
-  run 'pnpm db:migrate && pnpm build'
+  run 'aicos-migrate && pnpm build'
   step 'Playwright e2e'
   run 'pnpm test:e2e'
 fi

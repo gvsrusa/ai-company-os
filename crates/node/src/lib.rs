@@ -1,0 +1,108 @@
+use napi_derive::napi;
+
+#[napi]
+pub fn can(role: String, action: String) -> bool {
+    aicos_authz::can(&role, &action)
+}
+
+use napi::{Error, Result, bindgen_prelude::Buffer};
+
+#[napi(object)]
+pub struct SecretBinding {
+    pub tenant_id: String,
+    pub company_id: String,
+    pub name: String,
+    pub version: i32,
+}
+
+impl SecretBinding {
+    fn row(&self) -> aicos_vault::Binding<'_> {
+        aicos_vault::Binding {
+            tenant: &self.tenant_id,
+            company: &self.company_id,
+            name: &self.name,
+            version: self.version,
+        }
+    }
+}
+
+#[napi(object)]
+pub struct SealedValue {
+    pub value_ct: Buffer,
+    pub data_key_ct: Buffer,
+}
+
+#[napi]
+pub fn seal_vault(
+    row: SecretBinding,
+    version: i32,
+    master: Buffer,
+    value: Buffer,
+) -> Result<SealedValue> {
+    let envelope = aicos_vault::seal(&row.row(), version, &master, &value)
+        .map_err(|e| Error::from_reason(e.to_string()))?;
+    Ok(SealedValue {
+        value_ct: envelope.value.into(),
+        data_key_ct: envelope.data_key.into(),
+    })
+}
+
+#[napi]
+pub fn open_vault(
+    row: SecretBinding,
+    version: i32,
+    master: Buffer,
+    wrapped: Buffer,
+    value: Buffer,
+) -> Result<Buffer> {
+    let mut bytes = aicos_vault::open(&row.row(), version, &master, &wrapped, &value)
+        .map_err(|e| Error::from_reason(e.to_string()))?;
+    // The Node adapter wipes this buffer after validating and decoding the text.
+    Ok(std::mem::take(&mut *bytes).into())
+}
+
+#[napi]
+pub fn rewrap_vault(
+    row: SecretBinding,
+    from: i32,
+    old: Buffer,
+    to: i32,
+    new_key: Buffer,
+    wrapped: Buffer,
+) -> Result<Buffer> {
+    aicos_vault::rewrap(&row.row(), from, &old, to, &new_key, &wrapped)
+        .map(Into::into)
+        .map_err(|e| Error::from_reason(e.to_string()))
+}
+
+#[napi]
+pub struct NativeCursorCodec(aicos_api_core::CursorCodec);
+#[napi]
+impl NativeCursorCodec {
+    #[napi(constructor)]
+    pub fn new(key: String) -> Self {
+        Self(aicos_api_core::CursorCodec::new(key.as_bytes()))
+    }
+    #[napi]
+    pub fn seal(&self, scope: String, json: String) -> String {
+        self.0.seal(&scope, &json)
+    }
+    #[napi]
+    pub fn open(&self, scope: String, token: String) -> Option<String> {
+        self.0.open(&scope, &token)
+    }
+}
+
+#[napi]
+pub struct NativeRateLimiter(aicos_api_core::RateLimiter);
+#[napi]
+impl NativeRateLimiter {
+    #[napi(constructor)]
+    pub fn new(limit: u32, window_ms: i64) -> Self {
+        Self(aicos_api_core::RateLimiter::new(limit, window_ms))
+    }
+    #[napi]
+    pub fn consume(&mut self, key: String, now: i64) -> bool {
+        self.0.consume(&key, now)
+    }
+}

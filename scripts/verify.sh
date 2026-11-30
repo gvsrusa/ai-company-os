@@ -15,6 +15,11 @@ pnpm format:check
 pnpm lint
 
 step 'Build packages and typecheck all workspaces'
+cargo build --locked --workspace
+export AICOS_MIGRATOR_BIN="$PWD/target/debug/aicos-migrate"
+export AICOS_SANDBOX_BIN="$PWD/target/debug/aicos-sandbox"
+export AICOS_ROTATE_BIN="$PWD/target/debug/aicos-rotate-secrets"
+cargo test --locked --workspace
 pnpm typecheck
 
 step 'Unit tests'

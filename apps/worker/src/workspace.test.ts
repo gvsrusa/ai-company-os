@@ -12,7 +12,6 @@ import {
   WorkspacePathError,
   writeText,
 } from './workspace.js';
-import { dockerArgs } from './sandbox.js';
 
 describe('workspace path safety', () => {
   const root = '/tmp/ws-root';
@@ -48,25 +47,6 @@ describe('workspace path safety', () => {
     expect(await listFiles(dir)).toEqual(['src/a.js']);
     expect(await writeText(dir, 'src/b.js', 'ok')).toBe('src/b.js');
     expect(await readText(dir, 'src/b.js')).toBe('ok');
-  });
-});
-
-describe('sandbox flags', () => {
-  it('always isolates network, filesystem, user and capabilities', () => {
-    const args = dockerArgs('n', { workspaceDir: '/w', argv: ['node', '--test'] });
-    for (const flag of [
-      ['--network', 'none'],
-      ['--user', '1000:1000'],
-      ['--cap-drop', 'ALL'],
-      ['--security-opt', 'no-new-privileges'],
-      ['--pids-limit', '128'],
-    ]) {
-      const i = args.indexOf(flag[0]!);
-      expect(args[i + 1]).toBe(flag[1]);
-    }
-    expect(args).toContain('--read-only');
-    expect(args.filter((a) => a === '-v')).toHaveLength(1);
-    expect(args.join(' ')).not.toMatch(/docker\.sock|--privileged/);
   });
 });
 

@@ -11,6 +11,11 @@
     "dev": {
       "cache": false,
       "persistent": true
+    },
+    "@aicos/backend-native#build": {
+      "cache": false,
+      "passThroughEnv": ["AICOS_NODE_BINDING"],
+      "outputs": ["dist/**"]
     }
   },
   "globalDependencies": [".env"]

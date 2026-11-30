@@ -1,0 +1,19 @@
+[package]
+name = "aicos-vault"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "aicos-rotate-secrets"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+ring = "0.17"
+aicos-postgres = { path = "../postgres" }
+sqlx.workspace = true
+tokio = { version = "1", features = ["macros", "rt"] }
+zeroize = "1"

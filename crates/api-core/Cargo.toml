@@ -1,0 +1,10 @@
+[package]
+name = "aicos-api-core"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = "0.22"
+ring = "0.17"

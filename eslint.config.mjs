@@ -16,6 +16,7 @@ const boundary = (patterns) => ({
 export default tseslint.config(
   {
     ignores: [
+      'target/**',
       '**/dist/**',
       '**/.next/**',
       '**/node_modules/**',

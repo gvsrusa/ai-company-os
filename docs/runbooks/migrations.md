@@ -1,7 +1,9 @@
 # Database migrations
 
-- Migrations live in `packages/database/src/migrations/` as TypeScript files with reviewed SQL
-  (ADR-0018), registered in order in `migrations/index.ts`.
+- Migrations live in `packages/database/migrations/` as reviewed SQL. Cargo embeds them in
+  `aicos-migrate` in filename order. The Rust runner shares the original PostgreSQL ledger and
+  advisory lock with older releases. Install the toolchain specified in `rust-toolchain.toml`
+  with rustup or deploy the binary built by `cargo build --release --locked -p aicos-migrate`.
 - Apply: `DATABASE_OWNER_URL=... pnpm db:migrate`. Always the **owner** role (`aicos_owner`),
   never the runtime role. The migrator sets `row_security=off`, so a data migration that would
   be filtered by FORCE RLS errors loudly instead of touching 0 rows.
@@ -10,7 +12,7 @@
 
 ## Adding a migration (checklist)
 
-1. New file `NNNN_description.ts`; add to `migrations/index.ts`.
+1. Add `NNNN_description.up.sql` after the last applied migration and rebuild the binary.
 2. Every new table scoped by `tenant_id`/`user_id`: ENABLE + FORCE RLS, runtime policy that
    checks `auth.current_tenant_id()` **and** `auth.is_active_member()`, composite tenant FKs.
    `tests/security/db-privileges.test.ts` discovers scoped tables and fails otherwise.
@@ -19,3 +21,5 @@
 5. Review lock behaviour for large tables (prefer `CREATE INDEX CONCURRENTLY` in a separate
    non-transactional migration once tables are large).
 6. Security-owner review for anything touching RLS, grants or `auth.*` (SAD §20.2).
+
+Both Rust database commands use standard PostgreSQL TLS negotiation. An explicit `sslnegotiation=direct` currently returns a configuration error.

@@ -1,52 +1,47 @@
-import { Kysely, PostgresDialect } from 'kysely';
-import { Migrator, type MigrationResultSet } from 'kysely/migration';
-import pg from 'pg';
-import { migrations } from './migrations/index.js';
+import { execFile } from 'node:child_process';
+import { readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import type { MigrationResult, MigrationResultSet } from 'kysely/migration';
 
-function ownerDb(connectionString: string): Kysely<unknown> {
-  return new Kysely<unknown>({
-    dialect: new PostgresDialect({
-      pool: new pg.Pool({
-        connectionString,
-        max: 1,
-        application_name: 'aicos-migrate',
-        // Under FORCE RLS a data migration would silently touch 0 rows; make it fail loudly instead.
-        options: '-c row_security=off',
-      }),
-    }),
-  });
+const exec = promisify(execFile);
+const manifest = fileURLToPath(new URL('../../../Cargo.toml', import.meta.url));
+const migrations = new URL('../migrations/', import.meta.url);
+
+export const MIGRATION_NAMES = readdirSync(migrations)
+  .filter((name) => name.endsWith('.up.sql'))
+  .map((name) => name.slice(0, -'.up.sql'.length))
+  .sort();
+
+/** Compatibility for callers that still consume the Kysely result shape. */
+async function migrate(ownerUrl: string, args: string[]): Promise<MigrationResultSet> {
+  const binary = process.env.AICOS_MIGRATOR_BIN;
+  const options = { env: { ...process.env, DATABASE_OWNER_URL: ownerUrl } };
+  const cli = ['--json', ...args];
+  const { stdout } = binary
+    ? await exec(binary, cli, options)
+    : await exec(
+        'cargo',
+        [
+          'run',
+          '--locked',
+          '--quiet',
+          '--manifest-path',
+          manifest,
+          '--bin',
+          'aicos-migrate',
+          '--',
+          ...cli,
+        ],
+        options,
+      );
+  return { results: JSON.parse(stdout) as MigrationResult[] };
 }
 
-function migrator(db: Kysely<unknown>): Migrator {
-  return new Migrator({ db, provider: { getMigrations: async () => migrations } });
+export function migrateToLatest(ownerUrl: string): Promise<MigrationResultSet> {
+  return migrate(ownerUrl, []);
 }
 
-function check(result: MigrationResultSet): MigrationResultSet {
-  if (result.error) {
-    const failed = result.results?.find((r) => r.status === 'Error')?.migrationName ?? 'unknown';
-    throw new Error(`migration ${failed} failed: ${String(result.error)}`, { cause: result.error });
-  }
-  return result;
+export function migrateTo(ownerUrl: string, name: string): Promise<MigrationResultSet> {
+  return migrate(ownerUrl, ['--to', name]);
 }
-
-/** Applies all pending migrations. Must run with the owner/migration role, never app_runtime. */
-export async function migrateToLatest(ownerUrl: string): Promise<MigrationResultSet> {
-  const db = ownerDb(ownerUrl);
-  try {
-    return check(await migrator(db).migrateToLatest());
-  } finally {
-    await db.destroy();
-  }
-}
-
-/** Applies migrations up to and including `name` (used by upgrade-path tests). */
-export async function migrateTo(ownerUrl: string, name: string): Promise<MigrationResultSet> {
-  const db = ownerDb(ownerUrl);
-  try {
-    return check(await migrator(db).migrateTo(name));
-  } finally {
-    await db.destroy();
-  }
-}
-
-export const MIGRATION_NAMES = Object.keys(migrations);
