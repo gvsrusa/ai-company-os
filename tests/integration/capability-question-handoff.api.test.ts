@@ -50,7 +50,9 @@ const view = async (who: ApiClient, id: string) =>
     await compareApiRead(migrated.get(who)!, who, `/v1/capability-requests/${id}/question`, h),
   );
 const act = (who: ApiClient, id: string, version: number, action: string, reason: string) =>
-  who.post(`/v1/capability-requests/${id}/actions`, { action, reason }, ifm(version));
+  migrated
+    .get(who)!
+    .post(`/v1/capability-requests/${id}/actions`, { action, reason }, ifm(version));
 const assign = (
   who: ApiClient,
   id: string,

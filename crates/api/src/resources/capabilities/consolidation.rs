@@ -66,6 +66,7 @@ pub(super) struct Primary<'a> {
     pub(super) title: &'a str,
     pub(super) reason: &'a str,
     pub(super) task: Option<&'a str>,
+    pub(super) alternative: Option<&'a str>,
 }
 /// Advance a child to the primary's current provider stage. Each intermediate decision belongs to the child.
 pub(super) async fn catch_up(
@@ -75,9 +76,7 @@ pub(super) async fn catch_up(
     primary: Primary<'_>,
     mut version: i32,
 ) -> Result<(), Problem> {
-    let Some(target) = FORWARD.iter().position(|s| *s == primary.state) else {
-        return Ok(());
-    };
+    let target = FORWARD.iter().position(|s| *s == primary.state);
     let mut state = child.try_get::<&str, _>("state")?;
     let reason = String::from_utf16_lossy(
         &format!(
@@ -95,7 +94,16 @@ pub(super) async fn catch_up(
             ("provider_review", "provider_in_progress") => {
                 ("provider_in_progress", "provider_rework")
             }
-            _ if rank >= target => break,
+            ("triage", "rejected") => (
+                "rejected",
+                if primary.alternative.is_some() {
+                    "alternative_proposed"
+                } else {
+                    "rejected"
+                },
+            ),
+            ("submitted" | "needs_clarification", "rejected") => ("triage", "triage"),
+            _ if target.is_none_or(|t| rank >= t) => break,
             ("submitted" | "needs_clarification", _) => ("triage", "triage"),
             ("triage", _) => ("accepted", "accepted"),
             ("accepted", _) => ("provider_in_progress", "provider_started"),
@@ -115,6 +123,8 @@ pub(super) async fn catch_up(
             request: key,
             evidence: None,
             provider_task,
+            alternative: primary.alternative.filter(|_| to == "rejected"),
+            action: None,
         }
         .apply(
             ctx,
@@ -257,6 +267,7 @@ async fn consolidate(
             state: primary_state,
             reason: &reason,
             task: b.try_get("provider_task_id")?,
+            alternative: None,
         },
         next,
     )

@@ -59,7 +59,8 @@ const request = async (who: ApiClient, body: Record<string, unknown>) => {
 };
 const act = async (id: string, action: string, who: ApiClient = alice, status = 200) => {
   const cur = await getCr(id);
-  return who
+  return migrated
+    .get(who)!
     .post(
       `/v1/capability-requests/${id}/actions`,
       { action, reason: `${action} step` },

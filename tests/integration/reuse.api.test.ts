@@ -22,6 +22,7 @@ let native: Awaited<ReturnType<typeof startNative>>;
 let nativeAnon: ApiClient;
 let nativeAlice: ApiClient;
 let nativeDave: ApiClient;
+let nativeCarol: ApiClient;
 let nativeBob: ApiClient;
 let alice: ApiClient; // owner (provider decider)
 let carol: ApiClient; // admin
@@ -53,6 +54,7 @@ beforeAll(async () => {
   nativeAnon = client(native.publicUrl);
   nativeAlice = client(native.publicUrl, 'alice@alpha.test');
   nativeDave = client(native.publicUrl, 'dave@alpha.test');
+  nativeCarol = client(native.publicUrl, 'carol@alpha.test');
   nativeBob = client(native.publicUrl, 'bob@beta.test');
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
@@ -597,11 +599,11 @@ describe('capability requests (CAP-001..011)', () => {
   });
 
   it('the requester cannot make provider decisions; illegal transitions conflict', async () => {
-    await act(dave, 'accept').expect(403);
-    await act(alice, 'submit_review').expect(409);
-    cr = CapabilityRequest.parse((await act(alice, 'triage').expect(200)).body);
-    await act(alice, 'start').expect(409);
-    cr = CapabilityRequest.parse((await act(alice, 'accept').expect(200)).body);
+    await act(nativeDave, 'accept').expect(403);
+    await act(nativeAlice, 'submit_review').expect(409);
+    cr = CapabilityRequest.parse((await act(nativeAlice, 'triage').expect(200)).body);
+    await act(nativeAlice, 'start').expect(409);
+    cr = CapabilityRequest.parse((await act(nativeAlice, 'accept').expect(200)).body);
     expect(cr.state).toBe('accepted');
     expect(cr.providerTaskId).toBeTruthy();
     const pt = await db.su.query(`SELECT project_id, source, source_ref FROM tasks WHERE id = $1`, [
@@ -626,8 +628,8 @@ describe('capability requests (CAP-001..011)', () => {
   });
 
   it('delivery needs a published provider version and evidence, and releases the consumer task', async () => {
-    cr = CapabilityRequest.parse((await act(alice, 'start').expect(200)).body);
-    cr = CapabilityRequest.parse((await act(alice, 'submit_review').expect(200)).body);
+    cr = CapabilityRequest.parse((await act(nativeAlice, 'start').expect(200)).body);
+    cr = CapabilityRequest.parse((await act(nativeAlice, 'submit_review').expect(200)).body);
     const ev = (
       await db.su.query(`SELECT id FROM evidence_records WHERE subject_id = $1`, [p.ordersV1])
     ).rows[0].id as string;
@@ -745,15 +747,15 @@ describe('capability requests (CAP-001..011)', () => {
       (await carol.post(`/v1/companies/${p.company}/capability-requests`, body(), h).expect(201))
         .body,
     );
-    await act(carol, 'triage').expect(403);
-    await act(alice, 'reject').expect(409); // decisions are made after triage
-    cr = CapabilityRequest.parse((await act(alice, 'triage').expect(200)).body);
+    await act(nativeCarol, 'triage').expect(403);
+    await act(nativeAlice, 'reject').expect(409); // decisions are made after triage
+    cr = CapabilityRequest.parse((await act(nativeAlice, 'triage').expect(200)).body);
     // An alternative must be a version of the provider application; clarifications come from the requester.
-    await act(alice, 'alternative', { alternativeVersionId: p.analyticsApp }).expect(400);
-    cr = CapabilityRequest.parse((await act(alice, 'clarify').expect(200)).body);
-    await act(alice, 'clarified').expect(403);
-    cr = CapabilityRequest.parse((await act(carol, 'clarified').expect(200)).body);
-    cr = CapabilityRequest.parse((await act(alice, 'reject').expect(200)).body);
+    await act(nativeAlice, 'alternative', { alternativeVersionId: p.analyticsApp }).expect(400);
+    cr = CapabilityRequest.parse((await act(nativeAlice, 'clarify').expect(200)).body);
+    await act(nativeAlice, 'clarified').expect(403);
+    cr = CapabilityRequest.parse((await act(nativeCarol, 'clarified').expect(200)).body);
+    cr = CapabilityRequest.parse((await act(nativeAlice, 'reject').expect(200)).body);
     expect(cr.state).toBe('rejected');
     expect(await taskState(t)).toBe('blocked');
     const esc = CapabilityRequest.parse(
