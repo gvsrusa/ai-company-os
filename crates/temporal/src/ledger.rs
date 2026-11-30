@@ -39,8 +39,9 @@ impl WorkerState {
 }
 
 pub struct ExecutionService {
-    queue: String,
-    client: OnceCell<Client>,
+    pub(super) base: String,
+    pub(super) queue: String,
+    pub(super) client: OnceCell<Client>,
     cached: Mutex<Option<(Instant, WorkerState)>>,
 }
 
@@ -62,6 +63,7 @@ impl ExecutionService {
             );
         }
         Ok(Self {
+            base,
             queue,
             client: OnceCell::new(),
             cached: Mutex::new(None),

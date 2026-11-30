@@ -23,7 +23,7 @@ import { createPlanningActivities } from '../../apps/worker/src/planning.js';
 import { workflowsPath } from '../../apps/worker/src/worker.js';
 import { modelRegistry } from '../../apps/worker/src/models.js';
 import { RuntimeService, type Ctx } from '../../apps/api/src/runtime/runtime.service.js';
-import { RunDispatchReconciler } from '../../apps/api/src/runtime/run-dispatch.reconciler.js';
+import { runNativeDispatchReconcile } from '../../apps/api/src/operations/native-reconcile.js';
 import { planWorkflowId } from '../../apps/api/src/planning/planning.service.js';
 import { asRuntime, createTestDatabase, type TestDatabase } from '../support/db.js';
 import { startNative, stopNative } from '../support/native-api.js';
@@ -464,7 +464,7 @@ describe('new work goes only to spend-ledger workers', () => {
       c.query(`SELECT run_id FROM auth.claim_pending_run_dispatches(100, 10)`),
     );
     expect(legacyClaim.rows).toEqual([]);
-    const pass = await api.app.get(RunDispatchReconciler).runOnce();
+    const pass = await runNativeDispatchReconcile(api.deps.env);
     expect(pass).toMatchObject({ claimed: 1, started: 1 });
     expect(await queueOf(recovered.workflow_id)).toBe(ledgerQueue);
     await sleep(1_000);
@@ -561,7 +561,14 @@ describe('activation accounts for work outside the ledger', () => {
     ]);
     const before = calls.legacy ?? 0;
     // Our recovery keeps it on the queue it was created for.
-    await runtime().dispatchRun(ctx(), created.id, 'now');
+    await db.su.query(
+      "UPDATE run_dispatches SET due_at = now() - interval '1 second' WHERE run_id = $1",
+      [created.id],
+    );
+    expect(await runNativeDispatchReconcile(api.deps.env)).toMatchObject({
+      claimed: 1,
+      started: 1,
+    });
     expect(await queueOf(created.workflow_id)).toBe(taskQueue);
     // The pre-ledger worker takes it, sends without a reservation and waits for the answer.
     await until(async () => (calls.legacy ?? 0) > before, 'the legacy request');

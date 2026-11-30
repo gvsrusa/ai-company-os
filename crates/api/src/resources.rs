@@ -12,6 +12,7 @@ mod collation;
 pub mod connections;
 pub mod contract_evidence;
 pub mod design_systems;
+pub mod dispatch;
 pub mod file_starts;
 pub mod grants;
 pub mod incidents;

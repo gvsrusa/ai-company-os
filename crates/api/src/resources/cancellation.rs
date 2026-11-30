@@ -93,23 +93,13 @@ async fn handler(
         {
             eprintln!("Cancellation for run {key} remains available for recovery");
         }
-        let mut tx = actor_tx(&app.db, &change).await?;
+        let mut tx = change.transaction(&app.db).await?;
         let run = tasks::run_view(&mut tx, &key).await?;
         tx.commit().await?;
         Ok::<_, Problem>((StatusCode::ACCEPTED, Entity(run)).into_response())
     }
     .await;
     result.unwrap_or_else(|p| p.response(&id))
-}
-
-async fn actor_tx(db: &PgPool, change: &change::Change<'_>) -> Result<Tx, Problem> {
-    let mut tx = db.begin().await?;
-    sqlx::query("SELECT set_config('app.user_id',$1,true),set_config('app.tenant_id',$2,true)")
-        .bind(change.user)
-        .bind(change.tenant)
-        .execute(&mut *tx)
-        .await?;
-    Ok(tx)
 }
 
 enum Delivery {
@@ -124,7 +114,7 @@ async fn deliver(
     change: &change::Change<'_>,
     claim: Option<&str>,
 ) -> Result<Delivery, Problem> {
-    let mut tx = actor_tx(db, change).await?;
+    let mut tx = change.transaction(db).await?;
     let record: Option<(String, String, bool)> = sqlx::query_as(
         "SELECT c.workflow_id,r.state,coalesce(d.state='pending',false) FROM run_cancellations c
          JOIN agent_runs r ON r.id=c.run_id LEFT JOIN run_dispatches d ON d.run_id=c.run_id
@@ -156,7 +146,7 @@ async fn deliver(
             })
             .map_err(|e| e.to_string().chars().take(2000).collect())
     };
-    let mut tx = actor_tx(db, change).await?;
+    let mut tx = change.transaction(db).await?;
     let delivery = match outcome {
         Ok(state) => {
             let update = sqlx::query("UPDATE run_cancellations SET state=$2,settled_at=clock_timestamp()

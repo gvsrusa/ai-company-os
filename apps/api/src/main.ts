@@ -7,7 +7,10 @@ import { PushSender } from './notifications/push.sender.js';
 import { PlanDraftReconciler, runNativePlanReconcile } from './planning/plan-draft.reconciler.js';
 import { PlanDispatchReconciler } from './planning/plan-dispatch.reconciler.js';
 import { RunDispatchReconciler } from './runtime/run-dispatch.reconciler.js';
-import { runNativeCancelReconcile } from './operations/native-reconcile.js';
+import {
+  runNativeCancelReconcile,
+  runNativeDispatchReconcile,
+} from './operations/native-reconcile.js';
 import { RunCancelReconciler } from './runtime/run-cancel.reconciler.js';
 import { RunOutcomeReconciler } from './runtime/run-outcome.reconciler.js';
 import { DeploymentStatusReconciler } from './releases/deployment-status.reconciler.js';
@@ -55,7 +58,13 @@ const planReconciler = planDrafts.start(
         ),
 );
 // Committed runs whose hand-off never finished (ADR-0065): leased claims, safe in every process.
-const dispatchReconciler = app.get(RunDispatchReconciler).start(30_000);
+const dispatches = app.get(RunDispatchReconciler);
+const dispatchReconciler = dispatches.start(
+  30_000,
+  negotiation === 'direct'
+    ? () => dispatches.runOnce()
+    : () => runNativeDispatchReconcile(env, deps.log),
+);
 // Cancellations not yet delivered to their workflow (ADR-0092): leased claims, every process.
 const cancellations = app.get(RunCancelReconciler);
 const cancelReconciler = cancellations.start(

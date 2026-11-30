@@ -127,6 +127,7 @@ pub enum Problem {
     Unavailable,
     StoreDisabled,
     NotReadyDetail(String),
+    PoolOffline(String),
     SecretVersionRequired,
     InvalidTenant,
     TenantRequired,
@@ -237,6 +238,11 @@ impl Problem {
             Self::NotReadyDetail(detail) => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "not_ready",
+                detail.as_str(),
+            ),
+            Self::PoolOffline(detail) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "pool_offline",
                 detail.as_str(),
             ),
             Self::StoreDisabled => (

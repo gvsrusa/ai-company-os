@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WorkflowNotFoundError } from '@temporalio/client';
+import { verifyEnvelope } from '@aicos/agent-runtime';
 import { Agent, AgentRun, InvitationCreated, RunIntent, Task, TaskDetail } from '@aicos/contracts';
 import { withTenantTx } from '@aicos/database';
 import { RuntimeService, type Ctx } from '../../apps/api/src/runtime/runtime.service.js';
+import { runNativeDispatchReconcile } from '../../apps/api/src/operations/native-reconcile.js';
 import { RunDispatchReconciler } from '../../apps/api/src/runtime/run-dispatch.reconciler.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
@@ -29,7 +31,7 @@ const started: string[] = [];
 const taskQueue = `test-dispatch-${randomUUID()}`;
 const me = async (c: ApiClient) => (await c.get('/v1/me').expect(200)).body.id as string;
 const runtime = () => api.app.get(RuntimeService);
-const reconciler = () => api.app.get(RunDispatchReconciler);
+const nativePass = () => runNativeDispatchReconcile(api.deps.env);
 const ctx = (userId = ids.alice!): Ctx => ({
   scope: { tenantId: tenant, userId },
   correlationId: randomUUID(),
@@ -156,7 +158,7 @@ describe('the dispatch record', () => {
     expect(await dispatchRow(run.id)).toMatchObject({ state: 'started', attempts: 0 });
     expect((await wf(run.id).describe()).status.name).toBe('RUNNING');
     // Nothing is left for the reconciler, and a settled record is final.
-    expect((await reconciler().runOnce()).claimed).toBe(0);
+    expect((await nativePass()).claimed).toBe(0);
     await expect(overdue(run.id)).rejects.toThrow(/a started run dispatch is final/);
   });
 
@@ -177,7 +179,7 @@ describe('the dispatch record', () => {
     await bob.get(`/v1/agent-runs/${run.id}`, { 'X-Tenant-Id': ids.bobTenant! }).expect(404);
     // Recover it so it does not linger for later tests.
     await overdue(run.id);
-    expect((await reconciler().runOnce()).started).toBe(1);
+    expect((await nativePass()).started).toBe(1);
   });
 });
 
@@ -188,22 +190,50 @@ describe('recovery after a crash', () => {
     expect(await dispatchRow(run.id)).toMatchObject({ state: 'pending' });
     expect(await missing(run.id)).toBe(true);
     // Not yet due: the after-commit dispatch has its grace period.
-    expect((await reconciler().runOnce()).claimed).toBe(0);
+    expect((await nativePass()).claimed).toBe(0);
 
     await overdue(run.id);
-    expect(await reconciler().runOnce()).toMatchObject({ claimed: 1, started: 1 });
+    expect(await nativePass()).toMatchObject({ claimed: 1, started: 1 });
     const first = await wf(run.id).describe();
     expect(first.status.name).toBe('RUNNING');
+    const history = await wf(run.id).fetchHistory();
+    const start = history.events?.[0]?.workflowExecutionStartedEventAttributes;
+    expect(start?.taskQueue?.name).toBe(api.deps.env.SPEND_LEDGER_TASK_QUEUE);
+    const token = JSON.parse(Buffer.from(start?.input?.payloads?.[0]?.data ?? []).toString());
+    expect(verifyEnvelope(token, api.deps.env.WORKER_ENVELOPE_KEY)).toMatchObject({
+      runId: run.id,
+      tenantId: tenant,
+    });
     expect(await dispatchRow(run.id)).toMatchObject({ state: 'started' });
     expect(await audits(run.id, 'agent_run.dispatch_%')).toEqual([
       { action: 'agent_run.dispatch_recovered', actor_type: 'service' },
     ]);
     // A late after-commit dispatch, and another pass, change nothing: still one execution.
     expect(await runtime().dispatchRun(ctx(), run.id, 'now')).toEqual({ state: 'settled' });
-    expect((await reconciler().runOnce()).claimed).toBe(0);
+    expect((await nativePass()).claimed).toBe(0);
     expect((await wf(run.id).describe()).runId).toBe(first.runId);
     expect(await runRow(run.id)).toMatchObject({ state: 'queued' });
     expect((await detail(t)).task.state).toBe('running');
+  });
+
+  it('keeps recovery pending when Temporal is unreachable, then starts the same run', async () => {
+    const t = await readyTask('Interrupted workflow handoff');
+    const run = await crashAfterCommit(t);
+    await overdue(run.id);
+    const pass = await runNativeDispatchReconcile({
+      ...api.deps.env,
+      TEMPORAL_ADDRESS: '127.0.0.1:1',
+    });
+    expect(pass).toMatchObject({ claimed: 1, pending: 1 });
+    expect(await dispatchRow(run.id)).toMatchObject({ state: 'pending', attempts: 1 });
+    expect(await missing(run.id)).toBe(true);
+    expect((await nativePass()).claimed).toBe(0);
+    await db.su.query(
+      "UPDATE run_dispatches SET due_at = now() - interval '1 second', claimed_until = now() - interval '1 second' WHERE run_id = $1",
+      [run.id],
+    );
+    expect(await nativePass()).toMatchObject({ claimed: 1, started: 1 });
+    expect((await wf(run.id).describe()).status.name).toBe('RUNNING');
   });
 
   it('Temporal accepted but the API died before recording it: found running and settled', async () => {
@@ -215,7 +245,7 @@ describe('recovery after a crash', () => {
       args: ['accepted-before-the-crash'],
     });
     await overdue(run.id);
-    expect(await reconciler().runOnce()).toMatchObject({ claimed: 1, started: 1 });
+    expect(await nativePass()).toMatchObject({ claimed: 1, started: 1 });
     expect(await dispatchRow(run.id)).toMatchObject({ state: 'started' });
     expect((await wf(run.id).describe()).runId).toBe(handle.firstExecutionRunId);
   });
@@ -226,7 +256,7 @@ describe('recovery after a crash', () => {
     await overdue(run.id);
     const [a, pass, b] = await Promise.all([
       runtime().dispatchRun(ctx(), run.id, 'now'),
-      reconciler().runOnce(),
+      nativePass(),
       runtime().dispatchRun(ctx(ids.dave), run.id, 'now'),
     ]);
     // Exactly one of them settled the record; the others found it settled.
@@ -241,7 +271,7 @@ describe('recovery after a crash', () => {
     const run = await crashAfterCommit(t);
     await alice.post(`/v1/agent-runs/${run.id}/cancel`, {}, h).expect(202);
     await overdue(run.id);
-    expect(await reconciler().runOnce()).toMatchObject({ claimed: 1, refused: 1 });
+    expect(await nativePass()).toMatchObject({ claimed: 1, refused: 1 });
     expect(await missing(run.id)).toBe(true);
     expect(await runRow(run.id)).toMatchObject({ state: 'cancelled', outcome: 'cancelled' });
     expect(await dispatchRow(run.id)).toMatchObject({ state: 'refused' });
@@ -290,9 +320,9 @@ describe('recovery after a crash', () => {
 
     await overdue(runId);
     await Promise.all([
-      reconciler().runOnce(),
+      nativePass(),
       runtime().dispatchRun(ctx(), runId, 'now'),
-      reconciler().runOnce(),
+      api.app.get(RunDispatchReconciler).runOnce(),
     ]);
     expect((await detail(w)).runIntent).toMatchObject({ id: intent.id, status: 'consumed', runId });
     const consumed = (await audits(w, 'task.run_intent.%')).map((a) => a.action);
@@ -323,7 +353,7 @@ describe('recovery after a crash', () => {
     );
     started.push(b.id);
     await overdue(a.id);
-    expect(await reconciler().runOnce()).toMatchObject({ claimed: 1, refused: 1 });
+    expect(await nativePass()).toMatchObject({ claimed: 1, refused: 1 });
     expect(await dispatchRow(a.id)).toMatchObject({ state: 'refused' });
     expect(await missing(a.id)).toBe(true);
     expect((await detail(t)).task.state).toBe('running');

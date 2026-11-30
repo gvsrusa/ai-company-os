@@ -11,6 +11,16 @@ pub(super) struct Change<'a> {
     pub(super) version: i32,
 }
 impl Change<'_> {
+    pub(super) async fn transaction(&self, db: &sqlx::PgPool) -> Result<Tx, Problem> {
+        let mut tx = db.begin().await?;
+        sqlx::query("SELECT set_config('app.user_id',$1,true),set_config('app.tenant_id',$2,true)")
+            .bind(self.user)
+            .bind(self.tenant)
+            .execute(&mut *tx)
+            .await?;
+        Ok(tx)
+    }
+
     pub(super) async fn record(
         &self,
         tx: &mut Tx,

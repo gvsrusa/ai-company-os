@@ -78,12 +78,31 @@ async fn main() -> Result<()> {
         );
     if let Some(command) = env::args().nth(1) {
         ensure!(
-            command == "reconcile-cancellations" && env::args().len() == 2,
-            "usage: aicos-api [reconcile-cancellations]"
+            matches!(
+                command.as_str(),
+                "reconcile-cancellations" | "reconcile-dispatches"
+            ) && env::args().len() == 2,
+            "usage: aicos-api [reconcile-cancellations|reconcile-dispatches]"
         );
         let execution = aicos_temporal::ExecutionService::from_env()?;
-        let pass = resources::cancellation::reconcile(&db, &execution).await?;
-        println!("{}", serde_json::to_string(&pass)?);
+        if command == "reconcile-dispatches" {
+            let signing_key = zeroize::Zeroizing::new(
+                env::var("WORKER_ENVELOPE_KEY").context("WORKER_ENVELOPE_KEY is required")?,
+            );
+            ensure!(
+                signing_key.encode_utf16().count() >= 32,
+                "WORKER_ENVELOPE_KEY must be at least 32 characters"
+            );
+            let dispatcher = resources::dispatch::Dispatcher {
+                db: &db,
+                execution: &execution,
+                signing_key: signing_key.as_bytes(),
+            };
+            println!("{}", serde_json::to_string(&dispatcher.reconcile().await?)?);
+        } else {
+            let pass = resources::cancellation::reconcile(&db, &execution).await?;
+            println!("{}", serde_json::to_string(&pass)?);
+        }
         return Ok(());
     }
     let limit = env::var("TENANT_CREATE_LIMIT_PER_MIN")
