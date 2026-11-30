@@ -4,6 +4,8 @@ const binding = createRequire(import.meta.url)('./dist/backend.node');
 export const {
   NativeModelTransport,
   NativeOutboundTransport,
+  NativeReadonlyPostgres,
+  integrationCsv,
   classifyIntegrationAddress,
   resolveIntegrationHost,
   loadPushVapid,

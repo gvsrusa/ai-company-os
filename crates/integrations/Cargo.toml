@@ -1,0 +1,16 @@
+[package]
+name = "aicos-integrations"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+aicos-outbound = { path = "../outbound" }
+native-tls = { version = "0.2", features = ["alpn"] }
+postgres-native-tls = "0.5"
+tokio-postgres = "0.7"
+tokio = { version = "1", features = ["net","time","rt"] }
+url = "2"
+percent-encoding = "2"
+ryu-js = "1"

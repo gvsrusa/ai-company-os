@@ -213,3 +213,26 @@ export function resolveIntegrationHost(
   failure?: string;
   refused: boolean;
 }>;
+
+interface ReadonlyReply {
+  login?: string;
+  columns: string[];
+  rows: string[];
+  truncated: boolean;
+  failure?: 'query' | 'network' | 'outbound' | 'database';
+  message?: string;
+}
+export class NativeReadonlyPostgres {
+  constructor(roots: string[]);
+  verify(connection: string, allowLoopback: boolean, allowPrivate: boolean): Promise<ReadonlyReply>;
+  query(
+    connection: string,
+    allowLoopback: boolean,
+    allowPrivate: boolean,
+    query: string,
+    rowCap: number,
+    maxBytes: number,
+  ): Promise<ReadonlyReply>;
+}
+
+export function integrationCsv(rows: string[][]): string;

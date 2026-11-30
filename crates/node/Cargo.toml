@@ -12,6 +12,7 @@ doctest = false
 
 [dependencies]
 aicos-push = { path = "../push" }
+aicos-integrations = { path = "../integrations" }
 aicos-outbound = { path = "../outbound" }
 aicos-models = { path = "../models" }
 aicos-sandbox = { path = "../sandbox" }

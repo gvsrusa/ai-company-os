@@ -363,6 +363,9 @@ describe('event signatures', () => {
 });
 
 describe('CSV', () => {
+  it('preserves JavaScript string code units in quoted and unquoted cells', () => {
+    expect(toCsv(['x'], [['\ud800'], ['a,\udfff']])).toBe('x\r\n\ud800\r\n"a,\udfff"\r\n');
+  });
   it('quotes and neutralizes formulas', () => {
     expect(
       toCsv(
