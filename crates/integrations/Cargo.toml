@@ -19,3 +19,4 @@ hex = "0.4"
 subtle = "2"
 serde_json = { version = "1", features = ["raw_value"] }
 serde = "1"
+indexmap = "2"

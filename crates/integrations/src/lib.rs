@@ -2,6 +2,7 @@
 mod credentials;
 pub mod data;
 pub mod events;
+mod json_string;
 pub mod mcp;
 pub mod rest;
 use aicos_outbound::{
@@ -9,7 +10,7 @@ use aicos_outbound::{
     policy::{Class, Policy, classify},
     resolve,
 };
-use native_tls::{Certificate, TlsConnector};
+use native_tls::TlsConnector;
 use percent_encoding::percent_decode_str;
 use postgres_native_tls::MakeTlsConnector;
 use std::{collections::HashSet, env, time::Duration};
@@ -98,11 +99,10 @@ pub fn validate(query: &str) -> Result<&str, Failure> {
 
 impl Connector {
     pub fn new(roots: &[String]) -> Result<Self, native_tls::Error> {
-        let mut tls = TlsConnector::builder();
-        tls.disable_built_in_roots(true);
-        for root in roots {
-            tls.add_root_certificate(Certificate::from_pem(root.as_bytes())?);
-        }
+        Self::with_trust(&aicos_outbound::tls::Trust::explicit(roots)?)
+    }
+    pub fn with_trust(roots: &aicos_outbound::tls::Trust) -> Result<Self, native_tls::Error> {
+        let mut tls = roots.builder();
         let standard = tls.build()?;
         tls.request_alpns(&["postgresql"]);
         Ok(Self {

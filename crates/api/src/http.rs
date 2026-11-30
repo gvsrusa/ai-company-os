@@ -13,7 +13,13 @@ use uuid::Uuid;
 pub struct Entity(pub serde_json::Value);
 impl IntoResponse for Entity {
     fn into_response(self) -> Response {
-        let bytes = self.0.to_string().into_bytes();
+        JsonBytes(self.0.to_string().into_bytes()).into_response()
+    }
+}
+pub struct JsonBytes(pub Vec<u8>);
+impl IntoResponse for JsonBytes {
+    fn into_response(self) -> Response {
+        let bytes = self.0;
         let sha = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, &bytes);
         let tag = format!(
             "W/\"{:x}-{}\"",
@@ -118,6 +124,7 @@ pub enum Problem {
     Internal,
     Unavailable,
     StoreDisabled,
+    CredentialStoreDisabled(String),
     SecretVersionRequired,
     InvalidTenant,
     TenantRequired,
@@ -131,7 +138,7 @@ pub enum Problem {
     MissingDetail(&'static str),
     InvalidDetail(&'static str),
     InvalidInput(&'static str, serde_json::Value),
-    SecretReferences(String, serde_json::Value),
+    ValidationDetail(String, serde_json::Value),
     MediaType,
     MalformedBody,
     LargeBody,
@@ -171,6 +178,11 @@ impl Problem {
                 "push_not_configured",
                 "Browser notifications are not set up on this deployment (no VAPID keys).",
             ),
+            Self::CredentialStoreDisabled(detail) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "not_ready",
+                detail.as_str(),
+            ),
             Self::StoreDisabled => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "not_ready",
@@ -186,7 +198,7 @@ impl Problem {
                 "not_ready",
                 "The service is temporarily unavailable. Try again shortly.",
             ),
-            Self::SecretReferences(detail, _) => (
+            Self::ValidationDetail(detail, _) => (
                 StatusCode::BAD_REQUEST,
                 "validation_failed",
                 detail.as_str(),
@@ -280,7 +292,7 @@ impl Problem {
         if matches!(self, Self::InvalidTenant) {
             body["errors"] = json!([{"path":"tenantId","message":"must be a UUID"}]);
         }
-        if let Self::InvalidInput(_, errors) | Self::SecretReferences(_, errors) = &self {
+        if let Self::InvalidInput(_, errors) | Self::ValidationDetail(_, errors) = &self {
             body["errors"] = errors.clone();
         }
         if matches!(self, Self::SlugTaken(_)) {

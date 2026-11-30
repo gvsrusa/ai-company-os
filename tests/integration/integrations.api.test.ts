@@ -116,6 +116,9 @@ const ro = {
   password: randomBytes(12).toString('hex'),
 };
 
+const readonlyDsn = () =>
+  `postgres://${ro.role}:${ro.password}@${process.env.TEST_PG_HOST ?? '127.0.0.1'}:${process.env.POSTGRES_PORT ?? '55432'}/${ro.db}?sslmode=disable`;
+
 const relay = (backoff?: (n: number) => number) =>
   createOutboxRelay({
     db: relayDb,
@@ -191,11 +194,11 @@ beforeAll(async () => {
   );
 
   db = await createTestDatabase();
-  api = await startApi(db, { taskQueue });
-  native = await startNative(db.runtimeUrl, { ALLOW_LOOPBACK_INTEGRATION_TARGETS: 'true' });
-  nativeAlice = client(native.publicUrl, 'alice@alpha.test');
-  nativeCarol = client(native.publicUrl, 'carol@alpha.test');
-  nativeBob = client(native.publicUrl, 'bob@beta.test');
+  const keyEnv = {
+    SECRET_STORE_MASTER_KEY_REF: 'env:TEST_QUERY_KEY',
+    TEST_QUERY_KEY: randomBytes(32).toString('base64'),
+  };
+  api = await startApi(db, { taskQueue, env: keyEnv });
   worker = await startTestWorker(db, taskQueue, () => model);
   relayDb = createDb(db.runtimeUrl, { max: 4 });
   alice = await api.as('alice@alpha.test');
@@ -247,6 +250,14 @@ beforeAll(async () => {
   await rdb.query(`CREATE SEQUENCE ticket_seq`);
   await rdb.query(`GRANT USAGE ON SEQUENCE ticket_seq TO ${ro.role}`);
   await rdb.end();
+  native = await startNative(db.runtimeUrl, {
+    ...keyEnv,
+    ALLOW_LOOPBACK_INTEGRATION_TARGETS: 'true',
+    [tenantSecretPrefix(p.tenant) + 'WAREHOUSE_URL']: readonlyDsn(),
+  });
+  nativeAlice = client(native.publicUrl, 'alice@alpha.test');
+  nativeCarol = client(native.publicUrl, 'carol@alpha.test');
+  nativeBob = client(native.publicUrl, 'bob@beta.test');
 }, 180_000);
 
 afterAll(async () => {
@@ -739,8 +750,6 @@ describe('MCP tool gateway and scoped REST tool (INT-005)', () => {
 });
 
 describe('read-only database connector and approved export (INT-007)', () => {
-  const connString = () =>
-    `postgres://${ro.role}:${ro.password}@${process.env.TEST_PG_HOST ?? '127.0.0.1'}:${process.env.POSTGRES_PORT ?? '55432'}/${ro.db}?sslmode=disable`;
   const q = (as: ApiClient, query: string, headers = h, id = ids.pg!) =>
     as.post(`/v1/connections/${id}/query`, { query }, headers);
 
@@ -751,7 +760,7 @@ describe('read-only database connector and approved export (INT-007)', () => {
           provider: 'postgres',
           alias: 'warehouse',
           displayName: 'Warehouse',
-          credentialRef: secret(p.tenant, 'WAREHOUSE_URL', connString()),
+          credentialRef: secret(p.tenant, 'WAREHOUSE_URL', readonlyDsn()),
           allowPrivateNetwork: true,
         }).expect(201)
       ).body,
@@ -780,12 +789,52 @@ describe('read-only database connector and approved export (INT-007)', () => {
     expect(big.truncated).toBe(true);
   });
 
+  it('returns the same query bytes and audit metadata from the Rust server', async () => {
+    const sql = `SELECT '{ "after": 1.0, "3": 2, "1": 7, "escaped": "\\u00e9" }'::json AS nested,
+        9007199254740993::bigint AS precise, 7 AS "1", NULL::text AS nullable`;
+    const [a, b] = await Promise.all([q(carol, sql).expect(200), q(nativeCarol, sql).expect(200)]);
+    expect(b.text).toBe(a.text);
+    expect(b.headers.etag).toBe(a.headers.etag);
+    const invalid = await q(nativeAlice, 'SELECT 1; SELECT 2').expect(400);
+    expect(invalid.body.errors).toEqual([
+      { path: 'query', message: 'only a single statement without semicolons is allowed' },
+    ]);
+    await q(nativeCarol, 'SELECT 1 AS v, 2 AS v').expect(409);
+    const audit = await db.su.query(
+      "SELECT event_metadata FROM audit_events WHERE action='connection.queried' AND resource_id=$1 ORDER BY created_at DESC LIMIT 2",
+      [ids.pg],
+    );
+    expect(audit.rows).toHaveLength(2);
+    expect(audit.rows[0].event_metadata).toEqual(audit.rows[1].event_metadata);
+  });
+
+  it('uses an encrypted credential written in Nest and enforces its revocation on the next native query', async () => {
+    const path = `/v1/companies/${p.company}/secrets/QUERY_WAREHOUSE`;
+    await alice.put(path, { value: readonlyDsn() }, h).expect(201);
+    const c = Connection.parse(
+      (
+        await create(nativeAlice, {
+          provider: 'postgres',
+          alias: 'vault-warehouse',
+          displayName: 'Vault warehouse',
+          credentialRef: 'vault:QUERY_WAREHOUSE',
+          allowPrivateNetwork: true,
+        }).expect(201)
+      ).body,
+    );
+    expect((await verify(c.id)).status).toBe('active');
+    expect((await q(nativeCarol, 'SELECT 7 AS n', h, c.id).expect(200)).body.rows).toEqual([[7]]);
+    await nativeAlice.delete(path, ifm(1)).expect(200);
+    const denied = await q(nativeCarol, 'SELECT 8 AS n', h, c.id).expect(409);
+    expect(denied.body.detail).toMatch(/secret QUERY_WAREHOUSE was revoked/);
+  });
+
   it('refuses writes: by the allow-list, and by the read-only transaction', async () => {
     expect((await q(alice, 'DELETE FROM items').expect(400)).body.errors[0].path).toBe('query');
     await q(alice, 'SELECT 1; DELETE FROM items').expect(400);
     await q(alice, 'WITH d AS (DELETE FROM items RETURNING id) SELECT * FROM d').expect(409);
     // The role may advance this sequence, but not inside the connector's READ ONLY transaction.
-    const w = await q(alice, "SELECT nextval('ticket_seq')").expect(409);
+    const w = await q(nativeAlice, "SELECT nextval('ticket_seq')").expect(409);
     expect(w.body.detail).toMatch(/read-only/);
     const rdb = new pg.Client({ connectionString: pgUrl('postgres', ro.db) });
     await rdb.connect();
@@ -1249,6 +1298,7 @@ describe('tenant isolation on every new route', () => {
         path.includes('event-subscriptions') ||
         path.endsWith('/connections') ||
         path.endsWith('/tool-policy') ||
+        path.endsWith('/query') ||
         path === `/v1/connections/${ids.http}/revoke`
       ) {
         const res =

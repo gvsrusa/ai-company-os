@@ -18,6 +18,7 @@ use tokio::net::TcpListener;
 
 #[derive(Clone)]
 struct App {
+    external_db: Arc<aicos_integrations::Connector>,
     loopback_integrations: bool,
     push_public_key: Option<Arc<str>>,
     pools: Arc<resources::pool::Access>,
@@ -113,7 +114,9 @@ async fn main() -> Result<()> {
         Err(_) | Ok("") => matches!(env::var("NODE_ENV").as_deref(), Ok("development" | "test")),
         _ => anyhow::bail!("ALLOW_LOOPBACK_INTEGRATION_TARGETS must be true or false"),
     };
+    let trust = aicos_outbound::tls::Trust::standalone()?;
     let state = App {
+        external_db: Arc::new(aicos_integrations::Connector::with_trust(&trust)?),
         loopback_integrations,
         push_public_key: push.map(|key| Arc::from(key.public_key)),
         pools: Arc::new(resources::pool::Access::from_env()?),

@@ -10,6 +10,11 @@ use zeroize::Zeroizing;
 const DEV_KEY: &[u8; 32] = b"dev-only-secret-store-key-012345";
 type Key = Zeroizing<Vec<u8>>;
 
+pub enum OpenError {
+    MissingKey(i32),
+    InvalidEnvelope,
+}
+
 pub struct Keyring {
     keys: BTreeMap<i32, Key>,
 }
@@ -106,6 +111,26 @@ impl Keyring {
 
     pub fn seal(&self, row: &Binding<'_>, plaintext: &[u8]) -> Result<Envelope> {
         seal(row, self.current(), self.key(self.current())?, plaintext)
+    }
+
+    /// Open an existing envelope using its recorded master key version. Never expose a master key.
+    pub fn open_text(
+        &self,
+        row: &Binding<'_>,
+        version: i32,
+        wrapped: &[u8],
+        value: &[u8],
+    ) -> Result<Zeroizing<String>, OpenError> {
+        let key = self
+            .keys
+            .get(&version)
+            .ok_or(OpenError::MissingKey(version))?;
+        let bytes =
+            open(row, version, key, wrapped, value).map_err(|_| OpenError::InvalidEnvelope)?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| OpenError::InvalidEnvelope)?;
+        Ok(Zeroizing::new(
+            text.strip_prefix('\u{feff}').unwrap_or(text).to_owned(),
+        ))
     }
 
     pub fn rewrap(&self, row: &Binding<'_>, from: i32, blob: &[u8]) -> Result<Vec<u8>> {

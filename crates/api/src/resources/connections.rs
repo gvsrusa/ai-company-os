@@ -1,5 +1,6 @@
 //! Registered connections and their permitted read-only MCP tools.
 mod create;
+mod query;
 use super::{TenantScope, change::Change, ensure_company, input, scope, uuid_param, write};
 use crate::{
     App,
@@ -23,6 +24,7 @@ pub fn router() -> Router<App> {
             "/v1/companies/{company_id}/connections",
             get(list).post(create::create),
         )
+        .route("/v1/connections/{connection_id}/query", post(query::query))
         .route("/v1/connections/{connection_id}/revoke", post(mutate))
         .route("/v1/connections/{connection_id}/tool-policy", put(mutate))
 }

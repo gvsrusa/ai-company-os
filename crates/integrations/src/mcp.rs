@@ -1,6 +1,6 @@
 //! Streamable HTTP client for the gateway's MCP initialization, discovery and invocation.
-mod strings;
 use super::rest::{RESPONSE_CAP, TIMEOUT_MS};
+use crate::json_string as strings;
 use aicos_outbound::{Failure, Request, Response, Transport, policy::Policy};
 use serde_json::value::RawValue;
 use std::{

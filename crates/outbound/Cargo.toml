@@ -16,3 +16,5 @@ hyper-util = { version = "0.1", features = ["client-legacy", "tokio", "http1"] }
 tower-service = "0.3"
 tokio = { version = "1", features = ["net", "time"] }
 url = "2"
+rustls-native-certs = "0.8"
+rustls-pki-types = "1"

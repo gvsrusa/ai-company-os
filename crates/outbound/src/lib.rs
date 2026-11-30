@@ -1,5 +1,6 @@
 //! Bounded outbound HTTP with a single, policy-checked resolution per connection.
 pub mod policy;
+pub mod tls;
 use bytes::Bytes;
 use http::{
     Method,
@@ -14,7 +15,7 @@ use hyper_util::{
     },
     rt::TokioExecutor,
 };
-use native_tls::{Certificate, TlsConnector};
+use native_tls::TlsConnector;
 use policy::{Class, Policy, classify};
 use std::{
     collections::HashMap,
@@ -124,12 +125,12 @@ pub async fn resolve(
 
 impl Transport {
     pub fn new(roots: &[String]) -> Result<Self, native_tls::Error> {
-        let mut tls = TlsConnector::builder();
-        tls.disable_built_in_roots(true);
-        for pem in roots {
-            tls.add_root_certificate(Certificate::from_pem(pem.as_bytes())?);
-        }
-        Ok(Self { tls: tls.build()? })
+        Self::with_trust(&tls::Trust::explicit(roots)?)
+    }
+    pub fn with_trust(roots: &tls::Trust) -> Result<Self, native_tls::Error> {
+        Ok(Self {
+            tls: roots.builder().build()?,
+        })
     }
     pub async fn send(&self, req: Request) -> Result<Response, Failure> {
         let timeout = req.timeout_ms;

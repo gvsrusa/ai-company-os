@@ -273,14 +273,7 @@ pub(super) async fn assert_references(
                 Some(_) => Some(format!("secret {name} was revoked")),
                 None => Some(format!("no secret {name} in this company")),
             }
-        } else if reference
-            .strip_prefix("env:")
-            .is_some_and(|name| name.starts_with(&prefix))
-            || std::env::var("SHARED_SECRET_REFS")
-                .unwrap_or_default()
-                .split(',')
-                .any(|r| r.trim() == reference)
-        {
+        } else if permitted_env(reference, &prefix) {
             None
         } else {
             Some("reference not permitted for this organization".into())
@@ -290,7 +283,7 @@ pub(super) async fn assert_references(
         }
     }
     if !errors.is_empty() {
-        return Err(Problem::SecretReferences(
+        return Err(Problem::ValidationDetail(
             format!(
                 "Secret references must be vault: secrets of this company, or env: references in this organization's namespace (env:{prefix}…) or shared by the operator."
             ),
@@ -298,4 +291,138 @@ pub(super) async fn assert_references(
         ));
     }
     Ok(())
+}
+
+fn permitted_env(reference: &str, prefix: &str) -> bool {
+    let Some(name) = reference.strip_prefix("env:") else {
+        return false;
+    };
+    if !(3..=64).contains(&name.len())
+        || !name.as_bytes()[0].is_ascii_uppercase()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return false;
+    }
+    name.starts_with(prefix)
+        || std::env::var("SHARED_SECRET_REFS")
+            .unwrap_or_default()
+            .split(',')
+            .any(|r| r.trim() == reference)
+}
+
+/// Resolve a connector credential under the user's RLS context before any remote call.
+/// Record last use on a separate transaction with the same identity and no waiting row lock.
+pub(super) async fn credential(
+    app: &App,
+    ctx: &mut TenantScope,
+    company: &str,
+    reference: Option<&str>,
+) -> Result<Option<zeroize::Zeroizing<String>>, Problem> {
+    let Some(reference) = reference else {
+        return Ok(None);
+    };
+    let Some(name) = reference.strip_prefix("vault:") else {
+        let prefix = format!("T_{}_", ctx.tenant.replace('-', "").to_ascii_uppercase());
+        if !permitted_env(reference, &prefix) {
+            return Err(Problem::LifecycleConflict(format!(
+                "The connection's credential ({reference}) is not permitted for this organization."
+            )));
+        }
+        let text = reference
+            .strip_prefix("env:")
+            .and_then(|name| std::env::var(name).ok())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                Problem::LifecycleConflict(format!(
+                    "The connection's credential ({reference}) is not available to this service."
+                ))
+            })?;
+        return Ok(Some(zeroize::Zeroizing::new(text)));
+    };
+    let ring = app.keyring.as_ref().ok_or_else(|| {
+        Problem::CredentialStoreDisabled(format!(
+            "The credential ({reference}) is in the secret store, which is not configured on this deployment."
+        ))
+    })?;
+    let unavailable = |reason: String| {
+        Problem::LifecycleConflict(format!(
+            "The credential ({reference}) cannot be used: {reason}."
+        ))
+    };
+    let rec = sqlx::query(
+        "SELECT status,version,value_ct,data_key_ct,key_version FROM tenant_secrets
+         WHERE company_id=$1::text::uuid AND tenant_id=$2::text::uuid AND name=$3",
+    )
+    .bind(company)
+    .bind(&ctx.tenant)
+    .bind(name)
+    .fetch_optional(&mut *ctx.tx)
+    .await?
+    .ok_or_else(|| unavailable(format!("secret {name} does not exist in this company")))?;
+    let sealed = (
+        rec.try_get::<Option<&[u8]>, _>("value_ct")?,
+        rec.try_get::<Option<&[u8]>, _>("data_key_ct")?,
+        rec.try_get::<Option<i32>, _>("key_version")?,
+    );
+    let (Some(value), Some(wrapped), Some(key_version)) = sealed else {
+        return Err(unavailable(format!(
+            "secret {name} was revoked; set a new value to use it again"
+        )));
+    };
+    if rec.try_get::<&str, _>("status")? != "active" {
+        return Err(unavailable(format!(
+            "secret {name} was revoked; set a new value to use it again"
+        )));
+    }
+    let row = aicos_vault::Binding {
+        tenant: &ctx.tenant,
+        company,
+        name,
+        version: rec.try_get("version")?,
+    };
+    let value = ring.open_text(&row, key_version, wrapped, value).map_err(|error| {
+        unavailable(match error {
+            aicos_vault::OpenError::MissingKey(v) => format!(
+                "the secret was encrypted with master key version {v}, which this process does not have"
+            ),
+            aicos_vault::OpenError::InvalidEnvelope =>
+                "the secret could not be decrypted (it was altered or moved)".into(),
+        })
+    })?;
+    let app = app.clone();
+    let (user, tenant, company, name) = (
+        ctx.user.clone(),
+        ctx.tenant.clone(),
+        company.to_owned(),
+        name.to_owned(),
+    );
+    tokio::spawn(async move {
+        let result = async {
+            let mut tx = crate::identity::user_tx(&app, &user).await?;
+            sqlx::query("SELECT set_config('app.tenant_id',$1,true)")
+                .bind(tenant)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query(
+                "UPDATE tenant_secrets SET last_used_at=now() WHERE id IN (
+                    SELECT id FROM tenant_secrets WHERE company_id=$1::text::uuid AND name=$2
+                    AND (last_used_at IS NULL OR last_used_at<now()-interval '1 minute')
+                    FOR UPDATE SKIP LOCKED
+                 )",
+            )
+            .bind(&company)
+            .bind(name)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok::<_, Problem>(())
+        }
+        .await;
+        if result.is_err() {
+            eprintln!("Failed to record credential use for company {company}");
+        }
+    });
+    Ok(Some(value))
 }
