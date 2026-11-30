@@ -212,6 +212,7 @@ pub enum Problem {
     },
     SummaryUnavailable(String, serde_json::Value),
     KeyReuse,
+    NotComparable,
     Throttled,
 }
 impl Problem {
@@ -383,6 +384,11 @@ impl Problem {
                 "conflict",
                 "This tenant slug is already in use.",
             ),
+            Self::NotComparable => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "not_comparable",
+                "Deployments of different applications cannot be compared.",
+            ),
             Self::KeyReuse => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "idempotency_key_reuse",
@@ -467,7 +473,7 @@ impl Problem {
 
     pub fn response(self, id: &RequestId) -> Response {
         let (status, code, detail) = self.description();
-        let mut body = json!({"type":format!("urn:aicos:problem:{code}"),"title":match self { Self::KeyReuse | Self::CoordinatorIneligible(_) => Some("Unprocessable Content"), Self::LargeBody => Some("Content Too Large"), _ => status.canonical_reason() },"status":status.as_u16(),"code":code,"detail":detail,"correlationId":id.0});
+        let mut body = json!({"type":format!("urn:aicos:problem:{code}"),"title":match status { StatusCode::UNPROCESSABLE_ENTITY => Some("Unprocessable Content"), StatusCode::PAYLOAD_TOO_LARGE => Some("Content Too Large"), _ => status.canonical_reason() },"status":status.as_u16(),"code":code,"detail":detail,"correlationId":id.0});
         if let Self::ArtifactAmbiguous(_, choices) = &self {
             body["choices"] = json!(choices);
         }

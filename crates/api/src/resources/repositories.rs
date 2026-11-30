@@ -1,6 +1,6 @@
 //! Provider observations for a registered repository, taken outside the write transaction.
-mod github;
-mod local;
+pub(super) mod github;
+pub(super) mod local;
 use super::*;
 use crate::tenants::{issue, type_name};
 use axum::{Router, extract::Request, routing::post};
@@ -14,6 +14,29 @@ pub(super) struct Info {
     pub(super) branch: String,
     pub(super) visibility: &'static str,
     pub(super) head: String,
+}
+
+pub(super) struct CommitRange {
+    pub status: String,
+    pub ahead: u64,
+    pub behind: u64,
+    pub merge_base: Option<String>,
+    pub commits: Vec<String>,
+    pub truncated: bool,
+}
+
+pub(super) enum CompareFailure {
+    MissingRevision,
+    Unavailable,
+    Refused(String),
+}
+
+const COMPARE_LIMIT: usize = 250;
+
+fn valid_sha(s: &str) -> bool {
+    s.len() == 40
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
 fn connection(req: &Request) -> Result<Option<&str>, Problem> {

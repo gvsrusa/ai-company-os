@@ -1,5 +1,6 @@
 //! Tenant-scoped build, CI history and deployment inspection.
 mod build_input;
+mod compare;
 mod deploy;
 mod outcome;
 mod overview;
@@ -25,6 +26,10 @@ enum View {
 }
 pub fn router() -> Router<App> {
     Router::new()
+        .route(
+            "/v1/deployments/{deployment_id}/compare",
+            axum::routing::get(compare::handle),
+        )
         .route(
             "/v1/deployments/{deployment_id}/promote-verified-staging",
             axum::routing::post(staging::promote),

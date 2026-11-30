@@ -1,4 +1,4 @@
-use super::{Info, Problem};
+use super::{COMPARE_LIMIT, CommitRange, CompareFailure, Info, Problem, valid_sha};
 use crate::resources::connections;
 use regex::Regex;
 use reqwest::{Client, StatusCode, Url};
@@ -11,26 +11,30 @@ fn unavailable() -> Problem {
     Problem::NotReadyDetail("GitHub is unavailable right now. Try again shortly.".into())
 }
 
-async fn read(client: &Client, url: Url, token: &str) -> Result<Option<Value>, Problem> {
+enum ReadError {
+    Temporary,
+    Http(StatusCode, String, bool),
+    Json,
+}
+async fn request(client: &Client, url: Url, token: &str) -> Result<Value, ReadError> {
     tokio::time::timeout(Duration::from_secs(30), async {
         let reply = connections::github::get(client, url, token)
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(|_| ReadError::Temporary)?;
         let status = reply.status();
-        if matches!(status, StatusCode::NOT_FOUND | StatusCode::FORBIDDEN) {
-            return Ok(None);
-        }
         if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
-            return Err(unavailable());
+            return Err(ReadError::Temporary);
         }
-        let bytes = reply.bytes().await.map_err(|_| unavailable())?;
+        let rate_limited = status == StatusCode::FORBIDDEN
+            && reply
+                .headers()
+                .get("x-ratelimit-remaining")
+                .is_some_and(|h| h == "0");
+        let bytes = reply.bytes().await.map_err(|_| ReadError::Temporary)?;
         let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
         let json = serde_json::from_slice::<Value>(bytes);
         if !status.is_success() {
-            let mut msg = format!(
-                "GitHub refused the request: GitHub returned {}",
-                status.as_u16()
-            );
+            let mut msg = format!("GitHub returned {}", status.as_u16());
             if let Some(message) = json
                 .ok()
                 .and_then(|o| o["message"].as_str().map(str::to_owned))
@@ -40,12 +44,113 @@ async fn read(client: &Client, url: Url, token: &str) -> Result<Option<Value>, P
                     &message.encode_utf16().take(200).collect::<Vec<_>>(),
                 ));
             }
-            return Err(Problem::LifecycleConflict(connections::redact(msg, token)));
+            return Err(ReadError::Http(status, msg, rate_limited));
         }
-        Ok(Some(json.map_err(|_| Problem::Internal)?))
+        json.map_err(|_| ReadError::Json)
     })
     .await
-    .map_err(|_| unavailable())?
+    .map_err(|_| ReadError::Temporary)?
+}
+async fn read(client: &Client, url: Url, token: &str) -> Result<Option<Value>, Problem> {
+    match request(client, url, token).await {
+        Ok(v) => Ok(Some(v)),
+        Err(ReadError::Http(StatusCode::NOT_FOUND | StatusCode::FORBIDDEN, _, _)) => Ok(None),
+        Err(ReadError::Http(_, msg, _)) => Err(Problem::LifecycleConflict(connections::redact(
+            format!("GitHub refused the request: {msg}"),
+            token,
+        ))),
+        Err(ReadError::Temporary) => Err(unavailable()),
+        Err(ReadError::Json) => Err(Problem::Internal),
+    }
+}
+
+async fn page(
+    client: &Client,
+    mut url: Url,
+    number: usize,
+    token: &str,
+) -> Result<Value, CompareFailure> {
+    url.query_pairs_mut()
+        .append_pair("per_page", "100")
+        .append_pair("page", &number.to_string());
+    request(client, url, token).await.map_err(|e| match e {
+        ReadError::Http(StatusCode::NOT_FOUND, _, _) => CompareFailure::MissingRevision,
+        ReadError::Http(_, msg, false) => CompareFailure::Refused(msg),
+        _ => CompareFailure::Unavailable,
+    })
+}
+
+fn commits(page: &Value) -> impl Iterator<Item = String> + '_ {
+    page["commits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry["sha"].as_str())
+        .filter(|s| valid_sha(s))
+        .map(String::from)
+}
+
+pub(in crate::resources) async fn compare(
+    client: Option<&Client>,
+    owner: &str,
+    name: &str,
+    token: &str,
+    base: &str,
+    head: &str,
+) -> Result<CommitRange, CompareFailure> {
+    for (label, valid) in [
+        ("owner", NAME.is_match(owner)),
+        ("repository", NAME.is_match(name)),
+        ("sha", valid_sha(base) && valid_sha(head)),
+    ] {
+        if !valid {
+            return Err(CompareFailure::Refused(format!("invalid {label}")));
+        }
+    }
+    let client = client.ok_or(CompareFailure::Unavailable)?;
+    let url = Url::parse(&format!(
+        "https://api.github.com/repos/{owner}/{name}/compare/{base}...{head}"
+    ))
+    .map_err(|_| CompareFailure::Unavailable)?;
+    let first = page(client, url.clone(), 1, token).await?;
+    let status = first["status"]
+        .as_str()
+        .filter(|s| matches!(*s, "ahead" | "behind" | "identical" | "diverged"))
+        .ok_or(CompareFailure::Unavailable)?;
+    let count = |key: &str| {
+        first[key]
+            .as_f64()
+            .filter(|v| v.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(v))
+            .map(|v| v as u64)
+            .ok_or(CompareFailure::Unavailable)
+    };
+    let (ahead, behind, total) = (
+        count("ahead_by")?,
+        count("behind_by")?,
+        count("total_commits")?,
+    );
+    let merge_base = first["merge_base_commit"]["sha"]
+        .as_str()
+        .filter(|s| valid_sha(s))
+        .map(String::from);
+    let mut listed: Vec<_> = commits(&first).collect();
+    let mut last = listed.len();
+    let mut number = 2;
+    while last == 100 && (listed.len() as u64) < total.min(COMPARE_LIMIT as u64) {
+        let start = listed.len();
+        listed.extend(commits(&page(client, url.clone(), number, token).await?));
+        last = listed.len() - start;
+        number += 1;
+    }
+    listed.truncate(COMPARE_LIMIT);
+    Ok(CommitRange {
+        status: status.into(),
+        ahead,
+        behind,
+        merge_base,
+        truncated: (listed.len() as u64) < total,
+        commits: listed,
+    })
 }
 
 async fn at(

@@ -1,4 +1,4 @@
-use super::{Info, Problem};
+use super::{COMPARE_LIMIT, CommitRange, CompareFailure, Info, Problem, valid_sha};
 use regex::Regex;
 use std::{
     ffi::OsStr,
@@ -133,11 +133,7 @@ pub(super) async fn observe(
         ],
     )
     .await?;
-    if head.len() != 40
-        || !head
-            .bytes()
-            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
-    {
+    if !valid_sha(&head) {
         return Ok(None);
     }
     Ok(Some(Info {
@@ -146,4 +142,91 @@ pub(super) async fn observe(
         visibility: "private",
         head,
     }))
+}
+
+pub(in crate::resources) async fn compare(
+    root: &str,
+    owner: &str,
+    name: &str,
+    base: &str,
+    head: &str,
+) -> Result<CommitRange, CompareFailure> {
+    if !valid_sha(head) || !valid_sha(base) {
+        return Err(CompareFailure::Refused("invalid sha".into()));
+    }
+    let repo = path(root, owner, name)
+        .await
+        .map_err(|p| match p {
+            Problem::ResourceConflict(_) => {
+                CompareFailure::Refused("invalid repository name".into())
+            }
+            _ => CompareFailure::Unavailable,
+        })?
+        .ok_or(CompareFailure::MissingRevision)?;
+    for sha in [base, head] {
+        git(
+            &repo,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{sha}^{{commit}}"),
+            ],
+        )
+        .await
+        .map_err(|_| CompareFailure::MissingRevision)?;
+    }
+    let counts = git(
+        &repo,
+        &[
+            "rev-list",
+            "--left-right",
+            "--count",
+            &format!("{base}...{head}"),
+        ],
+    )
+    .await
+    .map_err(|_| CompareFailure::Unavailable)?;
+    let counts: Vec<_> = counts
+        .split_whitespace()
+        .map(str::parse::<u64>)
+        .collect::<Result<_, _>>()
+        .map_err(|_| CompareFailure::Unavailable)?;
+    let [behind, ahead] = counts[..] else {
+        return Err(CompareFailure::Unavailable);
+    };
+    let merge_base = git(&repo, &["merge-base", base, head])
+        .await
+        .ok()
+        .filter(|s| valid_sha(s));
+    let listed = git(
+        &repo,
+        &[
+            "rev-list",
+            &format!("--max-count={COMPARE_LIMIT}"),
+            &format!("{base}..{head}"),
+        ],
+    )
+    .await
+    .map_err(|_| CompareFailure::Unavailable)?;
+    let commits: Vec<_> = listed
+        .lines()
+        .rev()
+        .filter(|s| valid_sha(s))
+        .map(String::from)
+        .collect();
+    let status = match (ahead, behind) {
+        (0, 0) => "identical",
+        (_, 0) => "ahead",
+        (0, _) => "behind",
+        _ => "diverged",
+    };
+    Ok(CommitRange {
+        status: status.into(),
+        ahead,
+        behind,
+        merge_base,
+        truncated: (commits.len() as u64) < ahead,
+        commits,
+    })
 }
