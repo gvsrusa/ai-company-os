@@ -398,7 +398,7 @@ async fn report_job(
                         "Too small: expected string to have >=1 characters",
                     ));
                 }
-                if msg.encode_utf16().count() > 1000 {
+                if msg.chars().count() > 1000 {
                     errors.push(issue(
                         "message",
                         "Too big: expected string to have <=1000 characters",
@@ -558,7 +558,7 @@ async fn stop_job(
                 "Too small: expected string to have >=1 characters",
             ));
         }
-        if s.encode_utf16().count() > 100 {
+        if s.chars().count() > 100 {
             errors.push(issue(
                 "version",
                 "Too big: expected string to have <=100 characters",

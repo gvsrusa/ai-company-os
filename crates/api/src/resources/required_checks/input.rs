@@ -35,7 +35,7 @@ pub(super) fn requested(req: &Request) -> Result<&[Value], Problem> {
                     &format!("{prefix}.name"),
                     "Too small: expected string to have >=1 characters",
                 )),
-                Some(s) if s.encode_utf16().count() > 200 => errors.push(issue(
+                Some(s) if s.chars().count() > 200 => errors.push(issue(
                     &format!("{prefix}.name"),
                     "Too big: expected string to have <=200 characters",
                 )),

@@ -68,7 +68,7 @@ impl Input {
                 "name",
                 "Too small: expected string to have >=1 characters",
             )),
-            Some(s) if s.encode_utf16().count() > 200 => errors.push(issue(
+            Some(s) if s.chars().count() > 200 => errors.push(issue(
                 "name",
                 "Too big: expected string to have <=200 characters",
             )),

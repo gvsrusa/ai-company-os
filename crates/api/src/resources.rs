@@ -17,6 +17,7 @@ pub mod required_checks;
 pub mod runs;
 pub mod secrets;
 pub mod subscriptions;
+pub mod task_dependencies;
 pub mod write;
 use crate::http::Entity;
 use crate::{
@@ -64,7 +65,7 @@ async fn active_member(tx: &mut Tx, key: &str, field: &str) -> Result<(), Proble
 fn valid_dto_uuid(s: &str) -> bool {
     parsed_uuid(s).is_some()
         || s == "00000000-0000-0000-0000-000000000000"
-        || s.eq_ignore_ascii_case("ffffffff-ffff-ffff-ffff-ffffffffffff")
+        || s == "ffffffff-ffff-ffff-ffff-ffffffffffff"
 }
 
 fn uuid_param(name: &'static str, value: &str) -> Result<String, Problem> {
@@ -85,6 +86,7 @@ fn uuid_param(name: &'static str, value: &str) -> Result<String, Problem> {
         "repositoryId" => "repositoryId must be a UUID",
         "projectId" => "projectId must be a UUID",
         "subscriptionId" => "subscriptionId must be a UUID",
+        "taskId" => "taskId must be a UUID",
         "tenantId" => "tenantId must be a UUID",
         "invitationId" => "invitationId must be a UUID",
         "userId" => "userId must be a UUID",
@@ -201,8 +203,10 @@ enum PageKind {
     Standard,
     Invitations,
     Applications,
+    DependencyCandidates,
 }
 struct Page {
+    query: String,
     project: Option<String>,
     open: bool,
     limit: usize,
@@ -211,12 +215,14 @@ struct Page {
 impl Page {
     fn parse(raw: &str, kind: PageKind) -> Result<Self, Problem> {
         let invitations = kind == PageKind::Invitations;
+        let candidates = kind == PageKind::DependencyCandidates;
         let mut fields: HashMap<String, Vec<String>> = HashMap::new();
         let mut extras = Vec::new();
         for (key, value) in url::form_urlencoded::parse(raw.as_bytes()) {
             if !matches!(key.as_ref(), "limit" | "cursor")
                 && !(invitations && key == "status")
                 && !(kind == PageKind::Applications && key == "project")
+                && !(candidates && key == "q")
                 && !fields.contains_key(key.as_ref())
             {
                 extras.push(json!(key).to_string());
@@ -227,6 +233,21 @@ impl Page {
                 .push(value.into_owned());
         }
         let mut errors = Vec::new();
+        let mut query = String::new();
+        if candidates && let Some(values) = fields.get("q") {
+            query = values[0].trim_matches(input::js_whitespace).to_owned();
+            if values.len() != 1 {
+                errors.push(crate::tenants::issue(
+                    "q",
+                    "Invalid input: expected string, received array",
+                ));
+            } else if query.chars().count() > 200 {
+                errors.push(crate::tenants::issue(
+                    "q",
+                    "Too big: expected string to have <=200 characters",
+                ));
+            }
+        }
         let mut open = false;
         if invitations && let Some(status) = fields.get("status") {
             open = status.len() == 1 && status[0] == "open";
@@ -240,7 +261,7 @@ impl Page {
                 Some("Invalid input: expected string, received array")
             } else if s.is_empty() {
                 Some("Too small: expected string to have >=1 characters")
-            } else if s.encode_utf16().count() > 512 {
+            } else if s.chars().count() > 512 {
                 Some("Too big: expected string to have <=512 characters")
             } else {
                 None
@@ -252,9 +273,13 @@ impl Page {
                 Some(s.clone())
             }
         });
-        let mut limit = if invitations { 100 } else { 25 };
+        let mut limit = match kind {
+            PageKind::Invitations => 100,
+            PageKind::DependencyCandidates => 20,
+            _ => 25,
+        };
         if let Some(v) = fields.get("limit") {
-            let s = v[0].trim();
+            let s = v[0].trim_matches(input::js_whitespace);
             let number = if v.len() != 1 {
                 f64::NAN
             } else if s.is_empty() {
@@ -270,6 +295,8 @@ impl Page {
                 Some("Invalid input: expected int, received number")
             } else if number < 1.0 {
                 Some("Too small: expected number to be >=1")
+            } else if candidates && number > 50.0 {
+                Some("Too big: expected number to be <=50")
             } else if number > 100.0 {
                 Some("Too big: expected number to be <=100")
             } else {
@@ -304,6 +331,7 @@ impl Page {
             ));
         }
         Ok(Self {
+            query,
             project,
             limit,
             cursor,

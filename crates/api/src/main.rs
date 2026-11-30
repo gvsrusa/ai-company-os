@@ -80,7 +80,7 @@ async fn main() -> Result<()> {
     );
     let cursor_key = env::var("CURSOR_HMAC_KEY").context("CURSOR_HMAC_KEY is required")?;
     ensure!(
-        cursor_key.encode_utf16().count() >= 32,
+        cursor_key.chars().count() >= 32,
         "CURSOR_HMAC_KEY must be at least 32 characters"
     );
     let local_git_enabled = match env::var("ALLOW_LOCAL_GIT_REPOSITORIES").as_deref() {
@@ -292,6 +292,7 @@ async fn main() -> Result<()> {
         )
         .merge(resources::required_checks::router())
         .merge(resources::objectives::router())
+        .merge(resources::task_dependencies::router())
         .merge(resources::merge_mode::router())
         .merge(resources::pool::router())
         .merge(resources::notifications::router())

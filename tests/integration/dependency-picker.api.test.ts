@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { InvitationCreated, Task, TaskDependencyCandidatePage } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -11,6 +12,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let rustAlice: ApiClient;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member (a second session)
 let carol: ApiClient; // auditor
@@ -35,6 +38,8 @@ const qs = (q: string) => `?q=${encodeURIComponent(q)}`;
 beforeAll(async () => {
   db = await createTestDatabase();
   api = await startApi(db);
+  native = await startNative(db.runtimeUrl);
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -67,6 +72,7 @@ beforeAll(async () => {
     .body.id as string;
 });
 afterAll(async () => {
+  await stopNative(native?.child);
   await api.close();
   await db.drop();
 });
@@ -90,10 +96,13 @@ describe('finding a task to wait for', () => {
     let cursor: string | null = null;
     let pages = 0;
     do {
-      const r: ReturnType<typeof TaskDependencyCandidatePage.parse> = await page(
-        source.id,
-        `?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
+      const query = `?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+      const [rust, nest] = await Promise.all(
+        [rustAlice, alice].map((who) => candidates(source.id, query, who).expect(200)),
       );
+      expect(rust.text).toEqual(nest.text);
+      expect(rust.headers.etag).toEqual(nest.headers.etag);
+      const r = TaskDependencyCandidatePage.parse((pages % 2 === 0 ? rust : nest).body);
       seen.push(...r.items.map((i) => i.id));
       cursor = r.nextCursor;
       pages += 1;
@@ -117,7 +126,12 @@ describe('finding a task to wait for', () => {
     });
     const byId = await page(source.id, qs(oldest.id.toUpperCase()));
     expect(byId.items.map((i) => i.id)).toEqual([oldest.id]);
-    await dep(source.id, oldest.id).expect(201);
+    const key = 'dep-picker-replay-0001';
+    const added = await dep(source.id, oldest.id, rustAlice)
+      .set('Idempotency-Key', key)
+      .expect(201);
+    const replay = await dep(source.id, oldest.id, alice).set('Idempotency-Key', key).expect(201);
+    expect(replay.body).toEqual(added.body);
     // An existing edge is no longer offered.
     expect((await page(source.id, qs(oldest.id))).items).toEqual([]);
   });
@@ -134,11 +148,44 @@ describe('finding a task to wait for', () => {
     expect((await page(source.id, qs('shared title'))).items.map((i) => i.id)).toEqual([here.id]);
   });
 
+  it('matches literal wildcard characters and returns the same query and body validation errors', async () => {
+    const literal = await task('Margin 20% item_a\\b');
+    for (const query of [qs('%'), qs('_'), qs('\\'), qs('\uFEFF20% item_'), qs(literal.id)]) {
+      const [a, b] = await Promise.all(
+        [rustAlice, alice].map((who) => page(source.id, query, who)),
+      );
+      expect(a).toEqual(b);
+      expect(a.items.map((item) => item.id)).toEqual([literal.id]);
+    }
+    const unicodeQuery = qs('🔍'.repeat(200));
+    for (const who of [rustAlice, alice])
+      await candidates(source.id, unicodeQuery, who).expect(200);
+    for (const query of ['?q=a&q=b&limit=51&unknown=1', '?cursor=&limit=0', qs('🔍'.repeat(201))]) {
+      const [a, b] = await Promise.all(
+        [rustAlice, alice].map((who) => candidates(source.id, query, who)),
+      );
+      expect([a.status, b.status], query.slice(0, 24)).toEqual([400, 400]);
+      expect(a.body.errors).toEqual(b.body.errors);
+    }
+    for (const body of [
+      {},
+      { dependsOnTaskId: 'bad', reason: ' ', extra: true },
+      { dependsOnTaskId: 'FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF', reason: 'test' },
+    ]) {
+      const [a, b] = await Promise.all(
+        [rustAlice, alice].map((who) =>
+          who.post(`/v1/tasks/${source.id}/dependencies`, body, h).expect(400),
+        ),
+      );
+      expect(a.body.errors).toEqual(b.body.errors);
+    }
+  });
+
   it('never offers a task of another company or tenant, even by exact id; adding them is 404', async () => {
     expect((await page(source.id, qs(otherCompanyTask))).items).toEqual([]);
     expect((await page(source.id, qs(bobTask))).items).toEqual([]);
-    await dep(source.id, otherCompanyTask).expect(404);
-    await dep(source.id, bobTask).expect(404);
+    await dep(source.id, otherCompanyTask, rustAlice).expect(404);
+    await dep(source.id, bobTask, rustAlice).expect(404);
   });
 
   it('rejects a cycle that appeared after the picker offered the task', async () => {
@@ -149,8 +196,8 @@ describe('finding a task to wait for', () => {
     await dep(x.id, mid.id, dave).expect(201);
     await dep(mid.id, source.id, dave).expect(201);
     // The submit from the open picker is refused; a fresh search no longer offers x.
-    expect((await dep(source.id, x.id).expect(409)).body.detail).toMatch(/cycle/i);
-    expect((await page(source.id, qs('payment'))).items).toEqual([]);
+    expect((await dep(source.id, x.id, rustAlice).expect(409)).body.detail).toMatch(/cycle/i);
+    expect((await page(source.id, qs('payment'), rustAlice)).items).toEqual([]);
   });
 
   it('rejects an edge another session added after the picker opened', async () => {
@@ -158,8 +205,11 @@ describe('finding a task to wait for', () => {
     expect((await page(source.id, qs('tax rules'))).items.map((i) => i.id)).toEqual([y.id]);
     await dep(source.id, y.id, dave).set('Idempotency-Key', 'dep-picker-dave-0001').expect(201);
     expect(
-      (await dep(source.id, y.id).set('Idempotency-Key', 'dep-picker-alice-0001').expect(409)).body
-        .detail,
+      (
+        await dep(source.id, y.id, rustAlice)
+          .set('Idempotency-Key', 'dep-picker-alice-0001')
+          .expect(409)
+      ).body.detail,
     ).toMatch(/already exists/i);
   });
 

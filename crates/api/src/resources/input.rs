@@ -121,7 +121,7 @@ pub(super) fn fields(
                         "Too small: expected string to have >=1 characters",
                     ));
                 }
-                if text.encode_utf16().count() > limit {
+                if text.chars().count() > limit {
                     errors.push(issue(
                         field,
                         &format!("Too big: expected string to have <={limit} characters"),
@@ -191,6 +191,10 @@ pub(super) fn check_keys(obj: &Map<String, Value>, keys: &[&str], errors: &mut V
         ));
     }
 }
+pub(super) fn js_whitespace(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
+}
+
 pub(super) fn text<'a>(
     v: Option<&'a Value>,
     field: &str,
@@ -205,8 +209,8 @@ pub(super) fn text<'a>(
         ));
         return None;
     };
-    let s = s.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}');
-    let len = s.encode_utf16().count();
+    let s = s.trim_matches(js_whitespace);
+    let len = s.chars().count();
     if len < min {
         errors.push(issue(
             field,

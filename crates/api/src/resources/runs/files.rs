@@ -24,7 +24,7 @@ impl Query {
                 }
                 None => Some("Invalid input: expected string, received undefined"),
                 Some("") => Some("Too small: expected string to have >=1 characters"),
-                Some(p) if p.encode_utf16().count() > 4096 => {
+                Some(p) if p.chars().count() > 4096 => {
                     Some("Too big: expected string to have <=4096 characters")
                 }
                 _ => None,

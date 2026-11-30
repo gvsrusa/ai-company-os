@@ -27,7 +27,7 @@ pub(super) fn http_url<'a>(
 ) -> Option<&'a str> {
     let target = string(field, value, errors);
     if let Some(s) = target {
-        if s.encode_utf16().count() > 500 {
+        if s.chars().count() > 500 {
             errors.push(issue(
                 field,
                 "Too big: expected string to have <=500 characters",

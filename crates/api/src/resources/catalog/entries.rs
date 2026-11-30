@@ -382,7 +382,7 @@ fn parse_source(req: &Request) -> Result<Value, Problem> {
                 "Too small: expected string to have >=1 characters",
             ));
         }
-        if p.encode_utf16().count() > 300 {
+        if p.chars().count() > 300 {
             errors.push(issue(
                 "sourcePath",
                 "Too big: expected string to have <=300 characters",

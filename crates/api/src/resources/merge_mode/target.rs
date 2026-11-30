@@ -1,5 +1,5 @@
 //! Validate stored approval targets, including the bindings older approvals may omit.
-use crate::http::parsed_uuid;
+use crate::resources::valid_dto_uuid;
 use serde_json::Value;
 
 fn shape(v: &Value, required: &[&str], optional: &[&str]) -> bool {
@@ -12,16 +12,10 @@ fn shape(v: &Value, required: &[&str], optional: &[&str]) -> bool {
 }
 fn text(v: &Value, max: usize) -> bool {
     v.as_str()
-        .is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= max)
+        .is_some_and(|s| !s.is_empty() && s.chars().count() <= max)
 }
 fn uuid(v: &Value) -> bool {
-    v.as_str().is_some_and(|s| {
-        parsed_uuid(s).is_some()
-            || matches!(
-                s,
-                "00000000-0000-0000-0000-000000000000" | "ffffffff-ffff-ffff-ffff-ffffffffffff"
-            )
-    })
+    v.as_str().is_some_and(valid_dto_uuid)
 }
 fn hex(s: &str, len: usize) -> bool {
     s.len() == len

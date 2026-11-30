@@ -16,7 +16,7 @@ pub(super) fn creation(req: &Request) -> Result<Value, Problem> {
     let obj = input::object(req)?;
     let mut errors = vec![];
     let name = input::text(obj.get("name"), "name", 1, 200, &mut errors);
-    if name.is_some_and(|s| s.encode_utf16().count() > 100) {
+    if name.is_some_and(|s| s.chars().count() > 100) {
         errors.push(issue(
             "name",
             "Too big: expected string to have <=100 characters",

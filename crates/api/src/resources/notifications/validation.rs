@@ -54,7 +54,7 @@ fn key<'a>(v: Option<&'a Value>, path: &str, bytes: usize, errors: &mut Vec<Valu
         return "";
     };
     let bare = s.trim_end_matches('=');
-    if s.encode_utf16().count() > 100 {
+    if s.chars().count() > 100 {
         errors.push(issue(
             path,
             "Too big: expected string to have <=100 characters",
@@ -88,7 +88,7 @@ pub(super) fn subscription(obj: &Map<String, Value>) -> Result<Subscription<'_>,
     let mut errors = vec![];
     let endpoint = string(obj.get("endpoint"), "endpoint", &mut errors);
     if let Some(s) = endpoint {
-        let len = s.encode_utf16().count();
+        let len = s.chars().count();
         if len < 12 {
             errors.push(issue(
                 "endpoint",
