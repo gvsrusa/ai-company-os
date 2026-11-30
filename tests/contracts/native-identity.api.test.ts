@@ -1041,11 +1041,10 @@ it('preserves catalog write retries, lifecycle preconditions, graph links and au
     path: string,
     data: object,
     extra: Record<string, string> = {},
-  ) =>
-    request(native ? base : legacy.server)
-      [method](path)
-      .set({ ...headers, ...extra })
-      .send(data);
+  ) => {
+    const server = request(native ? base : legacy.server);
+    return server[method](path).set({ ...headers, ...extra }).send(data);
+  };
   const create = async (route: string, data: object, native: boolean) => {
     const h = { 'idempotency-key': crypto.randomUUID() };
     const first = await mutate(native, 'post', route, data, h).expect(201);

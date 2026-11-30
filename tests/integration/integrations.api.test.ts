@@ -430,10 +430,10 @@ describe('connections (INT-001)', () => {
   });
 
   it('keeps a revocation made through Nest while Rust is waiting for a remote verification', async () => {
-    const started = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
     const server = createServer((_req, res) => {
-      started.resolve();
+      started.resolve(undefined);
       void release.promise.then(() => res.writeHead(204).end());
     });
     const baseUrl = await listen(server);
@@ -462,13 +462,13 @@ describe('connections (INT-001)', () => {
           .timeout(5000)
           .expect(200);
       } finally {
-        release.resolve();
+        release.resolve(undefined);
       }
       const reply = await pending;
       expect(reply.status).toBe(409);
       expect(reply.body.detail).toBe('This connection was revoked meanwhile.');
     } finally {
-      release.resolve();
+      release.resolve(undefined);
       await new Promise<void>((done) => server.close(() => done()));
     }
   });
