@@ -27,7 +27,7 @@ use std::{
 use tokio::time::Instant;
 
 pub struct Access {
-    enabled: bool,
+    pub(super) enabled: bool,
     addresses: Mutex<RateLimiter>,
     pools: Mutex<RateLimiter>,
 }

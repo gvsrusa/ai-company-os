@@ -10,7 +10,8 @@ import {
   WorkerPoolIssued,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -21,6 +22,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let rustAlice: ApiClient;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
 let dave: ApiClient; // member
@@ -54,7 +57,7 @@ async function readyTask(project = p.analyticsProject): Promise<Task> {
 async function agent(slug: string, over: Record<string, unknown> = {}): Promise<Agent> {
   return Agent.parse(
     (
-      await alice
+      await rustAlice
         .post(
           `/v1/companies/${p.company}/agents`,
           {
@@ -77,6 +80,8 @@ const preview = (taskId: string, agentId: string, who = alice, headers = h) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl, { WORKER_POOLS_ENABLED: 'true' });
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db, { taskQueue });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -126,6 +131,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -237,11 +243,11 @@ describe('AI employees on private worker pools (RUN-012)', () => {
     );
     const a = await agent('pooled', { workerPoolId: pool.id });
     expect(a.workerPoolId).toBe(pool.id);
-    const foreignUpdate = await alice
+    const foreignUpdate = await rustAlice
       .patch(`/v1/agents/${a.id}`, { workerPoolId: foreign.id }, ifm(a.version))
       .expect(404);
     expect(foreignUpdate.body.code).toBe('not_found');
-    await alice
+    await rustAlice
       .post(
         `/v1/companies/${p.company}/agents`,
         {
@@ -257,12 +263,15 @@ describe('AI employees on private worker pools (RUN-012)', () => {
       .expect(404);
     // Back to the platform worker, then a revoked pool is refused.
     const platform = Agent.parse(
-      (await alice.patch(`/v1/agents/${a.id}`, { workerPoolId: null }, ifm(a.version)).expect(200))
-        .body,
+      (
+        await rustAlice
+          .patch(`/v1/agents/${a.id}`, { workerPoolId: null }, ifm(a.version))
+          .expect(200)
+      ).body,
     );
     expect(platform.workerPoolId).toBeNull();
     await alice.post(`/v1/worker-pools/${pool.id}/revoke`, {}, h).expect(200);
-    const revoked = await alice
+    const revoked = await rustAlice
       .patch(`/v1/agents/${a.id}`, { workerPoolId: pool.id }, ifm(platform.version))
       .expect(409);
     expect(revoked.body.code).toBe('conflict');
@@ -284,7 +293,7 @@ describe('AI employees on private worker pools (RUN-012)', () => {
     await alice.post(`/v1/worker-pools/${pool.id}/revoke`, {}, h).expect(200);
     const r = Agent.parse(
       (
-        await alice
+        await rustAlice
           .patch(`/v1/agents/${a.id}`, { status: 'paused', workerPoolId: pool.id }, ifm(a.version))
           .expect(200)
       ).body,
@@ -323,7 +332,7 @@ describe('run readiness before dispatch (RUN-013)', () => {
 
   it('names every blocking reason: paused agent, missing route, task not ready, offline pool', async () => {
     const paused = await agent('paused-one', { modelRoute: 'ollama:not-allowed' });
-    await alice
+    await rustAlice
       .patch(`/v1/agents/${paused.id}`, { status: 'paused' }, ifm(paused.version))
       .expect(200);
     const proposed = await task(p.analyticsProject, 'Not ready yet');
@@ -368,7 +377,7 @@ describe('run readiness before dispatch (RUN-013)', () => {
     await preview(t.id, a.id, bob, bh).expect(404);
     const foreign = Agent.parse(
       (
-        await alice
+        await rustAlice
           .post(
             `/v1/companies/${ids.otherCompany}/agents`,
             {

@@ -26,6 +26,7 @@ pub mod reconciliation;
 pub mod required_checks;
 pub mod requirements;
 pub mod runs;
+pub mod runtime_config;
 pub mod secrets;
 pub mod subscriptions;
 pub mod task_coordinator;
@@ -82,6 +83,8 @@ fn valid_dto_uuid(s: &str) -> bool {
 
 fn uuid_param(name: &'static str, value: &str) -> Result<String, Problem> {
     let detail = match name {
+        "agentId" => "agentId must be a UUID",
+        "endpointId" => "endpointId must be a UUID",
         "changeRecordId" => "changeRecordId must be a UUID",
         "signalId" => "signalId must be a UUID",
         "sourceId" => "sourceId must be a UUID",

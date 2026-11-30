@@ -609,7 +609,7 @@ describe('MCP tool gateway and scoped REST tool (INT-005)', () => {
     { timeout: 120_000 },
     async () => {
       const tools = ['task_details', 'http:orders', 'mcp:docs:echo', 'mcp:docs:create_ticket'];
-      await alice
+      await nativeAlice
         .put(
           `/v1/companies/${p.company}/execution-policy`,
           {
@@ -624,7 +624,7 @@ describe('MCP tool gateway and scoped REST tool (INT-005)', () => {
         )
         .expect(200);
       const agentId = (
-        await alice
+        await nativeAlice
           .post(
             `/v1/companies/${p.company}/agents`,
             {

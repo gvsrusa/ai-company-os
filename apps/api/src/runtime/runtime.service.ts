@@ -842,10 +842,17 @@ export class RuntimeService {
         updated_at: new Date(),
       };
       if (current.isDefault) {
-        await trx
+        const r = await trx
           .insertInto('execution_policies')
           .values({ tenant_id: ctx.scope.tenantId, company_id: companyId, ...values })
-          .execute();
+          .onConflict((oc) => oc.columns(['tenant_id', 'company_id']).doNothing())
+          .returning('version')
+          .executeTakeFirst();
+        if (!r)
+          throw new DomainError(
+            'precondition_failed',
+            'The policy changed since you loaded it. Reload and retry.',
+          );
       } else {
         const r = await trx
           .updateTable('execution_policies')

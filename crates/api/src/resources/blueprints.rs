@@ -18,6 +18,7 @@ use axum::{
     routing::{get, post},
 };
 use content::Content;
+pub(super) use content::{BUILTIN, ROUTE};
 use serde_json::{Value, json};
 use sqlx::{Row, postgres::PgRow};
 

@@ -14,7 +14,8 @@ import { AGENT_RUNTIME_VERSION, OpenAICompatibleAdapter } from '@aicos/agent-run
 import { tenantSecretPrefix } from '@aicos/integrations';
 import { modelRegistry } from '../../apps/worker/src/models.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import {
   call,
@@ -41,6 +42,8 @@ const ollamaUp = await fetch(`${OLLAMA}/api/version`).then(
 
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let rustAlice: ApiClient;
 let worker: TestWorker;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
@@ -93,8 +96,8 @@ async function readyTask(title: string, repositoryId: string | null = null): Pro
 }
 
 async function agent(slug: string, modelRoutes: string[]): Promise<string> {
-  return (
-    await alice
+  const created = (
+    await rustAlice
       .post(
         `/v1/companies/${p.company}/agents`,
         {
@@ -110,7 +113,12 @@ async function agent(slug: string, modelRoutes: string[]): Promise<string> {
         h,
       )
       .expect(201)
-  ).body.id;
+  ).body;
+  const got = await rustAlice.get(`/v1/agents/${created.id}`, h).expect(200);
+  expect(got.body).toEqual(created);
+  const listed = await rustAlice.get(`/v1/companies/${p.company}/agents`, h).expect(200);
+  expect(listed.body.items).toContainEqual(created);
+  return created.id;
 }
 
 async function run(agentId: string, repositoryId: string | null = null) {
@@ -130,7 +138,7 @@ const finished = (id: string, timeoutMs = 60_000) =>
 
 async function putPolicy(over: Record<string, unknown>) {
   const cur = ExecutionPolicy.parse(
-    (await alice.get(`/v1/companies/${p.company}/execution-policy`, h).expect(200)).body,
+    (await rustAlice.get(`/v1/companies/${p.company}/execution-policy`, h).expect(200)).body,
   );
   const body = {
     allowedTools: cur.allowedTools,
@@ -144,24 +152,28 @@ async function putPolicy(over: Record<string, unknown>) {
     sandboxNetwork: cur.sandboxNetwork,
   };
   const version = cur.version;
-  return ExecutionPolicy.parse(
-    (
-      await alice
-        .put(
-          `/v1/companies/${p.company}/execution-policy`,
-          { ...body, ...over },
-          { ...h, 'If-Match': `"${version}"` },
+  const path = `/v1/companies/${p.company}/execution-policy`;
+  const headers = { ...h, 'If-Match': `"${version}"` };
+  const saved =
+    version === 0
+      ? await Promise.all(
+          [rustAlice, alice].map((who) => who.put(path, { ...body, ...over }, headers)),
         )
-        .expect(200)
-    ).body,
-  );
+      : [await rustAlice.put(path, { ...body, ...over }, headers).expect(200)];
+  if (version === 0) expect(saved.map((r) => r.status).sort()).toEqual([200, 412]);
+  const dto = ExecutionPolicy.parse(saved.find((r) => r.status === 200)!.body);
+  for (const who of [rustAlice, alice])
+    expect((await who.get(path, h).expect(200)).body).toEqual(dto);
+  return dto;
 }
 
-const endpoint = (body: Record<string, unknown>, who = alice, headers = h) =>
+const endpoint = (body: Record<string, unknown>, who = rustAlice, headers = h) =>
   who.post(`/v1/companies/${p.company}/model-endpoints`, body, headers);
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl, { ALLOW_LOOPBACK_MODEL_ENDPOINTS: 'true' });
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, (route, ctx) =>
     // TEST-ONLY: the scripted model serves `test:scripted` and the `priced` endpoint (charged at
@@ -234,17 +246,19 @@ beforeAll(async () => {
     ['garbled', `http://127.0.0.1:${providerPort}/garbled/v1`, 0, 0],
     ['nousage-priced', `http://127.0.0.1:${providerPort}/nousage/v1`, 1000, 1000],
     ['nousage-free', `http://127.0.0.1:${providerPort}/nousage/v1`, 0, 0],
-  ] as const)
-    ids[alias] = ModelEndpoint.parse(
-      (
-        await endpoint({
-          alias,
-          baseUrl,
-          pricePer1kPromptMicros: prompt,
-          pricePer1kCompletionMicros: completion,
-        }).expect(201)
-      ).body,
-    ).id;
+  ] as const) {
+    const params = {
+      alias,
+      baseUrl,
+      pricePer1kPromptMicros: prompt,
+      pricePer1kCompletionMicros: completion,
+    };
+    const headers = { ...h, 'Idempotency-Key': randomUUID() };
+    const created = await endpoint(params, rustAlice, headers).expect(201);
+    const replay = await endpoint(params, alice, headers).expect(201);
+    expect(replay.body).toEqual(created.body);
+    ids[alias] = ModelEndpoint.parse(created.body).id;
+  }
   await putPolicy({
     allowedTools: ['task_details'],
     allowedModelRoutes: [
@@ -268,6 +282,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await worker?.stop();
+  await stopNative(native?.child);
   refusing?.close();
   provider?.close();
   await api?.close();
@@ -277,7 +292,7 @@ afterAll(async () => {
 describe('model endpoints (RUN-007)', () => {
   it('lists, reads with an ETag and updates with If-Match (428/412)', async () => {
     const list = ModelEndpointList.parse(
-      (await alice.get(`/v1/companies/${p.company}/model-endpoints`, h).expect(200)).body,
+      (await rustAlice.get(`/v1/companies/${p.company}/model-endpoints`, h).expect(200)).body,
     );
     expect(list.items.map((e) => e.alias)).toEqual([
       'down',
@@ -288,7 +303,10 @@ describe('model endpoints (RUN-007)', () => {
       'priced',
       'refuse',
     ]);
-    const got = await alice.get(`/v1/model-endpoints/${ids.priced}`, h).expect(200);
+    const got = await rustAlice.get(`/v1/model-endpoints/${ids.priced}`, h).expect(200);
+    expect((await alice.get(`/v1/model-endpoints/${ids.priced}`, h).expect(200)).body).toEqual(
+      got.body,
+    );
     expect(got.headers.etag).toBe('"1"');
     expect(ModelEndpoint.parse(got.body)).toMatchObject({
       routePrefix: 'openai-compatible:priced:',
@@ -296,10 +314,10 @@ describe('model endpoints (RUN-007)', () => {
       pricePer1kCompletionMicros: 5000,
       credentialRef: null,
     });
-    await alice
+    await rustAlice
       .patch(`/v1/model-endpoints/${ids.priced}`, { pricePer1kPromptMicros: 1000 }, h)
       .expect(428);
-    await alice
+    await rustAlice
       .patch(
         `/v1/model-endpoints/${ids.priced}`,
         { pricePer1kPromptMicros: 1000 },
@@ -307,7 +325,7 @@ describe('model endpoints (RUN-007)', () => {
       )
       .expect(412);
     const ref = `env:${tenantSecretPrefix(h['X-Tenant-Id']!)}LLM_KEY`;
-    const upd = await alice
+    const upd = await rustAlice
       .patch(
         `/v1/model-endpoints/${ids.priced}`,
         { credentialRef: ref },
@@ -315,7 +333,7 @@ describe('model endpoints (RUN-007)', () => {
       )
       .expect(200);
     expect(upd.body).toMatchObject({ credentialRef: ref, version: 2 });
-    await alice
+    await rustAlice
       .patch(
         `/v1/model-endpoints/${ids.priced}`,
         { credentialRef: null },
@@ -347,15 +365,17 @@ describe('model endpoints (RUN-007)', () => {
   });
 
   it('is invisible across tenants (404) and managed only by policy managers (403)', async () => {
-    await bob.get(`/v1/model-endpoints/${ids.priced}`, bh).expect(404);
-    await bob
+    const rustBob = client(native.publicUrl, 'bob@beta.test');
+    const rustDave = client(native.publicUrl, 'dave@alpha.test');
+    await rustBob.get(`/v1/model-endpoints/${ids.priced}`, bh).expect(404);
+    await rustBob
       .patch(
         `/v1/model-endpoints/${ids.priced}`,
         { pricePer1kPromptMicros: 0 },
         { ...bh, 'If-Match': '"3"' },
       )
       .expect(404);
-    await bob.get(`/v1/companies/${p.company}/model-endpoints`, bh).expect(404);
+    await rustBob.get(`/v1/companies/${p.company}/model-endpoints`, bh).expect(404);
     await endpoint(
       {
         alias: 'bobs',
@@ -363,11 +383,11 @@ describe('model endpoints (RUN-007)', () => {
         pricePer1kPromptMicros: 0,
         pricePer1kCompletionMicros: 0,
       },
-      bob,
+      rustBob,
       bh,
     ).expect(404);
     // A member reads but cannot create or change endpoints.
-    await dave.get(`/v1/model-endpoints/${ids.priced}`, h).expect(200);
+    await rustDave.get(`/v1/model-endpoints/${ids.priced}`, h).expect(200);
     await endpoint(
       {
         alias: 'mine',
@@ -375,9 +395,9 @@ describe('model endpoints (RUN-007)', () => {
         pricePer1kPromptMicros: 0,
         pricePer1kCompletionMicros: 0,
       },
-      dave,
+      rustDave,
     ).expect(403);
-    await dave
+    await rustDave
       .patch(
         `/v1/model-endpoints/${ids.priced}`,
         { pricePer1kPromptMicros: 0 },
@@ -649,7 +669,7 @@ describe('authorization context (RUN-010, RUN-011)', () => {
     await grant(p.analyticsApp, 'approved', new Date(Date.now() - 60_000).toISOString());
     await grant(otherApp, 'approved', later);
     const policy = ExecutionPolicy.parse(
-      (await alice.get(`/v1/companies/${p.company}/execution-policy`, h).expect(200)).body,
+      (await rustAlice.get(`/v1/companies/${p.company}/execution-policy`, h).expect(200)).body,
     );
     model = new ScriptedModel(() => ({ content: 'Done.' }));
     const r = await run(await agent('scoped', [ROUTES.scripted]), repo);

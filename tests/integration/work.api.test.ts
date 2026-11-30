@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   Agent,
@@ -25,6 +26,7 @@ let db: TestDatabase;
 let api: TestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let nativeDave: ApiClient;
+let nativeAlice: ApiClient;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
 let dave: ApiClient; // member
@@ -54,6 +56,7 @@ beforeAll(async () => {
   db = await createTestDatabase();
   api = await startApi(db);
   native = await startNative(db.runtimeUrl);
+  nativeAlice = client(native.publicUrl, 'alice@alpha.test');
   nativeDave = client(native.publicUrl, 'dave@alpha.test');
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -208,24 +211,20 @@ describe('agents: department, reporting line, lifecycle (ORG-002, RUN-001)', () 
   let lead: ReturnType<typeof Agent.parse>;
   let dev: ReturnType<typeof Agent.parse>;
   let dept: string;
-  const make = async (slug: string) =>
-    Agent.parse(
-      (
-        await alice
-          .post(
-            `/v1/companies/${p.company}/agents`,
-            {
-              slug,
-              name: slug,
-              roleTitle: 'Engineer',
-              instructions: 'Do the work.',
-              modelRoute: 'ollama:qwen3:4b',
-            },
-            h,
-          )
-          .expect(201)
-      ).body,
-    );
+  const make = async (slug: string) => {
+    const path = `/v1/companies/${p.company}/agents`;
+    const body = {
+      slug,
+      name: slug,
+      roleTitle: 'Engineer',
+      instructions: 'Do the work.',
+      modelRoute: 'ollama:qwen3:4b',
+    };
+    const headers = { ...h, 'Idempotency-Key': randomUUID() };
+    const created = await nativeAlice.post(path, body, headers).expect(201);
+    expect((await alice.post(path, body, headers).expect(201)).body).toEqual(created.body);
+    return Agent.parse(created.body);
+  };
 
   beforeAll(async () => {
     lead = await make('lead-agent');
@@ -236,7 +235,7 @@ describe('agents: department, reporting line, lifecycle (ORG-002, RUN-001)', () 
   it('owner updates an agent; each update bumps the version and digest', async () => {
     const r = Agent.parse(
       (
-        await alice
+        await nativeAlice
           .patch(
             `/v1/agents/${dev.id}`,
             {
@@ -269,16 +268,16 @@ describe('agents: department, reporting line, lifecycle (ORG-002, RUN-001)', () 
   });
 
   it('rejects reporting cycles, foreign agents and departments', async () => {
-    await alice
+    await nativeAlice
       .patch(`/v1/agents/${lead.id}`, { reportsToAgentId: dev.id }, ifm(lead.version))
       .expect(409);
-    await alice
+    await nativeAlice
       .patch(`/v1/agents/${lead.id}`, { reportsToAgentId: lead.id }, ifm(lead.version))
       .expect(409);
-    await alice
+    await nativeAlice
       .patch(`/v1/agents/${lead.id}`, { reportsToAgentId: ids.bobAgent }, ifm(lead.version))
       .expect(404);
-    await alice
+    await nativeAlice
       .patch(`/v1/agents/${lead.id}`, { departmentId: ids.bobDept }, ifm(lead.version))
       .expect(404);
   });
@@ -286,28 +285,30 @@ describe('agents: department, reporting line, lifecycle (ORG-002, RUN-001)', () 
   it('only owners/admins manage agents; If-Match is required', async () => {
     await dave.patch(`/v1/agents/${dev.id}`, { name: 'x' }, ifm(dev.version)).expect(403);
     await carol.patch(`/v1/agents/${dev.id}`, { name: 'x' }, ifm(dev.version)).expect(403);
-    await alice.patch(`/v1/agents/${dev.id}`, { name: 'x' }, h).expect(428);
-    await alice.patch(`/v1/agents/${dev.id}`, { name: 'x' }, ifm(1)).expect(412);
-    await alice.patch(`/v1/agents/${dev.id}`, { slug: 'renamed' }, ifm(dev.version)).expect(400);
+    await nativeAlice.patch(`/v1/agents/${dev.id}`, { name: 'x' }, h).expect(428);
+    await nativeAlice.patch(`/v1/agents/${dev.id}`, { name: 'x' }, ifm(1)).expect(412);
+    await nativeAlice
+      .patch(`/v1/agents/${dev.id}`, { slug: 'renamed' }, ifm(dev.version))
+      .expect(400);
   });
 
   it('retirement is terminal', async () => {
     const paused = Agent.parse(
       (
-        await alice
+        await nativeAlice
           .patch(`/v1/agents/${lead.id}`, { status: 'paused' }, ifm(lead.version))
           .expect(200)
       ).body,
     );
     const retired = Agent.parse(
       (
-        await alice
+        await nativeAlice
           .patch(`/v1/agents/${lead.id}`, { status: 'retired' }, ifm(paused.version))
           .expect(200)
       ).body,
     );
     expect(retired.status).toBe('retired');
-    const r = await alice
+    const r = await nativeAlice
       .patch(`/v1/agents/${lead.id}`, { status: 'active' }, ifm(retired.version))
       .expect(409);
     expect(r.body.detail).toMatch(/retired/);

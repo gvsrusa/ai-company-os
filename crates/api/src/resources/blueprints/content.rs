@@ -4,7 +4,7 @@ use regex::Regex;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{collections::HashSet, sync::LazyLock};
 
-pub(super) const BUILTIN: &[&str] = &[
+pub(in crate::resources) const BUILTIN: &[&str] = &[
     "catalog_search",
     "task_details",
     "workspace_list",
@@ -19,7 +19,7 @@ use crate::resources::approvals::ACTIONS;
 static KEY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-z_]+:[A-Za-z0-9._:/-]{1,280}$").unwrap());
 static SLUG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9][a-z0-9-]{2,62}$").unwrap());
-static ROUTE: LazyLock<Regex> =
+pub(in crate::resources) static ROUTE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-z0-9-]+:[A-Za-z0-9._:/-]{1,100}$").unwrap());
 
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {

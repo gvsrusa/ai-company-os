@@ -24,6 +24,7 @@ struct App {
     outbound: Arc<aicos_outbound::Transport>,
     github: Option<reqwest::Client>,
     loopback_integrations: bool,
+    loopback_models: bool,
     push_public_key: Option<Arc<str>>,
     pools: Arc<resources::pool::Access>,
     keyring: Option<Arc<aicos_vault::Keyring>>,
@@ -113,6 +114,12 @@ async fn main() -> Result<()> {
         &env::var("VAPID_PRIVATE_KEY").unwrap_or_default(),
         &env::var("VAPID_SUBJECT").unwrap_or_default(),
     )?;
+    let loopback_models = match env::var("ALLOW_LOOPBACK_MODEL_ENDPOINTS").as_deref() {
+        Ok("true") => true,
+        Ok("false") => false,
+        Err(_) | Ok("") => matches!(env::var("NODE_ENV").as_deref(), Ok("development" | "test")),
+        _ => anyhow::bail!("ALLOW_LOOPBACK_MODEL_ENDPOINTS must be true or false"),
+    };
     let loopback_integrations = match env::var("ALLOW_LOOPBACK_INTEGRATION_TARGETS").as_deref() {
         Ok("true") => true,
         Ok("false") => false,
@@ -149,6 +156,7 @@ async fn main() -> Result<()> {
         github: resources::connections::github_client(&trust).ok(),
         external_db: Arc::new(aicos_integrations::Connector::with_trust(&trust)?),
         loopback_integrations,
+        loopback_models,
         push_public_key: push.map(|key| Arc::from(key.public_key)),
         pools: Arc::new(resources::pool::Access::from_env()?),
         keyring,
@@ -330,6 +338,7 @@ async fn main() -> Result<()> {
         .merge(resources::operations::router())
         .merge(resources::approvals::router())
         .merge(resources::incidents::router())
+        .merge(resources::runtime_config::router())
         .merge(resources::task_dependencies::router())
         .merge(resources::task_coordinator::router())
         .merge(resources::project_insights::router())

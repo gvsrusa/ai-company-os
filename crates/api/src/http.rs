@@ -141,6 +141,7 @@ pub enum Problem {
     ObjectiveMissing,
     InvitationNotOpen(&'static str),
     MissingDetail(&'static str),
+    PoolSelection(bool, &'static str, serde_json::Value),
     InvalidDetail(&'static str),
     InvalidInput(&'static str, serde_json::Value),
     ValidationDetail(String, serde_json::Value),
@@ -316,6 +317,8 @@ impl Problem {
             Self::InvitationNotOpen(detail) => {
                 (StatusCode::CONFLICT, "invitation_not_open", *detail)
             }
+            Self::PoolSelection(true, detail, _) => (StatusCode::NOT_FOUND, "not_found", *detail),
+            Self::PoolSelection(false, detail, _) => (StatusCode::CONFLICT, "conflict", *detail),
             Self::MissingDetail(detail) => (StatusCode::NOT_FOUND, "not_found", *detail),
             Self::ObjectiveMissing => (
                 StatusCode::NOT_FOUND,
@@ -339,6 +342,7 @@ impl Problem {
             body["errors"] = json!([{"path":"tenantId","message":"must be a UUID"}]);
         }
         if let Self::InvalidInput(_, errors)
+        | Self::PoolSelection(_, _, errors)
         | Self::ValidationDetail(_, errors)
         | Self::BlueprintConflicts(_, errors) = &self
         {
