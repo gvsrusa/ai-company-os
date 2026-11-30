@@ -954,6 +954,10 @@ export class ReconciliationService {
   ) {
     return withTenantTx(this.db, ctx.scope, async (trx) => {
       await this.company(trx, companyId);
+      // Serialize the first write as well as changes to an existing schedule.
+      await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`reconciliation-schedule:${companyId}`},0))`.execute(
+        trx,
+      );
       const cur = await trx
         .selectFrom('reconciliation_schedules')
         .selectAll()

@@ -14,7 +14,8 @@ import {
 } from '@aicos/contracts';
 import { ACTIONS, can, SERVICE_ACTIONS } from '@aicos/authz';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { gitRoot, type GitRoot } from '../support/git.js';
 import { ReconciliationScheduler } from '../../apps/api/src/operations/reconciliation.scheduler.js';
@@ -37,6 +38,10 @@ import { ReconciliationScheduler } from '../../apps/api/src/operations/reconcili
 let db: TestDatabase;
 let api: TestApi;
 let off: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let rustAlice: ApiClient;
+let rustDave: ApiClient;
+let rustBob: ApiClient;
 let repos: GitRoot;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
@@ -55,7 +60,7 @@ const due = (company: string) =>
     `UPDATE reconciliation_schedules SET next_run_at = now() - interval '1 second' WHERE company_id = $1`,
     [company],
   );
-const findings = async (who = alice, query = '') =>
+const findings = async (who = rustAlice, query = '') =>
   DriftFindingList.parse(
     (await who.get(`/v1/companies/${p.company}/drift-findings${query}`, h).expect(200)).body,
   ).items;
@@ -67,6 +72,10 @@ const changedSpec = (title: string) => {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
+  rustDave = client(native.publicUrl, 'dave@alpha.test');
+  rustBob = client(native.publicUrl, 'bob@beta.test');
   repos = gitRoot();
   repos.create('acme', 'orders', { [SPEC]: JSON.stringify(ordersV1(), null, 2) });
   api = await startApi(db, { env: { LOCAL_GIT_ROOT: repos.root } });
@@ -88,6 +97,7 @@ beforeAll(async () => {
   bh = { 'X-Tenant-Id': btenant };
 }, 90_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await off?.close();
   await api?.close();
   await db?.drop();
@@ -166,32 +176,64 @@ describe('local git repositories (ADR-0037)', () => {
 describe('reconciliation schedule', () => {
   it('is configured with If-Match ("0" to create), interval >= 15 minutes, by integration managers', async () => {
     const s0 = ReconciliationSchedule.parse(
-      (await alice.get(`/v1/companies/${p.company}/reconciliation-schedule`, h).expect(200)).body,
+      (await rustAlice.get(`/v1/companies/${p.company}/reconciliation-schedule`, h).expect(200))
+        .body,
     );
     expect(s0).toMatchObject({ configured: false, version: 0, enabled: false });
     const body = { intervalMinutes: 15, enabled: true };
-    await alice.put(`/v1/companies/${p.company}/reconciliation-schedule`, body, h).expect(428);
-    await alice
+    await rustAlice.put(`/v1/companies/${p.company}/reconciliation-schedule`, body, h).expect(428);
+    await rustAlice
       .put(
         `/v1/companies/${p.company}/reconciliation-schedule`,
         { ...body, intervalMinutes: 14 },
         ifm(0),
       )
       .expect(400);
-    await dave.put(`/v1/companies/${p.company}/reconciliation-schedule`, body, ifm(0)).expect(403);
-    await bob
+    await rustDave
+      .put(`/v1/companies/${p.company}/reconciliation-schedule`, body, ifm(0))
+      .expect(403);
+    await rustBob
       .put(`/v1/companies/${p.company}/reconciliation-schedule`, body, ifm(0, bh))
       .expect(404);
-    await bob.get(`/v1/companies/${p.company}/reconciliation-schedule`, bh).expect(404);
-    const s1 = ReconciliationSchedule.parse(
-      (
-        await alice
-          .put(`/v1/companies/${p.company}/reconciliation-schedule`, body, ifm(0))
-          .expect(200)
-      ).body,
-    );
+    await rustBob.get(`/v1/companies/${p.company}/reconciliation-schedule`, bh).expect(404);
+    const url = `/v1/companies/${p.company}/reconciliation-schedule`;
+    const writers = await Promise.all([
+      rustAlice.put(url, body, ifm(0)),
+      alice.put(url, body, ifm(0)),
+    ]);
+    expect(writers.map((r) => r.status).sort()).toEqual([200, 412]);
+    const s1 = ReconciliationSchedule.parse(writers.find((r) => r.status === 200)!.body);
+    const [left, right] = await Promise.all([
+      alice.get(url, h).expect(200),
+      rustAlice.get(url, h).expect(200),
+    ]);
+    expect(right.text).toBe(left.text);
+    expect(right.headers.etag).toBe(left.headers.etag);
     expect(s1).toMatchObject({ configured: true, version: 1, intervalMinutes: 15, enabled: true });
-    await alice.put(`/v1/companies/${p.company}/reconciliation-schedule`, body, ifm(0)).expect(412);
+    await rustAlice
+      .put(`/v1/companies/${p.company}/reconciliation-schedule`, body, ifm(0))
+      .expect(412);
+  });
+
+  it('preserves the interval on a disabled schedule and exposes the first due time when re-enabled', async () => {
+    const url = `/v1/companies/${bp.company}/reconciliation-schedule`;
+    const initial = await rustBob
+      .put(url, { intervalMinutes: 90, enabled: false }, ifm(0, bh))
+      .expect(200);
+    expect(initial.body).toMatchObject({
+      enabled: false,
+      configured: true,
+      nextRunAt: null,
+      version: 1,
+    });
+    const enabled = await rustBob
+      .put(url, { intervalMinutes: 30, enabled: true }, ifm(1, bh))
+      .expect(200);
+    expect(enabled.body).toMatchObject({ enabled: true, intervalMinutes: 30, version: 2 });
+    expect(Date.parse(enabled.body.nextRunAt)).toBeLessThanOrEqual(Date.now() + 1000);
+    const read = await bob.get(url, bh).expect(200);
+    expect(read.body).toEqual(enabled.body);
+    await rustBob.put(url, { intervalMinutes: 30, enabled: false }, ifm(2, bh)).expect(200);
   });
 
   it('runs as the tenant service principal, audited as service, never twice concurrently', async () => {
@@ -200,7 +242,7 @@ describe('reconciliation schedule', () => {
     expect(a.claimed + b.claimed).toBe(1);
     expect(a.ran + b.ran).toBe(1);
     const runs = ReconciliationRunList.parse(
-      (await dave.get(`/v1/companies/${p.company}/reconciliation-runs`, h).expect(200)).body,
+      (await rustDave.get(`/v1/companies/${p.company}/reconciliation-runs`, h).expect(200)).body,
     ).items;
     expect(runs).toHaveLength(1);
     const run = runs[0]!;
@@ -327,15 +369,15 @@ describe('drift detection', () => {
   it('is resolved by a person with a reason (If-Match, terminal) and not raised again', async () => {
     const url = `/v1/drift-findings/${finding.id}/resolve`;
     const body = { reason: 'Source edit is a title change; publishing 1.0.1 next sprint.' };
-    await dave.post(url, body, h).expect(428);
-    await dave.post(url, body, ifm(finding.version + 1)).expect(412);
-    await bob.post(url, body, ifm(finding.version, bh)).expect(404);
-    await dave.post(url, { reason: '' }, ifm(finding.version)).expect(400);
+    await rustDave.post(url, body, h).expect(428);
+    await rustDave.post(url, body, ifm(finding.version + 1)).expect(412);
+    await rustBob.post(url, body, ifm(finding.version, bh)).expect(404);
+    await rustDave.post(url, { reason: '' }, ifm(finding.version)).expect(400);
     const resolved = DriftFinding.parse(
-      (await dave.post(url, body, ifm(finding.version)).expect(200)).body,
+      (await rustDave.post(url, body, ifm(finding.version)).expect(200)).body,
     );
     expect(resolved).toMatchObject({ resolution: 'resolved', resolutionReason: body.reason });
-    await dave.post(url, body, ifm(resolved.version)).expect(409);
+    await rustDave.post(url, body, ifm(resolved.version)).expect(409);
     // The same discrepancy stays acknowledged ...
     await alice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200);
     expect(await findings()).toEqual([]);
@@ -494,12 +536,31 @@ describe('drift detection', () => {
     expect(open.find((f) => f.kind === 'consumer_missing_version')?.subjectId).toBe(
       grant.rows[0]!.id,
     );
+    const url = `/v1/companies/${p.company}/drift-findings`;
+    for (const q of [
+      '?limit=1',
+      '?kind=stale_dependency',
+      '?status=all',
+      '?limit=0x2',
+      '?status=bad&kind=bad&limit=0&extra=1',
+      '?limit=1&limit=2',
+    ]) {
+      const [original, port] = await Promise.all([
+        alice.get(url + q, h),
+        rustAlice.get(url + q, h),
+      ]);
+      expect(port.status).toBe(original.status);
+      if (port.status === 200) {
+        expect(port.text).toBe(original.text);
+        expect(port.headers.etag).toBe(original.headers.etag);
+      } else expect(port.body.errors).toEqual(original.body.errors);
+    }
     expect(await findings(alice, '?kind=stale_dependency')).toHaveLength(1);
   });
 
   it('keeps findings inside the tenant', async () => {
-    await bob.get(`/v1/companies/${p.company}/drift-findings`, bh).expect(404);
-    await bob.get(`/v1/companies/${p.company}/reconciliation-runs`, bh).expect(404);
+    await rustBob.get(`/v1/companies/${p.company}/drift-findings`, bh).expect(404);
+    await rustBob.get(`/v1/companies/${p.company}/reconciliation-runs`, bh).expect(404);
     expect(
       DriftFindingList.parse(
         (await bob.get(`/v1/companies/${bp.company}/drift-findings`, bh).expect(200)).body,

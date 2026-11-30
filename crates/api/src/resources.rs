@@ -18,6 +18,8 @@ pub mod people;
 pub mod pool;
 pub mod profiles;
 pub mod project_insights;
+mod query;
+pub mod reconciliation;
 pub mod required_checks;
 pub mod requirements;
 pub mod runs;
@@ -82,6 +84,7 @@ fn uuid_param(name: &'static str, value: &str) -> Result<String, Problem> {
         "checkId" => "checkId must be a UUID",
         "designSystemId" => "designSystemId must be a UUID",
         "blueprintId" => "blueprintId must be a UUID",
+        "findingId" => "findingId must be a UUID",
         "briefId" => "briefId must be a UUID",
         "companyId" => "companyId must be a UUID",
         "departmentId" => "departmentId must be a UUID",

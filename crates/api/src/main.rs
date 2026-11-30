@@ -316,6 +316,7 @@ async fn main() -> Result<()> {
         .merge(resources::design_systems::router())
         .merge(resources::briefs::router())
         .merge(resources::blueprints::router())
+        .merge(resources::reconciliation::router())
         .merge(resources::merge_mode::router())
         .merge(resources::pool::router())
         .merge(resources::notifications::router())
