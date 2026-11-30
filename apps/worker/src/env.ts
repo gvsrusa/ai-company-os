@@ -19,6 +19,7 @@ const Schema = z.object({
   TEMPORAL_NAMESPACE: z.string().min(1).default('aicos'),
   TEMPORAL_TASK_QUEUE: z.string().min(1).default('agent-runs'),
   /** Spend-ledger task queue (ADR-0081); unset: TEMPORAL_TASK_QUEUE + '-ledger-v1'. */
+  TEMPORAL_PLANNING_TASK_QUEUE: z.string().trim().min(1).optional(),
   TEMPORAL_LEDGER_TASK_QUEUE: z.string().min(1).optional(),
   WORKER_ENVELOPE_KEY: z.string().min(32),
   /**
@@ -83,6 +84,7 @@ export function loadWorkerEnv(source: Record<string, string | undefined> = proce
       SPEND_LEDGER_TASK_QUEUE: spendLedgerTaskQueue(
         r.data.TEMPORAL_TASK_QUEUE,
         r.data.TEMPORAL_LEDGER_TASK_QUEUE,
+        r.data.TEMPORAL_PLANNING_TASK_QUEUE,
       ),
       ALLOW_LOOPBACK_INTEGRATION_TARGETS: allowLoopbackIntegrationTargets(source),
       ALLOW_LOOPBACK_MODEL_ENDPOINTS: allowLoopbackModelEndpoints(source),

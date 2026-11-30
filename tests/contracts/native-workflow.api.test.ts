@@ -1,7 +1,8 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
+import { startNativeWorkflows } from '../support/native-workflows.js';
 import { Client, Connection } from '@temporalio/client';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -9,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 const address = process.env.TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
 const namespace = process.env.TEMPORAL_NAMESPACE ?? 'aicos';
 const taskQueue = 'native-workflows-' + randomUUID();
-let processHandle: ChildProcess;
+let stopNative: (() => Promise<void>) | undefined;
 let connection: Connection;
 let activityConnection: NativeConnection;
 let activities: Worker;
@@ -41,32 +42,11 @@ beforeAll(async () => {
     },
   });
   serving = activities.run();
-  const binary = process.env.AICOS_WORKFLOW_WORKER_BIN;
-  processHandle = spawn(
-    binary || 'cargo',
-    binary
-      ? [taskQueue]
-      : ['run', '--quiet', '--locked', '--bin', 'aicos-workflow-worker', '--', taskQueue],
-    {
-      stdio: ['ignore', 'pipe', 'inherit'],
-      env: { ...process.env, TEMPORAL_ADDRESS: address, TEMPORAL_NAMESPACE: namespace },
-    },
-  );
-  await once(processHandle, 'spawn');
-  let ready = '';
-  for await (const chunk of processHandle.stdout!) {
-    ready += String(chunk);
-    if (ready.includes('workflow worker ready')) return;
-  }
-  throw Error('Rust workflow worker exited before initialization');
+  stopNative = await startNativeWorkflows(taskQueue, address, namespace);
 }, 180000);
 
 afterAll(async () => {
-  if (processHandle?.pid && processHandle.exitCode === null && processHandle.signalCode === null) {
-    const ended = once(processHandle, 'exit');
-    processHandle.kill('SIGTERM');
-    await ended;
-  }
+  await stopNative?.();
   activities?.shutdown();
   await serving;
   await activityConnection?.close();

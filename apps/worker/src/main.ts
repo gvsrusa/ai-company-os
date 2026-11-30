@@ -17,6 +17,9 @@ const { worker, connection } = await createWorker({
   namespace: env.TEMPORAL_NAMESPACE,
   taskQueue: env.TEMPORAL_TASK_QUEUE,
   ledgerTaskQueue: env.SPEND_LEDGER_TASK_QUEUE,
+  ...(env.TEMPORAL_PLANNING_TASK_QUEUE
+    ? { planningTaskQueue: env.TEMPORAL_PLANNING_TASK_QUEUE }
+    : {}),
   tls: env.TEMPORAL_TLS,
   deps: {
     db,

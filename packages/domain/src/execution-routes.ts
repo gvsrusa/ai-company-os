@@ -10,10 +10,16 @@ export type ExecutionRoute = 'legacy' | 'ledger';
 export const SPEND_LEDGER_QUEUE_SUFFIX = '-ledger-v1';
 
 /** The ledger-route queue: explicitly configured, else derived from the base queue. */
-export function spendLedgerTaskQueue(baseQueue: string, configured?: string): string {
+export function spendLedgerTaskQueue(
+  baseQueue: string,
+  configured?: string,
+  planningQueue?: string,
+): string {
   const q = configured?.trim() ? configured.trim() : `${baseQueue}${SPEND_LEDGER_QUEUE_SUFFIX}`;
   if (q === baseQueue)
     throw new Error('the spend-ledger task queue must differ from the base task queue');
+  if (planningQueue === baseQueue || planningQueue === q)
+    throw new Error('the native planning queue must differ from the base and spend-ledger queues');
   return q;
 }
 

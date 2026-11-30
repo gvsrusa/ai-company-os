@@ -6,6 +6,9 @@ describe('spend-ledger task queue (ADR-0081)', () => {
     expect(spendLedgerTaskQueue('agent-runs')).toBe('agent-runs-ledger-v1');
     expect(spendLedgerTaskQueue('agent-runs', ' ledger ')).toBe('ledger');
     expect(spendLedgerTaskQueue('agent-runs', '')).toBe('agent-runs-ledger-v1');
+    expect(() => spendLedgerTaskQueue('base', 'ledger', 'base')).toThrow(/native planning queue/);
+    expect(() => spendLedgerTaskQueue('base', 'ledger', 'ledger')).toThrow(/native planning queue/);
+    expect(spendLedgerTaskQueue('base', 'ledger', 'planning')).toBe('ledger');
     expect(() => spendLedgerTaskQueue('agent-runs', 'agent-runs')).toThrow(/must differ/);
   });
   it('routes by the persisted decision only', () => {

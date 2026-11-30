@@ -1,3 +1,4 @@
+import { startNativeWorkflows } from '../support/native-workflows.js';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
@@ -32,6 +33,7 @@ const dockerUp = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0
 let db: TestDatabase;
 let api: TestApi;
 let worker: TestWorker;
+let stopNative: (() => Promise<void>) | undefined;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
 let dave: ApiClient; // member
@@ -191,13 +193,16 @@ async function sideEffects(taskId: string) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  const planningTaskQueue = taskQueue + '-rust';
+  stopNative = await startNativeWorkflows(planningTaskQueue);
   api = await startApi(db, {
     taskQueue,
+    env: { TEMPORAL_PLANNING_TASK_QUEUE: planningTaskQueue },
     // The API pins the head through the same GitHub stand-in.
     github: repoFor as never,
   });
   await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
-  worker = await startTestWorker(db, taskQueue, modelFor as never, { repoFor });
+  worker = await startTestWorker(db, taskQueue, modelFor as never, { repoFor, planningTaskQueue });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -267,6 +272,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   for (const stop of stops.reverse()) await stop().catch(() => undefined);
+  await stopNative?.();
   await worker?.stop();
   await api?.close();
   await db?.drop();

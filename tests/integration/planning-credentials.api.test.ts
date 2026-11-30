@@ -1,3 +1,4 @@
+import { startNativeWorkflows } from '../support/native-workflows.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Writable } from 'node:stream';
 import pg from 'pg';
@@ -46,6 +47,7 @@ const GOOD_PLAN = JSON.stringify({
 let db: TestDatabase;
 let api: TestApi;
 let worker: TestWorker;
+let stopNative: (() => Promise<void>) | undefined;
 let alice: ApiClient;
 let p: Portfolio;
 let company2: string;
@@ -146,10 +148,16 @@ async function visibleAs(runId: string, tenant = h['X-Tenant-Id']!) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  const planningTaskQueue = taskQueue + '-rust';
+  stopNative = await startNativeWorkflows(planningTaskQueue);
   api = await startApi(db, {
     taskQueue,
     log: capture(),
-    env: { SECRET_STORE_MASTER_KEY_REF: 'env:TEST_VAULT_K1', TEST_VAULT_K1: K1 },
+    env: {
+      TEMPORAL_PLANNING_TASK_QUEUE: planningTaskQueue,
+      SECRET_STORE_MASTER_KEY_REF: 'env:TEST_VAULT_K1',
+      TEST_VAULT_K1: K1,
+    },
   });
   worker = await startTestWorker(
     db,
@@ -159,7 +167,7 @@ beforeAll(async () => {
       modelCalls.push({ route, credential: ctx.credential });
       return model;
     },
-    { secretKeyring: RING, log: capture() },
+    { secretKeyring: RING, log: capture(), planningTaskQueue },
   );
   alice = await api.as('alice@alpha.test');
   const tenant = await createTenant(alice, 'planning-vault-tenant');
@@ -260,6 +268,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative?.();
   await worker?.stop();
   await api?.close();
   await db?.drop();
@@ -377,6 +386,9 @@ describe('no credential value leaks', () => {
     for (const id of [readyDraft, revokedDraft]) {
       const run = await runIdOf(id);
       const history = await fetchHistory(`plan-draft-${run}`);
+      expect(history.events?.[0]?.workflowExecutionStartedEventAttributes?.taskQueue?.name).toBe(
+        taskQueue + '-rust',
+      );
       // Payload bytes decoded as text, so a value carried in any payload would show.
       histories.push(
         JSON.stringify(history, (_k, v: unknown) =>

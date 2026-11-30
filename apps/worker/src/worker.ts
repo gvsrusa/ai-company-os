@@ -33,28 +33,35 @@ export async function createWorker(opts: {
   taskQueue: string;
   /** Spend-ledger queue; derived from the base queue when absent. */
   ledgerTaskQueue?: string;
+  /** The Rust workflow worker owns workflow tasks on this dedicated queue. */
+  planningTaskQueue?: string;
   deps: Deps;
   /** Temporal TLS/mTLS (ADR-0035); null or absent = plain connection. */
   tls?: TemporalTls | null;
 }): Promise<{ worker: WorkerGroup; connection: NativeConnection }> {
+  const taskQueues = [
+    opts.taskQueue,
+    spendLedgerTaskQueue(opts.taskQueue, opts.ledgerTaskQueue, opts.planningTaskQueue),
+  ];
+  if (opts.planningTaskQueue) taskQueues.push(opts.planningTaskQueue);
   const connection = await NativeConnection.connect({
     address: opts.address,
     tls: opts.tls ?? null,
   });
-  const activities = {
-    ...createActivities(opts.deps),
+  const planningActivities = {
     ...createPlanningActivities(opts.deps),
     ...createBaselineActivities(opts.deps),
   };
-  const taskQueues = [opts.taskQueue, spendLedgerTaskQueue(opts.taskQueue, opts.ledgerTaskQueue)];
+  const activities = { ...createActivities(opts.deps), ...planningActivities };
   const workers = await Promise.all(
     taskQueues.map((taskQueue) =>
       Worker.create({
         connection,
         namespace: opts.namespace,
         taskQueue,
-        workflowsPath,
-        activities,
+        ...(taskQueue === opts.planningTaskQueue
+          ? { activities: planningActivities }
+          : { workflowsPath, activities }),
         maxConcurrentActivityTaskExecutions: 8,
         shutdownGraceTime: '10 seconds',
       }),

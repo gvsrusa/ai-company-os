@@ -705,7 +705,7 @@ export class PlanningService {
       await this.temporal.workflow.start('planDraft', {
         taskQueue: taskQueueFor(d.execution_route, {
           base: this.env.TEMPORAL_TASK_QUEUE,
-          ledger: this.env.SPEND_LEDGER_TASK_QUEUE,
+          ledger: this.env.TEMPORAL_PLANNING_TASK_QUEUE ?? this.env.SPEND_LEDGER_TASK_QUEUE,
         }),
         workflowId: planWorkflowId(d.planning_run_id),
         workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,

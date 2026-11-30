@@ -30,6 +30,7 @@ const EnvSchema = z.object({
    * Queue of work that must reserve every paid model call (ADR-0081); only spend-ledger workers
    * poll it. Unset: TEMPORAL_TASK_QUEUE + '-ledger-v1' (the worker derives the same name).
    */
+  TEMPORAL_PLANNING_TASK_QUEUE: z.string().trim().min(1).optional(),
   TEMPORAL_LEDGER_TASK_QUEUE: z.string().min(1).optional(),
   /** Temporal TLS/mTLS (ADR-0035): PEM text or a file path; see temporalTlsFromEnv. */
   TEMPORAL_TLS: z.enum(['true', 'false']).optional(),
@@ -179,6 +180,7 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
         SPEND_LEDGER_TASK_QUEUE: spendLedgerTaskQueue(
           r.data.TEMPORAL_TASK_QUEUE,
           r.data.TEMPORAL_LEDGER_TASK_QUEUE,
+          r.data.TEMPORAL_PLANNING_TASK_QUEUE,
         ),
         LOOPBACK_INTEGRATIONS: allowLoopbackIntegrationTargets(source),
         LOCAL_GIT_ALLOWED: allowLocalGitRepositories(source),

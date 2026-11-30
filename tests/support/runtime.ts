@@ -86,6 +86,7 @@ export async function startTestWorker(
     loopbackIntegrations?: boolean;
     secretKeyring?: MasterKeyring | null;
     poolPickupSeconds?: number;
+    planningTaskQueue?: string;
     /** Deadline of one model call (ADR-0069 tests of timeouts). */
     modelTimeoutMs?: number;
     /** Where the worker logs; silent by default. */
@@ -101,6 +102,7 @@ export async function startTestWorker(
     address: process.env.TEMPORAL_ADDRESS ?? '127.0.0.1:7233',
     namespace: 'aicos',
     taskQueue,
+    ...(opts.planningTaskQueue ? { planningTaskQueue: opts.planningTaskQueue } : {}),
     deps: {
       db: wdb,
       envelopeKey: TEST_ENVELOPE_KEY,

@@ -65,8 +65,18 @@ fn tls() -> Result<Option<TlsOptions>> {
 async fn main() -> Result<()> {
     let queue = env::args()
         .nth(1)
+        .or_else(|| value("TEMPORAL_PLANNING_TASK_QUEUE"))
         .filter(|s| !s.is_empty())
         .context("usage: aicos-workflow-worker DEDICATED_TASK_QUEUE")?;
+    let base_queue = value("TEMPORAL_TASK_QUEUE").unwrap_or_else(|| "agent-runs".into());
+    let ledger_queue = value("TEMPORAL_LEDGER_TASK_QUEUE")
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("{base_queue}-ledger-v1"));
+    ensure!(
+        queue != base_queue && queue != ledger_queue,
+        "the workflow worker requires a dedicated planning queue"
+    );
     let runtime = Runtime::from_current_tokio(Default::default())?;
     let tls = tls()?;
     let scheme = if tls.is_some() { "https" } else { "http" };

@@ -26,7 +26,9 @@ The Rust workflow worker serves `planDraft` and `baselineCheck`. The activities 
 cargo run --locked --bin aicos-workflow-replay -- tests/fixtures/histories/*-typescript-*.json
 ```
 
-For the live contract suite, the TypeScript client starts the workflows on a disposable queue, the Rust worker handles workflow tasks, and a TypeScript activity-only worker receives the scheduled activities. It checks both arguments, deadlines, retry policies, terminal results and the original activity error message. The native worker accepts a dedicated queue as its argument and reads the existing Temporal address, namespace and TLS settings. The platform worker still owns the base and spend-ledger queues.
+For the live contract suite, the TypeScript client starts the workflows on a disposable queue, the Rust worker handles workflow tasks, and a TypeScript activity-only worker receives the scheduled activities. It checks both arguments, deadlines, retry policies, terminal results and the original activity error message. The native worker accepts a dedicated queue as its argument and reads the existing Temporal address, namespace and TLS settings. To route application traffic to Rust, start the Rust workflow worker on a dedicated queue and set `TEMPORAL_PLANNING_TASK_QUEUE` to the same queue on the platform worker and API. Start both pollers before enabling API dispatch. The platform worker serves the real planning and baseline **activities** on that queue and continues serving all previous queues. The API sends new ledger-route plan drafts and baseline checks there. Older base-route drafts still dispatch to the base queue.
+
+To revert routing, clear this setting on the API first. Keep both dedicated pollers running until outstanding executions finish, then clear the setting on the platform worker and stop the Rust process. This avoids stranding in-flight activities.
 
 ## Run the native API locally
 

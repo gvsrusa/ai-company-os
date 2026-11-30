@@ -436,7 +436,7 @@ export class BaselineCheckService {
     );
     try {
       await this.temporal.workflow.start('baselineCheck', {
-        taskQueue: this.env.SPEND_LEDGER_TASK_QUEUE,
+        taskQueue: this.env.TEMPORAL_PLANNING_TASK_QUEUE ?? this.env.SPEND_LEDGER_TASK_QUEUE,
         workflowId: baselineWorkflowId(row.id),
         workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
         args: [token, p.timeoutSeconds],
