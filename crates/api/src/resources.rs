@@ -27,6 +27,7 @@ pub mod lifecycle;
 pub mod membership;
 pub mod merge_mode;
 pub mod merge_policy;
+pub mod monitor;
 pub mod notifications;
 pub mod objectives;
 pub mod operations;

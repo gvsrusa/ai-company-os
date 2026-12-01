@@ -90,6 +90,8 @@ export const ERROR_CODES = {
   admission_unchanged: 409,
   /** ADR-0202: the platform operator stopped all agent work on the deployment. */
   fleet_stopped: 409,
+  /** ADR-0203: only the deterministic rule revoked_mandate_use may act; other monitor rules observe. */
+  monitor_rule_not_actable: 409,
   /** ADR-0197: the run cannot be reviewed now (no published change, a review, or the reviewer cannot run). */
   review_unavailable: 409,
   /** ADR-0197: the reviewer is the AI employee that made the change. */

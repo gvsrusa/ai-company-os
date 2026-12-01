@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { revalidatePath } from 'next/cache';
 import {
   CompanyAdmission,
+  CompanyMonitor,
   ProjectSpendLimit,
   ProjectSpendTarget,
   SpendReconciliation,
@@ -185,5 +186,32 @@ export async function setAdmissionAction(
     done: paused
       ? `Paused new task runs for ${companyName}. Work already admitted keeps going.`
       : `New task runs are admitted again for ${companyName}.`,
+  };
+}
+
+/** Lets the deterministic monitor rule pause the company, or returns it to observing (ADR-0203). */
+export async function setMonitorModeAction(
+  tenantId: string,
+  companyId: string,
+  companyName: string,
+  rule: string,
+  version: number,
+  mode: 'observe' | 'act',
+  _p: FormState,
+  _fd: FormData,
+): Promise<FormState> {
+  const r = await api(
+    CompanyMonitor,
+    `/v1/companies/${encodeURIComponent(companyId)}/monitor-rules/${encodeURIComponent(rule)}`,
+    { method: 'PUT', body: { mode }, tenantId, ifMatch: version, canWriteCookies: true },
+  );
+  if (!r.ok) return fromProblem(r.problem, {});
+  revalidatePath(`/t/${tenantId}/operations`);
+  return {
+    nextKey: randomUUID(),
+    done:
+      mode === 'act'
+        ? `The monitor may now pause new task runs for ${companyName} when a run acts under a revoked mandate.`
+        : `The monitor only records what it sees for ${companyName}.`,
   };
 }

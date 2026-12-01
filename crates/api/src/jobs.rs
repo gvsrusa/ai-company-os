@@ -17,6 +17,7 @@ enum Job {
     PlanDispatch,
     RunCancellation,
     MandateHandoffs,
+    Monitor,
 }
 
 impl Job {
@@ -44,6 +45,11 @@ impl Job {
                 period("MANDATE_HANDOFF_POLL_MS", 5_000, 200, 600_000)?,
                 Some(20),
             )),
+            // ADR-0203: the rules monitor; one pass visits every company with recent signals.
+            Self::Monitor => {
+                let on = enabled("MONITOR_SCHEDULER")?;
+                on.then_some((period("MONITOR_POLL_MS", 60_000, 1_000, 3_600_000)?, None))
+            }
         };
         Ok(schedule)
     }
@@ -78,6 +84,7 @@ impl Job {
                     .claimed)
             }
             Self::MandateHandoffs => resources::run_mandates::pass(app).await.map_err(job_error),
+            Self::Monitor => resources::monitor::pass(app).await.map_err(job_error),
             Self::RunDispatch | Self::PlanDispatch => {
                 let key = app
                     .work_key
@@ -171,6 +178,10 @@ pub(crate) async fn command(app: &App, args: &[String]) -> Result<()> {
                 serde_json::json!({ "claimed": claimed, "failed": failed })
             );
         }
+        [name] if name == "evaluate-monitor" => {
+            let report = resources::monitor::report(app).await.map_err(job_error)?;
+            println!("{report}");
+        }
         [command, name] if command == "run-job" => {
             let report = match name.as_str() {
                 "tracker-sync" => resources::trackers::schedule::run(app).await,
@@ -218,6 +229,7 @@ impl Jobs {
             Job::PlanDispatch,
             Job::RunCancellation,
             Job::MandateHandoffs,
+            Job::Monitor,
         ] {
             if let Some((period, drain_at)) = job.schedule()? {
                 schedules.push((job, period, drain_at));

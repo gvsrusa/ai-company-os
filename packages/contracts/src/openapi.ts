@@ -11,6 +11,7 @@ import {
 } from './project-next-task.js';
 import { TaskCoordinator, TaskCoordinatorUpdate } from './task-coordinator.js';
 import { CompanyAdmission, CompanyAdmissionUpdate, StopReport } from './company-admission.js';
+import { CompanyMonitor, MonitorRuleName, MonitorRuleUpdate } from './monitor.js';
 import { RunReviewCreate, RunReviewList } from './run-reviews.js';
 import {
   RunMandate,
@@ -776,6 +777,9 @@ export const API_ROUTES = [
   ['put', '/v1/companies/:companyId/admission'],
   // ADR-0202: what is stopped and what is still unresolved, per company and for the fleet.
   ['get', '/v1/tenants/:tenantId/stop-report'],
+  // ADR-0203: the rules monitor (observations; one deterministic rule may pause the company).
+  ['get', '/v1/companies/:companyId/monitor'],
+  ['put', '/v1/companies/:companyId/monitor-rules/:rule'],
   // ADR-0197: independent read-only review of a finished run.
   ['get', '/v1/agent-runs/:runId/reviews'],
   ['post', '/v1/agent-runs/:runId/reviews'],
@@ -1348,6 +1352,28 @@ export function buildOpenApi(): OpenApiDocument {
             '412': problem(
               'Someone changed the admission decision since it was read ("0" before any)',
             ),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      // ADR-0203: the rules monitor; observation mode by default.
+      '/v1/companies/{companyId}/monitor': {
+        get: tenantGet({ companyId: Uuid }, CompanyMonitor),
+      },
+      '/v1/companies/{companyId}/monitor-rules/{rule}': {
+        put: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid, rule: MonitorRuleName }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(MonitorRuleUpdate),
+          responses: {
+            '200': { description: 'Recorded', headers: etag, ...json(CompanyMonitor) },
+            ...errors,
+            '409': problem(
+              'Only the deterministic rule revoked_mandate_use may act (`monitor_rule_not_actable`)',
+            ),
+            '412': problem('Someone changed the rule\'s mode since it was read ("0" before any)'),
             '428': problem('If-Match required'),
           },
         }),
