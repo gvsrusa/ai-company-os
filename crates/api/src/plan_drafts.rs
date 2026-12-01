@@ -1,10 +1,9 @@
 //! Reconcile overdue planning workflows under the tenant service principal.
-use aicos_workflows::connection;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::json;
-use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgPoolOptions};
-use std::{env, time::Duration};
+use sqlx::{PgPool, Postgres, Row, Transaction};
+use std::time::Duration;
 use temporalio_client::{
     Client, UntypedWorkflow, WorkflowExecutionStatus, errors::WorkflowInteractionError,
 };
@@ -12,8 +11,8 @@ use uuid::Uuid;
 
 type Tx = Transaction<'static, Postgres>;
 #[derive(Default, Serialize)]
-struct Pass {
-    claimed: usize,
+pub struct Pass {
+    pub claimed: usize,
     failed: usize,
     inconclusive: usize,
     skipped: usize,
@@ -102,7 +101,7 @@ async fn reconcile(
     };
     if client.is_none() {
         *client =
-            Some(tokio::time::timeout(Duration::from_secs(10), connection::connect()).await??);
+            Some(tokio::time::timeout(Duration::from_secs(10), aicos_temporal::connect()).await??);
     }
     let Some(v) = verdict(
         client.as_ref().context("workflow client unavailable")?,
@@ -160,25 +159,12 @@ async fn reconcile(
     Ok(Outcome::Failed)
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    let options = aicos_postgres::connect_options(
-        &env::var("DATABASE_URL").context("DATABASE_URL is required")?,
-    )?;
-    ensure!(
-        !matches!(options.get_username(), "postgres" | "aicos_owner"),
-        "DATABASE_URL must use the runtime role"
-    );
-    let db = PgPoolOptions::new()
-        .max_connections(1)
-        .acquire_timeout(Duration::from_secs(10))
-        .connect_with(options.application_name("aicos-reconcile-plans"))
-        .await?;
+pub async fn pass(db: &PgPool) -> Result<Pass> {
     let claims = sqlx::query(
         "SELECT tenant_id::text, draft_id::text, claim_token::text
            FROM auth.claim_stranded_plan_drafts(20,120)",
     )
-    .fetch_all(&db)
+    .fetch_all(db)
     .await?;
     let mut pass = Pass {
         claimed: claims.len(),
@@ -188,7 +174,7 @@ async fn main() -> Result<()> {
     for row in claims {
         let draft = row.try_get("draft_id")?;
         match reconcile(
-            &db,
+            db,
             &mut client,
             row.try_get("tenant_id")?,
             draft,
@@ -205,7 +191,5 @@ async fn main() -> Result<()> {
             }
         }
     }
-    db.close().await;
-    println!("{}", serde_json::to_string(&pass)?);
-    Ok(())
+    Ok(pass)
 }

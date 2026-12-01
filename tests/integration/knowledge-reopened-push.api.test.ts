@@ -13,8 +13,7 @@ import {
 } from '@aicos/contracts';
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
-import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
@@ -185,7 +184,7 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 let round = 0;
 async function subscribe(who: ApiClient, b: ReturnType<typeof browser>, name: string) {
   const r = await who
@@ -362,7 +361,7 @@ describe('Accepted work reopened (ADR-0186)', () => {
     // Only the reviewer named on the acceptances: not the owner who corrected it, not a teammate.
     expect(await rows(subs.a1.id)).toEqual([]);
     expect(await rows(subs.c1.id)).toEqual([]);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 2, sent: 2 });
+    expect(await sendPush()).toMatchObject({ claimed: 2, sent: 2 });
     for (const k of ['d1', 'd2'] as const) {
       expect(hits(subs[k].name)).toHaveLength(1);
       const payload = PushPayload.parse(B[k].decrypt(must(hits(subs[k].name)[0]).body));
@@ -413,7 +412,7 @@ describe('Accepted work reopened (ADR-0186)', () => {
         [tenant, subs.d1.id],
       );
       push.respond(subs.d1.name, { status: 503, headers: { 'retry-after': '1' } });
-      expect(await sender().runOnce()).toMatchObject({ claimed: 1, retried: 1 });
+      expect(await sendPush()).toMatchObject({ claimed: 1, retried: 1 });
       if (change === 'resolve') await resolve(v.id, tr);
       if (change === 'restricted')
         await supersede(s.id, { body: 'Three.', classification: 'restricted' });
@@ -432,7 +431,7 @@ describe('Accepted work reopened (ADR-0186)', () => {
         );
       await drain();
       await due();
-      await sender().runOnce();
+      await sendPush();
       // Not sent again (skipped, or gone with a subscription the suspension removed), and the
       // restricted correction planned nothing for anyone.
       expect((await all()).filter((x) => x.status !== 'skipped')).toEqual([]);
@@ -479,7 +478,7 @@ describe('Accepted work reopened (ADR-0186)', () => {
       episode(v.id, s2.id, true),
     ]);
     // Only the latest episode is still current: the earlier ones are skipped at send.
-    await sender().runOnce();
+    await sendPush();
     expect((await rows(subs.d1.id)).map((r) => r.status)).toEqual(['skipped', 'skipped', 'sent']);
   });
 
@@ -538,6 +537,6 @@ describe('Accepted work reopened (ADR-0186)', () => {
       ).rows[0],
     ).id;
     expect((await rows(subs.d1.id)).map((r) => r.episode)).toContain(episode(fact, next));
-    expect(await sender().runOnce()).toMatchObject({ sent: 4 });
+    expect(await sendPush()).toMatchObject({ sent: 4 });
   });
 });

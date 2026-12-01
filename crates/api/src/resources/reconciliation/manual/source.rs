@@ -56,6 +56,7 @@ pub(super) async fn inspect(
     let mut evaluated = HashSet::new();
     let mut detected = Detections::new();
     for row in rows {
+        run.keep_lease().await?;
         let Some(version) = row.try_get::<Option<&str>, _>("version_id")? else {
             continue;
         };

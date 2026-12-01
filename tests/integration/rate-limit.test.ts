@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startApi, type TestApi } from '../support/api.js';
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { tenantCreateLimit: 3 });
+  api = await startRustApi(db, { tenantCreateLimit: 3 });
 });
 afterAll(async () => {
   await api.close();

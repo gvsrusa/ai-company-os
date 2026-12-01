@@ -1,3 +1,4 @@
+import { atApp, apiOrigin as API } from './origins.js';
 import { readFileSync } from 'node:fs';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
@@ -9,7 +10,6 @@ import { OIDC } from '../support/env.js';
  * operations page shows the audit trail. Catalog arrangement goes through the public API with
  * real Keycloak tokens (test-only direct-grant client); every decision is made in the browser.
  */
-const API = 'http://127.0.0.1:4000';
 const run = Date.now().toString(36);
 // Screenshots are test output (gitignored), refreshed on every run.
 const shots = 'test-results/screens/m6';
@@ -60,7 +60,7 @@ async function login(browser: Browser, user: string) {
   await page.fill('#username', user);
   await page.fill('#password', 'dev-only-Password1!');
   await page.click('#kc-login');
-  await expect(page).toHaveURL(/localhost:3000\//);
+  await expect(page).toHaveURL(atApp);
   return { context, page };
 }
 

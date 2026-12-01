@@ -11,6 +11,7 @@ mod promotion;
 pub(super) use promotion::execute_promotion;
 mod record;
 mod refresh;
+pub(crate) mod schedule;
 mod staging;
 pub(super) mod staging_view;
 mod trace;
@@ -273,15 +274,29 @@ async fn fetch(
     })
 }
 
-async fn audit(
+enum AuditActor<'a> {
+    Human,
+    Service(Option<&'a Caller>),
+}
+impl<'a> From<Option<&'a Caller>> for AuditActor<'a> {
+    fn from(caller: Option<&'a Caller>) -> Self {
+        match caller {
+            None => Self::Human,
+            Some(caller) => Self::Service(Some(caller)),
+        }
+    }
+}
+
+async fn audit<'a>(
     tx: &mut Tx,
     change: &Change<'_>,
-    service: Option<&Caller>,
+    actor: impl Into<AuditActor<'a>>,
     action: &str,
     event: &str,
     mut metadata: Value,
 ) -> Result<(), Problem> {
-    if let Some(c) = service {
+    let actor = actor.into();
+    if let AuditActor::Service(Some(c)) = &actor {
         metadata["viaApplicationId"] = json!(c.application);
         metadata["viaCredentialId"] = json!(c.credential);
         metadata["viaClientId"] = json!(c.client);
@@ -291,7 +306,7 @@ async fn audit(
     change
         .record_as(
             tx,
-            if service.is_some() {
+            if matches!(actor, AuditActor::Service(_)) {
                 "service"
             } else {
                 "human"

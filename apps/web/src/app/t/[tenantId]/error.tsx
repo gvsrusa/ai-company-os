@@ -19,10 +19,10 @@ import {
  */
 export default function TenantError({
   error,
-  reset,
+  retry,
 }: {
   error: Error & { digest?: string };
-  reset: () => void;
+  retry: () => void;
 }) {
   const { tenantId } = useParams<{ tenantId: string }>();
   const denied = error.digest === 'problem:forbidden';
@@ -45,7 +45,7 @@ export default function TenantError({
       </EmptyHeader>
       <EmptyContent className="flex-row justify-center">
         {!denied && (
-          <Button size="lg" onClick={reset}>
+          <Button size="lg" onClick={retry}>
             Try again
           </Button>
         )}

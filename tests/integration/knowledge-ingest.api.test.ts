@@ -232,11 +232,13 @@ beforeAll(async () => {
   const insightsContract = ordersV1() as { info: { title: string } };
   insightsContract.info.title = 'Insights API';
   ids.insightsV1 = await ok(
-    alice.post(
-      `/v1/interfaces/${ids.insights}/versions`,
-      { semanticVersion: '1.0.0', environments: ['staging'], contract: insightsContract },
-      h,
-    ),
+    alice
+      .at(native.publicUrl)
+      .post(
+        `/v1/interfaces/${ids.insights}/versions`,
+        { semanticVersion: '1.0.0', environments: ['staging'], contract: insightsContract },
+        h,
+      ),
   );
   const app = (await alice.get(`/v1/applications/${p.analyticsApp}`, h).expect(200)).body as {
     product: { id: string };
@@ -470,6 +472,7 @@ describe('impact traversal (KNW-007, LIF-011)', () => {
     const proposal = ChangeProposal.parse(
       (
         await alice
+          .at(native.publicUrl)
           .post(
             `/v1/interfaces/${p.ordersInterface}/change-proposals`,
             { semanticVersion: '2.0.0', contract: ordersBreaking() },
@@ -545,11 +548,13 @@ describe('automatic ingestion and invalidation (KNW-005, KNW-010)', () => {
     expect(v1.body).toMatch(/GET \/orders/);
 
     const v2 = await ok(
-      dave.post(
-        `/v1/interfaces/${p.ordersInterface}/versions`,
-        { semanticVersion: '1.1.0', environments: ['staging'], contract: ordersWithPing() },
-        h,
-      ),
+      dave
+        .at(native.publicUrl)
+        .post(
+          `/v1/interfaces/${p.ordersInterface}/versions`,
+          { semanticVersion: '1.1.0', environments: ['staging'], contract: ordersWithPing() },
+          h,
+        ),
     );
     const facts = await search(
       `kind=fact&scopeType=application&scopeId=${p.commerceApp}&status=current`,

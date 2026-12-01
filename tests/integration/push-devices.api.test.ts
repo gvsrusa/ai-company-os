@@ -1,15 +1,13 @@
 import { createHash } from 'node:crypto';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { pino } from 'pino';
 import pg from 'pg';
 import type { Kysely } from 'kysely';
 import { InvitationCreated, PushSubscription, PushSubscriptionList, Task } from '@aicos/contracts';
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
-import { WorkQueueService } from '../../apps/api/src/operations/work-queue.service.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
 import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import {
   browser,
@@ -51,7 +49,7 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 const digest = (e: string) => createHash('sha256').update(e, 'utf8').digest('base64url');
 
 /** One of Dave's browsers, subscribed through the API, its endpoint pointed at the receiver. */
@@ -158,7 +156,6 @@ afterAll(async () => {
 beforeEach(async () => {
   await db.su.query(`DELETE FROM push_subscriptions WHERE tenant_id = $1`, [tenant]);
   push.seen.length = 0;
-  vi.restoreAllMocks();
 });
 
 describe('the device list', () => {
@@ -241,7 +238,7 @@ describe('revoking another of my browsers', () => {
     await reviewForDave('Ship the invoices');
     expect(await deliveries(first)).toEqual([]);
     expect(await deliveries(second)).toHaveLength(1);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, sent: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, sent: 1 });
     expect(hits('first')).toHaveLength(0);
     expect(hits('second')).toHaveLength(1);
   });
@@ -250,28 +247,44 @@ describe('revoking another of my browsers', () => {
     const sub = await subscribe('backoff');
     push.respond('backoff', { status: 429, headers: { 'retry-after': '1' } });
     await reviewForDave('Reconcile the ledger');
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, retried: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, retried: 1 });
     expect(await deliveries(sub)).toMatchObject([{ status: 'pending', attempts: 1 }]);
     await dave.delete(`/v1/me/push-subscriptions/${sub}`, h).expect(204);
     // Due again now: nothing is left to claim.
     await db.su.query(`UPDATE push_deliveries SET not_before = now() - interval '1 second'`);
     expect(await deliveries(sub)).toEqual([]);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 0, sent: 0 });
+    expect(await sendPush()).toMatchObject({ claimed: 0, sent: 0 });
     expect(hits('backoff')).toHaveLength(1);
   });
 
   it('revoked while the sender re-checks eligibility: no request is made', async () => {
     const sub = await subscribe('race');
     await reviewForDave('Rotate the keys');
-    const queue = api.app.get(WorkQueueService);
-    const item = queue.item.bind(queue);
-    // The revocation commits between the claim and the HTTP request.
-    vi.spyOn(queue, 'item').mockImplementation(async (...args) => {
-      const r = await item(...args);
+    // Block the real subscriber episode query after the delivery has been claimed.
+    const blocker = new pg.Client({ connectionString: db.superUrl });
+    await blocker.connect();
+    let pending: ReturnType<typeof sendPush> | undefined;
+    try {
+      await blocker.query('BEGIN');
+      await blocker.query('LOCK TABLE task_transitions IN ACCESS EXCLUSIVE MODE');
+      pending = sendPush();
+      await expect
+        .poll(
+          async () =>
+            (
+              await db.su.query(
+                "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE relation='task_transitions'::regclass AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND NOT granted) AS blocked",
+              )
+            ).rows[0].blocked,
+          { timeout: 10_000 },
+        )
+        .toBe(true);
       await dave.delete(`/v1/me/push-subscriptions/${sub}`, h).expect(204);
-      return r;
-    });
-    const pass = await sender().runOnce();
+    } finally {
+      await blocker.query('ROLLBACK');
+      await blocker.end();
+    }
+    const pass = await pending;
     expect(pass).toMatchObject({ claimed: 1, sent: 0, failed: 0 });
     expect(hits('race')).toHaveLength(0);
     expect(await exists(sub)).toBe(false);
@@ -310,7 +323,7 @@ describe('revoking another of my browsers', () => {
     const sub = await subscribe('gone410', 'Old tablet');
     push.respond('gone410', { status: 410 });
     await reviewForDave('Archive the logs');
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, gone: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, gone: 1 });
     expect(await exists(sub)).toBe(false);
     expect((await list()).items).toEqual([]);
     const r = await dave.delete(`/v1/me/push-subscriptions/${sub}`, h).expect(404);

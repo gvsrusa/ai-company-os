@@ -67,6 +67,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
+ "temporalio-client",
  "tokio",
  "tokio-util",
  "url",
@@ -102,9 +103,11 @@ dependencies = [
  "indexmap",
  "jsonschema",
  "percent-encoding",
+ "regex",
  "ring",
  "serde",
  "serde_json",
+ "url",
 ]
 
 [[package]]

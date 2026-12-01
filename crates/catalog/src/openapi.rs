@@ -1,6 +1,9 @@
 //! Recognize publishable OpenAPI documents without external resources. During migration the
 //! caller retains the historical parser for code-frame diagnostics and uncovered reference scopes.
+mod references;
 mod schema;
+mod security;
+mod servers;
 use crate::document::map_entries;
 use aicos_js_json::collation::COLLATOR;
 use serde_json::{Value, json};
@@ -10,7 +13,7 @@ const METHODS: [&str; 8] = [
     "get", "put", "post", "delete", "options", "head", "patch", "trace",
 ];
 
-fn operations(doc: &Value) -> Value {
+pub fn operations(doc: &Value) -> Value {
     let mut ops = Vec::new();
     for (path, item) in map_entries(doc.get("paths")) {
         for method in METHODS {
@@ -45,9 +48,9 @@ fn operations(doc: &Value) -> Value {
 // by many references. Stop before allocating an oversized expanded copy. The original parser
 // can represent recursive/repeated references by identity.
 fn snapshot(
-    doc: &Value,
+    refs: &references::References<'_>,
     node: &Value,
-    active: &mut HashSet<String>,
+    active: &mut HashSet<*const Value>,
     budget: &mut usize,
     depth: usize,
 ) -> Option<Value> {
@@ -57,38 +60,42 @@ fn snapshot(
     *budget = budget.checked_sub(32)?;
     match node {
         Value::Object(map) => {
-            if map.keys().any(|k| {
-                matches!(
-                    k.as_str(),
-                    "$id" | "$anchor" | "$dynamicRef" | "$recursiveRef" | "__proto__"
-                )
-            }) {
+            if (map.contains_key("$dynamicRef") && !refs.known_dynamic_ref(node))
+                || map.contains_key("$recursiveRef")
+                || map.contains_key("__proto__")
+                || ((map.contains_key("$id") || map.contains_key("$anchor"))
+                    && !refs.is_schema(node))
+            {
                 return None;
             }
             if let Some(reference) = map.get("$ref") {
-                let name = reference.as_str()?;
-                if map.len() != 1
-                    || !name.starts_with("#/")
-                    || name.contains('%')
-                    || !active.insert(name.into())
-                {
+                if map.len() != 1 {
                     return None;
                 }
-                let target = doc.pointer(&name[1..])?;
-                let copy = snapshot(doc, target, active, budget, depth + 1)?;
-                active.remove(name);
+                let target = refs.target(node, reference.as_str()?)?;
+                let identity = target as *const Value;
+                if !active.insert(identity) {
+                    // The shape of the target is already being checked above this edge. Only
+                    // schema-valued positions can be represented by a recursive Reference Object.
+                    return (refs.is_schema(node)
+                        && refs.is_schema(target)
+                        && target.get("$ref").is_none())
+                    .then(|| node.clone());
+                }
+                let copy = snapshot(refs, target, active, budget, depth + 1)?;
+                active.remove(&identity);
                 return Some(copy);
             }
             let mut copy = serde_json::Map::with_capacity(map.len());
             for (k, v) in map {
                 *budget = budget.checked_sub(k.len())?;
-                copy.insert(k.clone(), snapshot(doc, v, active, budget, depth + 1)?);
+                copy.insert(k.clone(), snapshot(refs, v, active, budget, depth + 1)?);
             }
             Some(Value::Object(copy))
         }
         Value::Array(list) => Some(Value::Array(
             list.iter()
-                .map(|child| snapshot(doc, child, active, budget, depth + 1))
+                .map(|child| snapshot(refs, child, active, budget, depth + 1))
                 .collect::<Option<_>>()?,
         )),
         Value::String(s) => {
@@ -107,7 +114,7 @@ fn array_schema_valid(schema: &Value) -> bool {
     schema["type"] != "array"
         || schema
             .get("items")
-            .is_some_and(|v| !v.is_null() && v != false)
+            .is_some_and(|v| v.is_object() || v.is_array() || v == true)
 }
 fn parameters(holder: &Value) -> Option<HashMap<(&str, &str), &Value>> {
     let mut params = HashMap::new();
@@ -119,13 +126,8 @@ fn parameters(holder: &Value) -> Option<HashMap<(&str, &str), &Value>> {
     }
     Some(params)
 }
-fn valid_operation(path: &str, item: &Value, op: &Value, seen: &mut HashSet<String>) -> bool {
-    if op.get("servers").is_some() {
-        return false;
-    }
-    if let Some(id) = op["operationId"].as_str().filter(|id| !id.is_empty())
-        && !seen.insert(id.into())
-    {
+fn valid_operation(path: &str, item: &Value, op: &Value) -> bool {
+    if !servers::valid(op) {
         return false;
     }
     let (Some(mut params), Some(overrides)) = (parameters(item), parameters(op)) else {
@@ -170,15 +172,8 @@ fn valid_operation(path: &str, item: &Value, op: &Value, seen: &mut HashSet<Stri
                     .all(|(_, h)| array_schema_valid(&h["schema"]) && media_schemas_valid(h))
         })
 }
-fn semantic_checks(doc: &Value, version31: bool) -> bool {
-    if doc.get("servers").is_some() || doc["components"].get("securitySchemes").is_some() {
-        return false;
-    }
-    if version31
-        && ["paths", "webhooks", "components"]
-            .into_iter()
-            .all(|k| doc[k].as_object().is_none_or(|m| m.is_empty()))
-    {
+fn semantic_checks(doc: &Value, version31: bool, duplicates: &mut Vec<String>) -> bool {
+    if !servers::valid(doc) || !security::valid(doc) {
         return false;
     }
     if !version31 {
@@ -197,14 +192,21 @@ fn semantic_checks(doc: &Value, version31: bool) -> bool {
     }
     let mut operations = HashSet::new();
     for (path, item) in map_entries(doc.get("paths")) {
-        if !path.starts_with('/') || item.get("servers").is_some() {
+        if !path.starts_with('/') || !servers::valid(item) {
             return false;
         }
         for method in METHODS {
-            if let Some(op) = item.get(method)
-                && !valid_operation(path, item, op, &mut operations)
-            {
-                return false;
+            if let Some(op) = item.get(method) {
+                if !valid_operation(path, item, op) {
+                    return false;
+                }
+                if let Some(id) = op["operationId"].as_str().filter(|s| !s.is_empty())
+                    && !operations.insert(id)
+                {
+                    duplicates.push(format!(
+                        "The operationId `{id}` is duplicated and must be made unique."
+                    ));
+                }
             }
         }
     }
@@ -232,14 +234,34 @@ fn recognized(doc: &Value) -> Option<Value> {
     }
 
     let mut budget = 2 * 1024 * 1024;
-    let expanded = snapshot(doc, doc, &mut HashSet::new(), &mut budget, 0)?;
     let version31 = prefix == "3.1";
-    if !schema::valid(&expanded, version31) || !semantic_checks(&expanded, version31) {
+    let refs = references::References::new(doc, version31)?;
+    let expanded = snapshot(&refs, doc, &mut HashSet::new(), &mut budget, 0)?;
+    let mut duplicates = vec![];
+    if !schema::valid(&expanded, version31)
+        || !semantic_checks(&expanded, version31, &mut duplicates)
+    {
         return None;
+    }
+    if duplicates.len() > 1 {
+        // Aggregation and code-frame ordering are observable through the publish API.
+        return None;
+    }
+    if !duplicates.is_empty() {
+        return Some(json!({"ok":false,"errors":duplicates}));
+    }
+    if version31
+        && ["paths", "webhooks", "components"]
+            .iter()
+            .all(|key| expanded[*key].as_object().is_none_or(|m| m.is_empty()))
+    {
+        return Some(
+            json!({"ok":false,"errors":["OpenAPI 3.1 definitions must contain at least one entry in either `paths`, `webhooks`, or `components`."]}),
+        );
     }
     let ops = operations(doc);
     if ops.as_array()?.len() > 2000 {
-        return None;
+        return Some(json!({"ok":false,"errors":["too many operations (max 2000)"]}));
     }
     Some(
         json!({"ok":true,"title":doc["info"]["title"].as_str().unwrap_or_default(),"openapi":version,"operations":ops}),
@@ -263,15 +285,18 @@ mod tests {
         }
     }
     #[test]
-    fn defers_invalid_structure_duplicate_operations_and_recursive_references() {
+    fn catches_duplicate_operations_and_defers_schema_diagnostics() {
         let mut doc = json!({"openapi":"3.1.0","info":{"title":"API","version":"1"},"paths":{"/a":{"get":{"operationId":"dup"}},"/b":{"post":{"operationId":"dup"}}}});
-        assert!(recognized(&doc).is_none());
+        assert_eq!(
+            recognized(&doc).unwrap()["errors"][0],
+            "The operationId `dup` is duplicated and must be made unique."
+        );
         doc["paths"]["/b"]["post"]["operationId"] = json!("other");
         assert!(recognized(&doc).is_some());
         doc["info"]["bogus"] = json!(1);
         assert!(recognized(&doc).is_none());
         doc["info"].as_object_mut().unwrap().remove("bogus");
         doc["components"] = json!({"schemas":{"Tree":{"properties":{"child":{"$ref":"#/components/schemas/Tree"}}}}});
-        assert!(recognized(&doc).is_none());
+        assert!(recognized(&doc).is_some());
     }
 }

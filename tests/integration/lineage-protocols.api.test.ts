@@ -212,11 +212,13 @@ describe('AsyncAPI and JSON Schema event interfaces (LIF-011)', () => {
 
   it('publishes AsyncAPI versions with SEND/RECEIVE operations and refuses other documents', async () => {
     const publish = (contract: unknown, version = '1.0.0') =>
-      dave.post(
-        `/v1/interfaces/${events}/versions`,
-        { semanticVersion: version, environments: ['staging', 'production'], contract },
-        h,
-      );
+      dave
+        .at(native.publicUrl)
+        .post(
+          `/v1/interfaces/${events}/versions`,
+          { semanticVersion: version, environments: ['staging', 'production'], contract },
+          h,
+        );
     const openapi = (
       await publish({ openapi: '3.1.0', info: { title: 'x', version: '1' } }).expect(400)
     ).body;
@@ -246,6 +248,7 @@ describe('AsyncAPI and JSON Schema event interfaces (LIF-011)', () => {
 
   it('publishes a JSON Schema event as the single EVENT operation', async () => {
     await dave
+      .at(native.publicUrl)
       .post(
         `/v1/interfaces/${orderCreated}/versions`,
         {
@@ -258,6 +261,7 @@ describe('AsyncAPI and JSON Schema event interfaces (LIF-011)', () => {
       .expect(400);
     const v = (
       await dave
+        .at(native.publicUrl)
         .post(
           `/v1/interfaces/${orderCreated}/versions`,
           { semanticVersion: '1.0.0', environments: ['staging'], contract: orderCreatedSchema() },
@@ -520,15 +524,18 @@ describe('hostile candidates (review fix round 1)', () => {
 describe('event schema evolution gates publication (LIF-006 for events)', () => {
   it('a breaking event change needs an approved proposal; consumers are listed per environment', async () => {
     const publish = (contract: unknown, version: string, extra: Record<string, unknown> = {}) =>
-      dave.post(
-        `/v1/interfaces/${events}/versions`,
-        { semanticVersion: version, environments: ['staging', 'production'], contract, ...extra },
-        h,
-      );
+      dave
+        .at(native.publicUrl)
+        .post(
+          `/v1/interfaces/${events}/versions`,
+          { semanticVersion: version, environments: ['staging', 'production'], contract, ...extra },
+          h,
+        );
     expect((await publish(breaking(), '2.0.0').expect(409)).body.detail).toMatch(/breaking/);
     const proposal = ChangeProposal.parse(
       (
         await dave
+          .at(native.publicUrl)
           .post(
             `/v1/interfaces/${events}/change-proposals`,
             { semanticVersion: '2.0.0', contract: breaking() },

@@ -7,6 +7,7 @@ pub(super) async fn mark_stale(
     repository: &str,
     before: &str,
     head: Option<&str>,
+    actor: &str,
 ) -> Result<(), Problem> {
     let uri: String =
         sqlx::query_scalar("SELECT source_uri FROM repositories WHERE id=$1::text::uuid")
@@ -27,9 +28,9 @@ pub(super) async fn mark_stale(
             RETURNING id::text").bind(company).bind(before).bind(base).bind(&head).fetch_all(&mut **tx).await?;
         if !items.is_empty() {
             let change=change::Change{key:repository,kind:"repository",..*change};
-            change.write(tx,"human","knowledge.marked_stale","KnowledgeMarkedStale",json!({"defaultHead":head,"capturedBefore":before,"count":items.len(),"items":&items[..items.len().min(100)]}),json!({"repositoryId":repository,"companyId":company,"defaultHead":head})).await?;
+            change.write(tx,actor,"knowledge.marked_stale","KnowledgeMarkedStale",json!({"defaultHead":head,"capturedBefore":before,"count":items.len(),"items":&items[..items.len().min(100)]}),json!({"repositoryId":repository,"companyId":company,"defaultHead":head})).await?;
         }
         Ok::<_,sqlx::Error>(())
     }.await;
-    crate::resources::knowledge::ingest::finish_stale(tx, change, company, mark).await
+    crate::resources::knowledge::ingest::finish_stale_as(tx, change, company, actor, mark).await
 }

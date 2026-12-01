@@ -1,8 +1,9 @@
+import { startRuntimeApi, type RuntimeApi } from '../support/runtime-api.js';
+import { planRequest } from '../support/plan-handoff.js';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { WorkflowNotFoundError, type Client } from '@temporalio/client';
-import type { Logger } from 'pino';
+import { WorkflowNotFoundError } from '@temporalio/client';
 import {
   ExecutionPolicy,
   InvitationCreated,
@@ -17,13 +18,9 @@ import {
   type ModelRequest,
   type ModelResponse,
 } from '@aicos/agent-runtime';
-import { PlanningService, type Ctx } from '../../apps/api/src/planning/planning.service.js';
-import { PlanDispatchReconciler } from '../../apps/api/src/planning/plan-dispatch.reconciler.js';
-import { ENV, LOGGER } from '../../apps/api/src/tokens.js';
-import type { Env } from '../../apps/api/src/config/env.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { runNativeJob } from '../support/native-api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { pgUrl } from '../support/env.js';
 import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runtime.js';
@@ -31,13 +28,11 @@ import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runt
 /**
  * Cancel generation of a plan (ADR-0091). Real Keycloak users, real PostgreSQL with RLS, real
  * Temporal and the real planning worker. Every planner model is paid, so each billable call is
- * counted. A crash after the draft commit is the creation transaction committed without the
- * after-commit dispatch; a lost Temporal answer is a PlanningService whose client starts the
- * workflow and then throws; a provider call in flight is a model held at a gate.
+ * counted. A database trigger interrupts dispatch after admission has committed. A local gRPC
+ * endpoint can forward a start and lose its acknowledgement. A gated model holds a call in flight.
  */
 let db: TestDatabase;
-let api: TestApi;
-let native: Awaited<ReturnType<typeof startNative>>;
+let api: RuntimeApi;
 let worker: TestWorker;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
@@ -109,18 +104,23 @@ const models = (route: string) => {
 const taskQueue = `test-plan-cancel-${randomUUID()}`;
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const me = async (c: ApiClient) => (await c.get('/v1/me').expect(200)).body.id as string;
-const env = () => api.app.get<Env>(ENV);
-const log = () => api.app.get<Logger>(LOGGER);
-const planning = () => api.app.get(PlanningService);
-const reconciler = () => api.app.get(PlanDispatchReconciler);
-const ctx = (): Ctx => ({
-  scope: { tenantId: tenant, userId: ids.alice! },
-  correlationId: randomUUID(),
-});
-const planningWith = (temporal: Pick<Client, 'workflow'>) =>
-  new PlanningService(api.deps.db, env(), log(), temporal as Client);
+const nativePass = (address?: string) =>
+  runNativeJob(db.runtimeUrl, 'reconcile-plan-dispatches', {
+    TEMPORAL_TASK_QUEUE: taskQueue,
+    ...(address ? { TEMPORAL_ADDRESS: address } : {}),
+  });
+const draftRequest = (who = alice, key = randomUUID(), agentId = planner) =>
+  planRequest(
+    db,
+    who,
+    api.server,
+    taskQueue,
+    objective.id,
+    { projectId: p.commerceProject, agentId },
+    { ...h, 'Idempotency-Key': key },
+  );
 const wf = (planningRunId: string) =>
-  api.deps.temporal.workflow.getHandle(`plan-draft-${planningRunId}`);
+  api.temporal.workflow.getHandle(`plan-draft-${planningRunId}`);
 async function missing(planningRunId: string) {
   try {
     await wf(planningRunId).describe();
@@ -130,12 +130,10 @@ async function missing(planningRunId: string) {
     throw e;
   }
 }
-const reader = (who: ApiClient) =>
-  client(native.publicUrl, who === dave ? 'dave@alpha.test' : 'alice@alpha.test');
 const getDraft = async (id: string, c: ApiClient = alice) =>
-  PlanDraft.parse((await reader(c).get(`/v1/plan-drafts/${id}`, h).expect(200)).body);
+  PlanDraft.parse((await c.get(`/v1/plan-drafts/${id}`, h).expect(200)).body);
 const cancel = (id: string, version: number, c: ApiClient = alice) =>
-  reader(c).post(`/v1/plan-drafts/${id}/cancel`, {}, ifm(version));
+  c.post(`/v1/plan-drafts/${id}/cancel`, {}, ifm(version));
 async function until<T>(f: () => Promise<T>, ok: (v: T) => boolean, what: string) {
   const end = Date.now() + 30_000;
   for (;;) {
@@ -146,11 +144,8 @@ async function until<T>(f: () => Promise<T>, ok: (v: T) => boolean, what: string
   }
 }
 /** The draft-creation transaction commits; the process dies before the after-commit dispatch. */
-async function crashAfterCommit(agentId = planner) {
-  const c = ctx();
-  return withTenantTx(api.deps.db, c.scope, (trx) =>
-    planning().createDraft(trx, c, objective.id, { projectId: p.commerceProject, agentId }),
-  );
+function crashAfterCommit() {
+  return draftRequest().interrupt();
 }
 const reservations = async (draftId: string) =>
   (
@@ -184,8 +179,7 @@ const audits = async (id: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
-  api = await startApi(db, { taskQueue });
+  api = await startRuntimeApi(db, taskQueue);
   worker = await startTestWorker(db, taskQueue, models);
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -259,7 +253,6 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
-  await stopNative(native?.child);
   gated.gate.resolve();
   for (const id of started)
     await wf(id)
@@ -291,14 +284,12 @@ describe('cancel before any call is authorized: zero provider calls', () => {
       },
     });
     // A client replay of the dispatch and the reconciler (even once overdue) start nothing.
-    expect(await planning().dispatch({ ...ctx(), actorType: 'human' }, d.id, 'now')).toEqual({
-      state: 'settled',
-    });
+    expect((await d.replay()).dispatch?.state).toBe('cancelled');
     await db.su.query(
       `BEGIN; SET LOCAL session_replication_role = replica;
        UPDATE plan_dispatches SET due_at = now() - interval '1 second' WHERE draft_id = '${d.id}'; COMMIT;`,
     );
-    expect((await reconciler().runOnce()).claimed).toBe(0);
+    expect((await nativePass()).claimed).toBe(0);
     expect(await missing(d.planningRunId)).toBe(true);
     expect(paid.calls - calls).toBe(0);
     expect(await reservations(d.id)).toEqual([]);
@@ -314,21 +305,11 @@ describe('cancel before any call is authorized: zero provider calls', () => {
 
   it('after Temporal accepted a start whose answer was lost: the worker observes it before spending', async () => {
     const calls = paid.calls;
-    const d = await crashAfterCommit();
-    // Temporal accepts the start on a queue no worker polls yet; the answer is lost.
-    const laterQueue = `test-plan-cancel-later-${randomUUID()}`;
-    const lossy = planningWith({
-      workflow: {
-        getHandle: (id: string) => api.deps.temporal.workflow.getHandle(id),
-        start: async (name: string, o: Record<string, unknown>) => {
-          await api.deps.temporal.workflow.start(name, { ...o, taskQueue: laterQueue } as never);
-          throw new Error('Deadline exceeded while waiting for the response');
-        },
-      } as never,
-    });
-    expect(await lossy.dispatch({ ...ctx(), actorType: 'human' }, d.id, 'now')).toEqual({
-      state: 'pending',
-    });
+    const laterQueue = 'test-plan-cancel-later-' + randomUUID();
+    const create = draftRequest();
+    const d = await create.interrupt();
+    const { draft: pending } = await create.withStartReply(api.temporal, laterQueue);
+    expect(pending.dispatch?.state).toBe('pending');
     started.push(d.planningRunId);
     const shown = await getDraft(d.id);
     expect(shown).toMatchObject({ status: 'generating', dispatch: { state: 'pending' } });
@@ -353,9 +334,7 @@ describe('cancel before any call is authorized: zero provider calls', () => {
     expect(await taskRows(d.id)).toBe(0);
     expect(await getDraft(d.id)).toMatchObject({ status: 'cancelled', version: c.version });
     // Nobody settles or restarts a cancelled hand-off.
-    expect(await planning().dispatch({ ...ctx(), actorType: 'service' }, d.id, 'recover')).toEqual({
-      state: 'settled',
-    });
+    expect((await nativePass()).claimed).toBe(0);
     expect(await dispatchState(d.id)).toBe('cancelled');
   });
 });
@@ -519,20 +498,7 @@ describe('races', () => {
     const calls = paid.calls;
     const key = randomUUID();
     const body = { projectId: p.commerceProject, agentId: planner };
-    const svc = planning();
-    const real = svc.dispatch.bind(svc);
-    svc.dispatch = async () => ({ state: 'pending' });
-    const first = PlanDraft.parse(
-      (
-        await alice
-          .post(`/v1/objectives/${objective.id}/plan-drafts`, body, {
-            ...h,
-            'Idempotency-Key': key,
-          })
-          .expect(201)
-      ).body,
-    );
-    svc.dispatch = real;
+    const first = await draftRequest(alice, key).interrupt();
     started.push(first.planningRunId);
     await db.su.query(
       `UPDATE plan_dispatches SET due_at = now() - interval '1 second' WHERE draft_id = $1`,
@@ -540,8 +506,8 @@ describe('races', () => {
     );
     const [cancelled, , , replay] = await Promise.all([
       cancel(first.id, first.version),
-      reconciler().runOnce(),
-      new PlanDispatchReconciler(api.deps.db, planning(), log()).runOnce(),
+      nativePass(),
+      nativePass(),
       alice.post(`/v1/objectives/${objective.id}/plan-drafts`, body, {
         ...h,
         'Idempotency-Key': key,
@@ -569,7 +535,7 @@ describe('races', () => {
       expect(end.tasks).toEqual([]);
       if (!end.cancellation!.afterCall) expect(paid.calls - calls).toBe(0);
     }
-    expect((await reconciler().runOnce()).claimed).toBe(0);
+    expect((await nativePass()).claimed).toBe(0);
     const n = await db.su.query<{ n: number }>(
       `SELECT count(*)::int AS n FROM plan_drafts WHERE planning_run_id = $1`,
       [first.planningRunId],
@@ -601,7 +567,7 @@ describe('who may cancel, and when', () => {
     expect(await getDraft(d.id)).toMatchObject({ status: 'draft', version: d.version });
     // The row-level policy refuses a cancellation recorded for someone else.
     await expect(
-      withTenantTx(api.deps.db, { tenantId: tenant, userId: ids.dave! }, (trx) =>
+      withTenantTx(api.storage, { tenantId: tenant, userId: ids.dave! }, (trx) =>
         trx
           .updateTable('plan_drafts')
           .set({
@@ -646,15 +612,7 @@ describe('who may cancel, and when', () => {
     const r = await cancel(mine.id, applied.version, dave).expect(409);
     expect(r.body.detail).toMatch(/applied/);
     // The member's own draft that is still pending is theirs to cancel.
-    const c = ctx();
-    const own = await withTenantTx(api.deps.db, { tenantId: tenant, userId: ids.dave! }, (trx) =>
-      planning().createDraft(
-        trx,
-        { ...c, scope: { tenantId: tenant, userId: ids.dave! } },
-        objective.id,
-        { projectId: p.commerceProject, agentId: planner },
-      ),
-    );
+    const own = await draftRequest(dave).interrupt();
     expect(
       PlanDraft.parse((await cancel(own.id, own.version, dave).expect(200)).body).cancellation,
     ).toMatchObject({ cancelledBy: ids.dave, afterCall: false });

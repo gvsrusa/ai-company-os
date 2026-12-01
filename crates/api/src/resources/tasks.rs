@@ -34,7 +34,7 @@ pub fn router() -> Router<App> {
             axum::routing::get(evidence::task),
         )
         .route(
-            "/v1/pull-requests/{pull_id}",
+            "/v1/pull-requests/{pull_request_id}",
             axum::routing::get(evidence::pull),
         )
         .route(

@@ -20,9 +20,8 @@ import {
 } from '@aicos/contracts';
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runtime.js';
@@ -111,10 +110,10 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 async function settle() {
   await drain();
-  await sender().runOnce();
+  await sendPush();
 }
 async function subscribe(who: ApiClient, b: Browser, name: string) {
   const r = await who

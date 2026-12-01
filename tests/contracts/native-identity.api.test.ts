@@ -1,6 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import { createServer, type AddressInfo } from 'node:net';
-import { createMgmtServer } from '../../apps/api/src/health/mgmt-server.js';
+import { referenceManagement } from '../support/reference-servers.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { masterKeyringFromEnv, openSecret } from '@aicos/integrations';
 import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
@@ -645,9 +645,8 @@ it('issues, redeems, pages and revokes invitations across the two servers', asyn
 
 describe('standalone Rust management listener', () => {
   it('matches internal probe responses and Prometheus series from the running API', async () => {
-    const previous = createMgmtServer(legacy.deps.db, { metrics: legacy.deps.metrics! });
-    await new Promise<void>((done) => previous.listen(0, '127.0.0.1', done));
-    const legacyUrl = 'http://127.0.0.1:' + (previous.address() as AddressInfo).port;
+    const previous = await referenceManagement(legacy);
+    const legacyUrl = previous.url;
     try {
       for (const [method, path] of [
         ['GET', '/health/live'],
@@ -713,7 +712,7 @@ describe('standalone Rust management listener', () => {
         expect(body.split('\n')).toContain(line);
       }
     } finally {
-      await new Promise<void>((done) => previous.close(() => done()));
+      await previous.close();
     }
   });
 
@@ -1043,7 +1042,9 @@ it('preserves catalog write retries, lifecycle preconditions, graph links and au
     extra: Record<string, string> = {},
   ) => {
     const server = request(native ? base : legacy.server);
-    return server[method](path).set({ ...headers, ...extra }).send(data);
+    return server[method](path)
+      .set({ ...headers, ...extra })
+      .send(data);
   };
   const create = async (route: string, data: object, native: boolean) => {
     const h = { 'idempotency-key': crypto.randomUUID() };

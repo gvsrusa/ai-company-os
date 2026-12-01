@@ -31,14 +31,14 @@ pub fn router() -> Router<App> {
             axum::routing::post(reviews::decide),
         )
         .route(
-            "/v1/design-systems/{system_id}/versions",
+            "/v1/design-systems/{design_system_id}/versions",
             axum::routing::post(publish::handler),
         )
         .route(
             "/v1/companies/{company_id}/design-systems",
             get(company).post(company),
         )
-        .route("/v1/design-systems/{system_id}", get(detail))
+        .route("/v1/design-systems/{design_system_id}", get(detail))
         .route(
             "/v1/projects/{project_id}/design-system",
             get(project).put(project),

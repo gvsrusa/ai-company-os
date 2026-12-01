@@ -1,3 +1,5 @@
+import { atApp, appOrigin } from './origins.js';
+import { OIDC } from '../support/env.js';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
@@ -8,11 +10,11 @@ const shots = 'test-results/screens/m1';
 
 async function login(page: Page, user: string) {
   await page.goto('/');
-  await expect(page).toHaveURL(/localhost:8080\/realms\/aicos/);
+  await expect(page).toHaveURL((url) => url.href.startsWith(OIDC.issuer + '/'));
   await page.fill('#username', user);
   await page.fill('#password', PASSWORD);
   await page.click('#kc-login');
-  await expect(page).toHaveURL(/localhost:3000\//);
+  await expect(page).toHaveURL(atApp);
 }
 
 async function noSeriousA11yIssues(page: Page, where: string) {
@@ -136,7 +138,7 @@ test('M1 acceptance journey: login → tenant → company → project → isolat
   await a.page.getByRole('button', { name: 'Sign out' }).click();
   await expect(a.page).toHaveURL(/\/signed-out/);
   await a.page.goto(companyUrl);
-  await expect(a.page).toHaveURL(/localhost:8080/);
+  await expect(a.page).toHaveURL((url) => url.origin === new URL(OIDC.issuer).origin);
 
   // 4-5. Bob (another tenant) cannot see Alpha's records even with exact URLs.
   const b = await newSession(browser);
@@ -190,5 +192,5 @@ test('open redirect via returnTo is neutralized', async ({ page }) => {
   await page.fill('#username', 'carol@alpha.test');
   await page.fill('#password', PASSWORD);
   await page.click('#kc-login');
-  await expect(page).toHaveURL('http://localhost:3000/');
+  await expect(page).toHaveURL(appOrigin + '/');
 });

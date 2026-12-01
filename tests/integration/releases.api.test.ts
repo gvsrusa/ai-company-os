@@ -16,7 +16,7 @@ import {
   InvitationCreated,
 } from '@aicos/contracts';
 import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
-import { closeRenderer } from '../../apps/api/src/design/renderer.js';
+import { closeRenderer } from '../reference-api/src/design/renderer.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { startNative, stopNative } from '../support/native-api.js';
 import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';

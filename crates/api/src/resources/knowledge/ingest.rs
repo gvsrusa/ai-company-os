@@ -155,6 +155,16 @@ pub(in crate::resources) async fn finish_stale<T: Default>(
     company: &str,
     mark: Result<T, sqlx::Error>,
 ) -> Result<T, Problem> {
+    finish_stale_as(tx, change, company, "human", mark).await
+}
+
+pub(in crate::resources) async fn finish_stale_as<T: Default>(
+    tx: &mut Tx,
+    change: &change::Change<'_>,
+    company: &str,
+    actor: &str,
+    mark: Result<T, sqlx::Error>,
+) -> Result<T, Problem> {
     if mark.is_err() {
         sqlx::query("ROLLBACK TO SAVEPOINT knowledge_ingest")
             .execute(&mut **tx)
@@ -178,7 +188,130 @@ pub(in crate::resources) async fn finish_stale<T: Default>(
             kind: "knowledge_ingest_failure",
             ..*change
         };
-        failure_change.record(tx,"knowledge.ingest_failed","KnowledgeIngestFailed",json!({"subjectType":change.kind,"subjectId":subject,"errorCode":code}),json!({"failureId":failure,"companyId":company,"subjectType":change.kind,"subjectId":subject})).await?;
+        failure_change.record_as(tx,actor,"knowledge.ingest_failed","KnowledgeIngestFailed",json!({"subjectType":change.kind,"subjectId":subject,"errorCode":code}),json!({"failureId":failure,"companyId":company,"subjectType":change.kind,"subjectId":subject})).await?;
     }
     Ok(mark.unwrap_or_default())
+}
+
+/// Capture the API-spec fact and link its supporting evidence. Roll back only the fact on failure.
+pub(in crate::resources) async fn published(
+    ctx: &mut TenantScope,
+    id: &RequestId,
+    company: &str,
+    interface: &str,
+    version: &Value,
+    evidence: &str,
+) -> Result<(), Problem> {
+    let change = change::Change {
+        tenant: &ctx.tenant,
+        user: &ctx.user,
+        id,
+        key: version["id"].as_str().ok_or(Problem::Internal)?,
+        kind: "interface_version",
+        version: 1,
+    };
+    sqlx::query("SAVEPOINT knowledge_ingest")
+        .execute(&mut *ctx.tx)
+        .await?;
+    let result = published_fact(&mut ctx.tx, &change, company, interface, version, evidence).await;
+    finish_stale(&mut ctx.tx, &change, company, result).await
+}
+
+async fn published_fact(
+    tx: &mut Tx,
+    change: &change::Change<'_>,
+    company: &str,
+    interface: &str,
+    version: &Value,
+    evidence: &str,
+) -> Result<(), Error> {
+    let (name, slug): (String, String) =
+        sqlx::query_as("SELECT name,slug FROM interfaces WHERE id=$1::text::uuid")
+            .bind(interface)
+            .fetch_one(&mut **tx)
+            .await?;
+    let semver = version["semanticVersion"].as_str().unwrap_or_default();
+    let digest = version["contractDigest"].as_str().unwrap_or_default();
+    let when = version["publishedAt"].as_str().unwrap_or_default();
+    let source = format!("/v1/interface-versions/{}", change.key);
+    let joined = |field: &str| {
+        version[field]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let scopes = joined("requiredScopes");
+    let operations = version["operations"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut lines = vec![
+        format!("{name} ({slug}) version {semver} was published on {when}."),
+        format!("Contract digest: {digest}"),
+        format!("Environments: {}", joined("environments")),
+        format!(
+            "Required scopes: {}",
+            if scopes.is_empty() { "none" } else { &scopes }
+        ),
+        String::new(),
+        format!("Operations ({}):", operations.len()),
+    ];
+    for op in operations.iter().take(300) {
+        let mut line = format!(
+            "- {} {}",
+            op["method"].as_str().unwrap_or_default().to_uppercase(),
+            op["path"].as_str().unwrap_or_default()
+        );
+        if let Some(operation_id) = op["operationId"].as_str().filter(|s| !s.is_empty()) {
+            line.push_str(&format!(" ({operation_id})"));
+        }
+        if let Some(summary) = op["summary"].as_str().filter(|s| !s.is_empty()) {
+            line.push_str(&format!(": {summary}"));
+        }
+        lines.push(line);
+    }
+    if operations.len() > 300 {
+        lines.push(format!(
+            "- …and {} more; see the contract at {source}",
+            operations.len() - 300
+        ));
+    }
+    let older: Vec<String> = sqlx::query_scalar("SELECT k.id::text FROM knowledge_items k JOIN interface_versions v ON v.id=k.origin_interface_version_id
+        WHERE k.company_id=$1::text::uuid AND v.interface_id=$2::text::uuid AND k.source_type='api_spec' AND k.status IN ('current','stale') ORDER BY k.id FOR UPDATE OF k")
+        .bind(company).bind(interface).fetch_all(&mut **tx).await?;
+    let item:String = sqlx::query_scalar("INSERT INTO knowledge_items(tenant_id,company_id,scope_type,scope_id,kind,title,body,source_type,source_uri,source_revision,captured_at,classification,origin_interface_version_id,author_type,author_id,created_at)
+        SELECT i.tenant_id,i.company_id,'application',i.application_id,'fact',$2,$3,'api_spec',$4,v.contract_digest,v.published_at,i.classification,v.id,'human',$5::text::uuid,clock_timestamp()
+        FROM interface_versions v JOIN interfaces i ON i.id=v.interface_id WHERE v.id=$1::text::uuid RETURNING id::text")
+        .bind(change.key).bind(recovery::summary_title(&format!("{name} {semver} contract"))).bind(lines.join("\n")).bind(source).bind(change.user)
+        .fetch_one(&mut **tx).await?;
+    sqlx::query("INSERT INTO knowledge_evidence(tenant_id,company_id,knowledge_item_id,evidence_id) VALUES ($1::text::uuid,$2::text::uuid,$3::text::uuid,$4::text::uuid)")
+        .bind(change.tenant).bind(company).bind(&item).bind(evidence).execute(&mut **tx).await?;
+    let supersedes: Vec<String> = sqlx::query_scalar(
+        "UPDATE knowledge_items SET status='superseded',superseded_by=$1::text::uuid
+        WHERE id=ANY($2::text[]::uuid[]) AND status IN ('current','stale') RETURNING id::text",
+    )
+    .bind(&item)
+    .bind(older)
+    .fetch_all(&mut **tx)
+    .await?;
+    let meta = json!({"companyId":company,"sourceType":"api_spec","interfaceVersionId":change.key,"supersedes":supersedes});
+    let mut payload = meta.clone();
+    payload["knowledgeItemId"] = json!(item);
+    change::Change {
+        kind: "knowledge_item",
+        key: &item,
+        ..*change
+    }
+    .write(
+        tx,
+        "human",
+        "knowledge.ingested",
+        "KnowledgeItemCreated",
+        meta,
+        payload,
+    )
+    .await
 }

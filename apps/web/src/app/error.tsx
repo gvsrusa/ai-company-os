@@ -2,10 +2,10 @@
 
 export default function ErrorPage({
   error,
-  reset,
+  retry,
 }: {
   error: Error & { digest?: string };
-  reset: () => void;
+  retry: () => void;
 }) {
   return (
     <main id="main" className="page">
@@ -14,7 +14,7 @@ export default function ErrorPage({
         The request did not complete. Nothing was changed by this error page. Try again; if it keeps
         failing, share this reference with support: {error.digest ?? 'none'}.
       </p>
-      <button type="button" onClick={reset}>
+      <button type="button" onClick={retry}>
         Try again
       </button>
     </main>

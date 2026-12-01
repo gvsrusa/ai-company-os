@@ -1,5 +1,5 @@
 import { compareTrace } from '../support/deployment-verification.js';
-import { startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type RequestListener, type Server } from 'node:http';
 import { githubTransport } from '../support/github-transport.js';
@@ -12,7 +12,6 @@ import {
   signGitHubPayload,
   tenantSecretPrefix,
 } from '@aicos/integrations';
-import { DeploymentStatusReconciler } from '../../apps/api/src/releases/deployment-status.reconciler.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { pgUrl } from '../support/env.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
@@ -38,7 +37,8 @@ let bob: ApiClient; // owner of another tenant
 let p: Portfolio;
 let h: Record<string, string>;
 let bh: Record<string, string>;
-let reconciler: DeploymentStatusReconciler;
+const readStatusOnce = () =>
+  runNativeJob(db.runtimeUrl, 'reconcile-deployment-status', transport.env);
 const ids: Record<string, string> = {};
 const REV = 'c'.repeat(40);
 const DIGEST = `sha256:${'c'.repeat(64)}`;
@@ -196,6 +196,7 @@ beforeAll(async () => {
       const st = /^\/repos\/acme\/orders\/deployments\/(\d+)\/statuses$/.exec(path);
       if (st && req.method === 'GET') {
         github.statusReads += 1;
+        if (github.timeout) return; // Let the actual GitHub read deadline expire.
         if (github.statusesStatus) return reply(github.statusesStatus, { message: 'Unavailable' });
         return reply(200, [...(github.statuses.get(Number(st[1])) ?? [])].reverse());
       }
@@ -206,16 +207,10 @@ beforeAll(async () => {
   transport = await githubTransport(serve);
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
-  // The real adapter over HTTP; a timeout is simulated where the client would see one.
-  const fetchImpl: typeof fetch = (input, init) =>
-    github.timeout && String(input).includes('/statuses')
-      ? Promise.reject(new DOMException('The operation timed out.', 'TimeoutError'))
-      : fetch(input, init);
   db = await createTestDatabase();
   api = await startApi(db, {
-    github: (token) => new GitHubRepositoryService(token, fetchImpl, github.url),
+    github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
-  reconciler = api.app.get(DeploymentStatusReconciler);
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
   bob = await api.as('bob@beta.test');
@@ -321,7 +316,7 @@ describe('GitHub deployments finish without a browser action (ADR-0089)', () => 
     expect((await deliver(d.gh).expect(202)).body).toEqual({ status: 'recorded' });
     expect(await readRow(d.id)).toMatchObject({ prompts: 1, last_result: null });
     expect((await trace(d.id)).statusReads).toMatchObject({ prompted: true, lastReadAt: null });
-    const pass = await reconciler.runOnce();
+    const pass = await readStatusOnce();
     expect(pass).toMatchObject({ claimed: 1, finished: 1, failed: 0 });
     const done = await getDeployment(d.id);
     expect(done).toMatchObject({
@@ -376,8 +371,8 @@ describe('GitHub deployments finish without a browser action (ADR-0089)', () => 
     expect((await readRow(id))?.prompts).toBe(2);
     const [manual, a, b] = await Promise.all([
       alice.at(native.publicUrl).post(`/v1/deployments/${id}/refresh`, {}, h),
-      reconciler.runOnce(),
-      reconciler.runOnce(),
+      readStatusOnce(),
+      readStatusOnce(),
     ]);
     // Whoever reads first finishes it; the other answers that it is already finished.
     expect([200, 409]).toContain(manual.status);
@@ -388,7 +383,7 @@ describe('GitHub deployments finish without a browser action (ADR-0089)', () => 
     expect(o.events).toBe(1);
     // A delivery after it finished prompts nothing.
     await deliver(gh).expect(202);
-    expect((await reconciler.runOnce()).claimed).toBe(0);
+    expect((await readStatusOnce()).claimed).toBe(0);
     expect((await outcomes(id)).events).toBe(1);
   });
 
@@ -396,7 +391,7 @@ describe('GitHub deployments finish without a browser action (ADR-0089)', () => 
     const d = await inProgress();
     success(d.gh);
     expect(await readRow(d.id)).toBeUndefined(); // no delivery ever arrived
-    const pass = await reconciler.runOnce();
+    const pass = await readStatusOnce();
     expect(pass).toMatchObject({ claimed: 1, finished: 1 });
     expect((await getDeployment(d.id)).status).toBe('succeeded');
     expect((await trace(d.id)).statusReads).toMatchObject({
@@ -410,7 +405,7 @@ describe('GitHub deployments finish without a browser action (ADR-0089)', () => 
     const d = await inProgress();
     ids.slow = d.id;
     await deliver(d.gh).expect(202);
-    expect(await reconciler.runOnce()).toMatchObject({ claimed: 1, pending: 1 });
+    expect(await readStatusOnce()).toMatchObject({ claimed: 1, pending: 1 });
     expect((await getDeployment(d.id)).status).toBe('in_progress');
     const t1 = await trace(d.id);
     expect(t1.statusReads).toMatchObject({
@@ -421,12 +416,12 @@ describe('GitHub deployments finish without a browser action (ADR-0089)', () => 
     });
     // Read again only after the catch-up interval, not every pass.
     expect(new Date(t1.statusReads!.nextReadAt!).getTime()).toBeGreaterThan(Date.now() + 60_000);
-    expect((await reconciler.runOnce()).claimed).toBe(0);
+    expect((await readStatusOnce()).claimed).toBe(0);
 
     // GitHub times out, then answers 503: retryable failures, recorded, deployment unchanged.
     github.timeout = true;
     await deliver(d.gh).expect(202);
-    expect(await reconciler.runOnce()).toMatchObject({ claimed: 1, failed: 1 });
+    expect(await readStatusOnce()).toMatchObject({ claimed: 1, failed: 1 });
     github.timeout = false;
     expect((await getDeployment(d.id)).status).toBe('in_progress');
     const t2 = await trace(d.id);
@@ -435,7 +430,7 @@ describe('GitHub deployments finish without a browser action (ADR-0089)', () => 
     expect(t2.statusReads?.detail).not.toContain('test-only-token');
     github.statusesStatus = 503;
     await dueNow(d.id);
-    expect(await reconciler.runOnce()).toMatchObject({ claimed: 1, failed: 1 });
+    expect(await readStatusOnce()).toMatchObject({ claimed: 1, failed: 1 });
     github.statusesStatus = 0;
     const row = await readRow(d.id);
     expect(row).toMatchObject({ failures: 2, last_trigger: 'catch_up', claim_token: null });
@@ -447,10 +442,10 @@ describe('GitHub deployments finish without a browser action (ADR-0089)', () => 
     // A delivery is a prompt even during the back-off; success then resets the failures.
     success(d.gh);
     await deliver(d.gh).expect(202);
-    expect(await reconciler.runOnce()).toMatchObject({ claimed: 1, finished: 1 });
+    expect(await readStatusOnce()).toMatchObject({ claimed: 1, finished: 1 });
     expect(await readRow(d.id)).toMatchObject({ failures: 0, last_result: 'finished' });
     expect((await getDeployment(d.id)).status).toBe('succeeded');
-  });
+  }, 75_000);
 
   it('rejects a bad signature and ignores another repository or deployment id', async () => {
     const d = await inProgress();
@@ -477,7 +472,7 @@ describe('GitHub deployments finish without a browser action (ADR-0089)', () => 
     // Another tenant sees none of it.
     await bob.at(native.publicUrl).get(`/v1/deployments/${d.id}/trace`, bh).expect(404);
     // Clean up through the catch-up.
-    expect((await reconciler.runOnce()).finished).toBe(1);
+    expect((await readStatusOnce()).finished).toBe(1);
   });
 
   it('only the service principal records reads (RLS), and a member cannot claim the lease', async () => {

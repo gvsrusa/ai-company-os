@@ -1,3 +1,4 @@
+import { runNativeJob } from '../support/native-api.js';
 import { createECDH } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { pino } from 'pino';
@@ -11,7 +12,6 @@ import {
 } from '@aicos/contracts';
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PUSH_MAX_ATTEMPTS, PushSender } from '../../apps/api/src/notifications/push.sender.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { browser, startPushReceiver, type PushReceiver } from '../support/push-receiver.js';
@@ -36,6 +36,7 @@ let project: string;
 let h: Record<string, string>;
 let daveId: string;
 const dv = browser();
+const PUSH_MAX_ATTEMPTS = 5; // ADR-0109 counts the original transmission and its retries.
 
 const relay = () =>
   createOutboxRelay({ db: relayDb, log: pino({ level: 'silent' }), loopbackTargets: true });
@@ -44,7 +45,7 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 
 /** A fresh subscription of Dave's at its own receiver path. */
 async function subscribe(name: string) {
@@ -195,7 +196,7 @@ describe('an explicit transient rejection', () => {
     const s = await scenario('Ship the invoices');
     push.respond(s.name, { status: 429, headers: { 'retry-after': '120' } }, { status: 201 });
     const before = Date.now();
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, retried: 1, sent: 0 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, retried: 1, sent: 0 });
     const [first] = await rows(s.sub);
     expect(first).toMatchObject({
       status: 'pending',
@@ -206,11 +207,11 @@ describe('an explicit transient rejection', () => {
     // Retry-After 120 s was honored (not the 30 s backoff).
     expect(first!.not_before!.getTime()).toBeGreaterThanOrEqual(before + 119_000);
     // Not due yet: nobody claims it.
-    expect(await sender().runOnce()).toMatchObject({ claimed: 0 });
+    expect(await sendPush()).toMatchObject({ claimed: 0 });
     expect(hits(s.name)).toHaveLength(1);
 
     await due(s.sub);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, sent: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, sent: 1 });
     const after = await rows(s.sub);
     expect(after).toHaveLength(1);
     expect(after[0]).toMatchObject({
@@ -237,10 +238,10 @@ describe('an explicit transient rejection', () => {
   it('two senders racing for the due retry make one HTTP request', async () => {
     const s = await scenario('Reconcile the ledger');
     push.respond(s.name, { status: 503 }, { status: 201 });
-    await sender().runOnce();
+    await sendPush();
     expect((await rows(s.sub))[0]).toMatchObject({ status: 'pending', attempts: 1 });
     await due(s.sub);
-    const passes = await Promise.all([sender().runOnce(), sender().runOnce(), sender().runOnce()]);
+    const passes = await Promise.all([sendPush(), sendPush(), sendPush()]);
     expect(passes.reduce((a, p) => a + p.claimed, 0)).toBe(1);
     expect(passes.reduce((a, p) => a + p.sent, 0)).toBe(1);
     expect(hits(s.name).map((x) => x.status)).toEqual([503, 201]);
@@ -252,12 +253,12 @@ describe('every retry re-checks before sending', () => {
   it('the kind turned off during backoff: skipped, no second request', async () => {
     const s = await scenario('Tune the alerts');
     push.respond(s.name, { status: 429 });
-    await sender().runOnce();
+    await sendPush();
     await db.su.query(`UPDATE push_subscriptions SET kinds = ARRAY['approval'] WHERE id = $1`, [
       s.sub,
     ]);
     await due(s.sub);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, skipped: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, skipped: 1 });
     expect((await rows(s.sub))[0]).toMatchObject({
       status: 'skipped',
       reason: 'kind turned off',
@@ -269,7 +270,7 @@ describe('every retry re-checks before sending', () => {
   it('the review decided during backoff: skipped, no second request', async () => {
     const s = await scenario('Clean the backlog');
     push.respond(s.name, { status: 503, headers: { 'retry-after': '5' } });
-    await sender().runOnce();
+    await sendPush();
     await dave
       .post(
         `/v1/tasks/${s.task}/transitions`,
@@ -278,7 +279,7 @@ describe('every retry re-checks before sending', () => {
       )
       .expect(200);
     await due(s.sub);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, skipped: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, skipped: 1 });
     expect((await rows(s.sub))[0]).toMatchObject({
       status: 'skipped',
       reason: 'not actionable by the subscriber',
@@ -289,7 +290,7 @@ describe('every retry re-checks before sending', () => {
   it('the recipient suspended during backoff: skipped, no second request', async () => {
     const s = await scenario('Renew the certificates');
     push.respond(s.name, { status: 429 });
-    await sender().runOnce();
+    await sendPush();
     const v = (await member()).version;
     await alice
       .post(
@@ -299,7 +300,7 @@ describe('every retry re-checks before sending', () => {
       )
       .expect(200);
     await due(s.sub);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, skipped: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, skipped: 1 });
     expect((await rows(s.sub))[0]).toMatchObject({
       status: 'skipped',
       reason: 'not an active member',
@@ -312,9 +313,9 @@ describe('what stays terminal', () => {
   it('410 after a retry removes the subscription and its deliveries', async () => {
     const s = await scenario('Rotate the keys');
     push.respond(s.name, { status: 503 }, { status: 410 });
-    await sender().runOnce();
+    await sendPush();
     await due(s.sub);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, gone: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, gone: 1 });
     expect(
       (await db.su.query(`SELECT id FROM push_subscriptions WHERE id = $1`, [s.sub])).rows,
     ).toEqual([]);
@@ -325,18 +326,18 @@ describe('what stays terminal', () => {
     const s = await scenario('Archive the logs');
     push.respond(s.name, ...Array.from({ length: PUSH_MAX_ATTEMPTS + 2 }, () => ({ status: 503 })));
     for (let i = 1; i < PUSH_MAX_ATTEMPTS; i += 1) {
-      expect(await sender().runOnce()).toMatchObject({ claimed: 1, retried: 1 });
+      expect(await sendPush()).toMatchObject({ claimed: 1, retried: 1 });
       expect((await rows(s.sub))[0]).toMatchObject({ status: 'pending', attempts: i });
       await due(s.sub);
     }
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, failed: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, failed: 1 });
     expect((await rows(s.sub))[0]).toMatchObject({
       status: 'failed',
       attempts: PUSH_MAX_ATTEMPTS,
       reason: `HTTP 503 after ${PUSH_MAX_ATTEMPTS} attempts`,
       response_status: 503,
     });
-    expect(await sender().runOnce()).toMatchObject({ claimed: 0 });
+    expect(await sendPush()).toMatchObject({ claimed: 0 });
     expect(hits(s.name)).toHaveLength(PUSH_MAX_ATTEMPTS);
   });
 
@@ -348,7 +349,7 @@ describe('what stays terminal', () => {
       `UPDATE push_deliveries SET created_at = now() - interval '55 minutes' WHERE subscription_id = $1`,
       [s.sub],
     );
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, failed: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, failed: 1 });
     expect((await rows(s.sub))[0]).toMatchObject({
       status: 'failed',
       attempts: 1,
@@ -360,7 +361,7 @@ describe('what stays terminal', () => {
   it('another failure status and a dropped connection are not retried', async () => {
     const a = await scenario('Retire the old API');
     push.respond(a.name, { status: 500 });
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, failed: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, failed: 1 });
     expect((await rows(a.sub))[0]).toMatchObject({
       status: 'failed',
       reason: 'HTTP 500',
@@ -370,13 +371,13 @@ describe('what stays terminal', () => {
     await db.su.query(`DELETE FROM push_subscriptions WHERE tenant_id = $1`, [tenant]);
     const b = await scenario('Migrate the invoices');
     push.respond(b.name, 'drop');
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, failed: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, failed: 1 });
     expect((await rows(b.sub))[0]).toMatchObject({
       status: 'failed',
       attempts: 1,
       response_status: null,
     });
-    expect(await sender().runOnce()).toMatchObject({ claimed: 0 });
+    expect(await sendPush()).toMatchObject({ claimed: 0 });
     expect(hits(b.name)).toHaveLength(1);
   });
 });

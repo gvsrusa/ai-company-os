@@ -2,16 +2,17 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { Problem } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, tokenFor, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, tokenFor, type ApiClient } from '../support/api.js';
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let alice: ApiClient;
 let alpha: string;
 let token: string;
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db);
+  api = await startRustApi(db);
   alice = await api.as('alice@alpha.test');
   alpha = await createTenant(alice, 'errors-tenant');
   token = await tokenFor('alice@alpha.test');

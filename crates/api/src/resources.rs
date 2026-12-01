@@ -16,6 +16,7 @@ pub mod design_systems;
 pub mod dispatch;
 pub mod file_starts;
 pub mod grants;
+pub mod impact;
 pub mod incidents;
 mod input;
 mod integration_input;
@@ -158,6 +159,15 @@ async fn scope(
                 .ok_or(Problem::TenantRequired)?,
         )?,
     };
+    member_scope(app, user, tenant, action).await
+}
+
+async fn member_scope(
+    app: &App,
+    user: String,
+    tenant: String,
+    action: &str,
+) -> Result<TenantScope, Problem> {
     let mut tx = user_tx(app, &user).await?;
     let role: Option<String> = sqlx::query_scalar("SELECT auth.membership_role($1::text::uuid)")
         .bind(&tenant)

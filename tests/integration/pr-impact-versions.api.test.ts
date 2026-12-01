@@ -1,6 +1,5 @@
+import { githubTransport } from '../support/github-transport.js';
 import { randomUUID } from 'node:crypto';
-import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   ApprovalRequest,
@@ -11,10 +10,9 @@ import {
   PullRequestImpactCheck,
   PullRequestImpactCheckLatest,
 } from '@aicos/contracts';
-import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -26,7 +24,7 @@ import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
  * PostgreSQL with RLS, Keycloak tokens, the catalog's contract diff and registered consumers.
  */
 let db: TestDatabase;
-let api: TestApi;
+let transport: Awaited<ReturnType<typeof githubTransport>>;
 let native: Awaited<ReturnType<typeof startNative>>;
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin
@@ -40,8 +38,6 @@ const sha = (c: string) => c.repeat(40);
 const SPEC = 'specs/payments.json';
 
 const github = {
-  server: undefined as Server | undefined,
-  url: '',
   files: new Map<string, string>(),
   prs: new Map<number, { head: string; state: 'open' | 'merged' }>(),
   merges: [] as number[],
@@ -63,7 +59,7 @@ const v2 = (extra = 0, version = '2.0.0'): Doc => {
 };
 
 beforeAll(async () => {
-  github.server = createServer((req, res) => {
+  transport = await githubTransport((req, res) => {
     const [path, query = ''] = (req.url ?? '').split('?') as [string, string?];
     const q = new URLSearchParams(query);
     let raw = '';
@@ -107,16 +103,16 @@ beforeAll(async () => {
       return reply(404, { message: 'Not Found' });
     });
   });
-  await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
-  github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
-  api = await startApi(db, {
-    github: (token) => new GitHubRepositoryService(token, fetch, github.url),
+  const ref = 'env:MOCK_GITHUB_TOKEN';
+  native = await startNative(db.runtimeUrl, {
+    ...transport.env,
+    SHARED_SECRET_REFS: ref,
+    MOCK_GITHUB_TOKEN: 'test-only-token',
   });
-  alice = await api.as('alice@alpha.test');
-  carol = await api.as('carol@alpha.test');
-  bob = await api.as('bob@beta.test');
+  alice = client(native.publicUrl, 'alice@alpha.test');
+  carol = client(native.publicUrl, 'carol@alpha.test');
+  bob = client(native.publicUrl, 'bob@beta.test');
   const tenant = await createTenant(alice, 'impact-versions');
   const inv = InvitationCreated.parse(
     (await alice.post(`/v1/tenants/${tenant}/invitations`, { role: 'admin' }).expect(201)).body,
@@ -196,9 +192,6 @@ beforeAll(async () => {
       .expect(201)
   ).body.id;
 
-  const ref = `env:${tenantSecretPrefix(tenant)}GH_TOKEN`;
-  process.env[ref.slice(4)] = 'test-only-token';
-  ids.secretVar = ref.slice(4);
   ids.connection = (
     await alice
       .post(
@@ -260,10 +253,8 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await stopNative(native?.child);
-  await api?.close();
+  await transport?.close();
   await db?.drop();
-  await new Promise((r) => github.server?.close(r));
-  if (ids.secretVar) Reflect.deleteProperty(process.env, ids.secretVar);
 });
 
 const openPr = async (n: number, head: string, contract: unknown) => {
@@ -386,12 +377,8 @@ describe('impact checks against every pinned version (ADR-0066)', () => {
       },
     });
     // Another tenant sees neither the check nor the evidence.
-    await client(native.publicUrl, 'bob@beta.test')
-      .get(`/v1/pull-requests/${prId}/impact-checks/latest`, bh)
-      .expect(404);
-    await client(native.publicUrl, 'bob@beta.test')
-      .get(`/v1/pull-requests/${prId}/contract-evidence`, bh)
-      .expect(404);
+    await bob.get(`/v1/pull-requests/${prId}/impact-checks/latest`, bh).expect(404);
+    await bob.get(`/v1/pull-requests/${prId}/contract-evidence`, bh).expect(404);
     await bob
       .post(`/v1/pull-requests/${prId}/impact-checks`, { expectedHeadSha: sha('1') }, bh)
       .expect(404);
@@ -464,12 +451,7 @@ describe('impact checks against every pinned version (ADR-0066)', () => {
       [fresh.id],
     );
     const latest = PullRequestImpactCheckLatest.parse(
-      await compareApiRead(
-        client(native.publicUrl, 'alice@alpha.test'),
-        alice,
-        `/v1/pull-requests/${prId}/impact-checks/latest`,
-        h,
-      ),
+      (await alice.get(`/v1/pull-requests/${prId}/impact-checks/latest`, h).expect(200)).body,
     );
     expect(latest.check).toMatchObject({ stale: true, staleReasons: ['versions_not_checked'] });
     expect(latest.check!.interfaces[0]!.versions).toBeNull();

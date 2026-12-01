@@ -1,31 +1,24 @@
-import { runNativeDispatchReconcile } from '../../apps/api/src/operations/native-reconcile.js';
-import { startNative, stopNative } from '../support/native-api.js';
+import { startRuntimeApi, type RuntimeApi } from '../support/runtime-api.js';
+import { planOutcomes, planRequest } from '../support/plan-handoff.js';
+import { runNativeJob } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ServiceError, WorkflowNotFoundError, type Client } from '@temporalio/client';
-import type { Logger } from 'pino';
+import { WorkflowNotFoundError } from '@temporalio/client';
 import { ExecutionPolicy, Objective, PlanDraft, Project } from '@aicos/contracts';
 import { withTenantTx } from '@aicos/database';
-import { PlanningService, type Ctx } from '../../apps/api/src/planning/planning.service.js';
-import { PlanDispatchReconciler } from '../../apps/api/src/planning/plan-dispatch.reconciler.js';
-import { PlanDraftReconciler } from '../../apps/api/src/planning/plan-draft.reconciler.js';
-import { ENV, LOGGER } from '../../apps/api/src/tokens.js';
-import type { Env } from '../../apps/api/src/config/env.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runtime.js';
 
 /**
  * Durable planning dispatch (ADR-0086). Real Keycloak users, real PostgreSQL with RLS, real
  * Temporal and the real planning worker; the planner's model is a paid scripted model so every
- * billable call is counted. A crash is the draft-creation transaction committed through the
- * API's own PlanningService without the after-commit dispatch (or with only part of it); a lost
- * Temporal answer and an outage are a PlanningService whose Temporal client is wrapped.
+ * billable call is counted. A database trigger interrupts dispatch after admission has committed.
+ * A local gRPC endpoint can forward a workflow start to Temporal and lose its acknowledgement.
  */
 let db: TestDatabase;
-let native: Awaited<ReturnType<typeof startNative>>;
-let api: TestApi;
+let api: RuntimeApi;
 let worker: TestWorker;
 let alice: ApiClient; // owner
 let bob: ApiClient; // owner of another tenant
@@ -48,21 +41,23 @@ const taskQueue = `test-plan-dispatch-${randomUUID()}`;
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const me = async (c: ApiClient) => (await c.get('/v1/me').expect(200)).body.id as string;
 
-const env = () => api.app.get<Env>(ENV);
-const log = () => api.app.get<Logger>(LOGGER);
-const planning = () => api.app.get(PlanningService);
-const nativePass = () => runNativeDispatchReconcile(env(), undefined, 'plan');
-const ctx = (): Ctx => ({
-  scope: { tenantId: tenant, userId: ids.alice! },
-  correlationId: randomUUID(),
-});
-/** The same service with its Temporal client replaced (lost answers, an outage). */
-const planningWith = (temporal: Pick<Client, 'workflow'>) =>
-  new PlanningService(api.deps.db, env(), log(), temporal as Client);
-const reconcilerWith = (svc: PlanningService) =>
-  new PlanDispatchReconciler(api.deps.db, svc, log());
+const nativePass = (address?: string) =>
+  runNativeJob(db.runtimeUrl, 'reconcile-plan-dispatches', {
+    TEMPORAL_TASK_QUEUE: taskQueue,
+    ...(address ? { TEMPORAL_ADDRESS: address } : {}),
+  });
+const draftRequest = (who = alice, key = randomUUID(), agentId = planner) =>
+  planRequest(
+    db,
+    who,
+    api.server,
+    taskQueue,
+    objective.id,
+    { projectId: p.commerceProject, agentId },
+    { ...h, 'Idempotency-Key': key },
+  );
 const wf = (planningRunId: string) =>
-  api.deps.temporal.workflow.getHandle(`plan-draft-${planningRunId}`);
+  api.temporal.workflow.getHandle(`plan-draft-${planningRunId}`);
 async function missing(planningRunId: string) {
   try {
     await wf(planningRunId).describe();
@@ -85,14 +80,8 @@ async function waitDraft(id: string) {
   }
 }
 /** The draft-creation transaction commits; the process dies before the after-commit dispatch. */
-async function crashAfterCommit() {
-  const c = ctx();
-  return withTenantTx(api.deps.db, c.scope, (trx) =>
-    planning().createDraft(trx, c, objective.id, {
-      projectId: p.commerceProject,
-      agentId: planner,
-    }),
-  );
+function crashAfterCommit() {
+  return draftRequest().interrupt();
 }
 /** …or right after marking it generating, before the workflow start. */
 async function crashAfterGenerating() {
@@ -141,11 +130,7 @@ const draftCount = async () =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl, {
-    WORKER_POOLS_ENABLED: 'true',
-    TEMPORAL_TASK_QUEUE: taskQueue,
-  });
-  api = await startApi(db, { taskQueue });
+  api = await startRuntimeApi(db, taskQueue);
   worker = await startTestWorker(db, taskQueue, (route) => {
     if (route !== PAID) throw new Error(`no model for ${route}`);
     return paid;
@@ -214,7 +199,6 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
-  await stopNative(native?.child);
   for (const id of leftRunning)
     await wf(id)
       .terminate('test cleanup')
@@ -253,13 +237,13 @@ describe('the plan dispatch record', () => {
   it('is invisible to other tenants and to non-members', async () => {
     const d = await crashAfterCommit();
     const asNonMember = await withTenantTx(
-      api.deps.db,
+      api.storage,
       { tenantId: tenant, userId: ids.bob! },
       (trx) => trx.selectFrom('plan_dispatches').select('draft_id').execute(),
     );
     expect(asNonMember).toEqual([]);
     const fromOther = await withTenantTx(
-      api.deps.db,
+      api.storage,
       { tenantId: otherTenant, userId: ids.bob! },
       (trx) =>
         trx.selectFrom('plan_dispatches').select('draft_id').where('draft_id', '=', d.id).execute(),
@@ -288,8 +272,8 @@ describe('recovery after a crash', () => {
     expect(await nativePass()).toMatchObject({ claimed: 1, started: 1 });
     const first = await wf(d.planningRunId).describe();
     // A ledger-routed draft is recovered onto the spend-ledger queue, never the legacy one.
-    expect(first.taskQueue).toBe(env().SPEND_LEDGER_TASK_QUEUE);
-    expect(first.taskQueue).not.toBe(env().TEMPORAL_TASK_QUEUE);
+    expect(first.taskQueue).toBe(taskQueue + '-ledger-v1');
+    expect(first.taskQueue).not.toBe(taskQueue);
     expect(await waitDraft(d.id)).toMatchObject({
       status: 'ready',
       dispatch: { state: 'started' },
@@ -300,9 +284,7 @@ describe('recovery after a crash', () => {
       { action: 'plan_draft.dispatch_recovered', actor_type: 'service' },
     ]);
     // A late after-commit dispatch, and another pass, change nothing.
-    expect(await planning().dispatch({ ...ctx(), actorType: 'human' }, d.id, 'now')).toEqual({
-      state: 'settled',
-    });
+    expect((await d.replay()).dispatch?.state).toBe('started');
     expect((await nativePass()).claimed).toBe(0);
     expect((await wf(d.planningRunId).describe()).runId).toBe(first.runId);
     expect(paid.calls - calls).toBe(1);
@@ -320,21 +302,10 @@ describe('recovery after a crash', () => {
 
   it('killed after Temporal accepted the start: the answer is lost, confirmed, never repeated', async () => {
     const calls = paid.calls;
-    const d = await crashAfterCommit();
-    let starts = 0;
-    const lossy = planningWith({
-      workflow: {
-        getHandle: (id: string) => api.deps.temporal.workflow.getHandle(id),
-        start: async (...a: Parameters<Client['workflow']['start']>) => {
-          starts += 1;
-          await api.deps.temporal.workflow.start(...a);
-          throw new Error('Deadline exceeded while waiting for the response');
-        },
-      } as never,
-    });
-    expect(await lossy.dispatch({ ...ctx(), actorType: 'human' }, d.id, 'now')).toEqual({
-      state: 'pending',
-    });
+    const create = draftRequest();
+    const d = await create.interrupt();
+    const { draft: pending, starts } = await create.withStartReply(api.temporal);
+    expect(pending.dispatch?.state).toBe('pending');
     // The founder is told the hand-off is being confirmed, not asked to draft again.
     const shown = await getDraft(d.id);
     expect(shown.dispatch).toEqual({ state: 'pending', attempts: 1 });
@@ -355,26 +326,13 @@ describe('recovery after a crash', () => {
     const key = randomUUID();
     const body = { projectId: p.commerceProject, agentId: planner };
     // The API dies after the create commits (its after-commit dispatch never runs).
-    const svc = planning();
-    const real = svc.dispatch.bind(svc);
-    svc.dispatch = async () => ({ state: 'pending' });
-    const first = PlanDraft.parse(
-      (
-        await alice
-          .post(`/v1/objectives/${objective.id}/plan-drafts`, body, {
-            ...h,
-            'Idempotency-Key': key,
-          })
-          .expect(201)
-      ).body,
-    );
-    svc.dispatch = real;
+    const first = await draftRequest(alice, key).interrupt();
     expect(first.dispatch).toEqual({ state: 'pending', attempts: 0 });
     await overdue(first.id);
     const [a, b, replay] = await Promise.all([
       nativePass(),
-      reconcilerWith(planning()).runOnce(),
-      alice.at(native.publicUrl).post(`/v1/objectives/${objective.id}/plan-drafts`, body, {
+      nativePass(),
+      alice.post(`/v1/objectives/${objective.id}/plan-drafts`, body, {
         ...h,
         'Idempotency-Key': key,
       }),
@@ -396,21 +354,13 @@ describe('uncertainty and the retry window', () => {
   it('a Temporal outage preserves uncertainty, even past the window and the deadline', async () => {
     const calls = paid.calls;
     const d = await crashAfterGenerating();
-    const unavailable = async () => {
-      throw new Error('14 UNAVAILABLE: Connection dropped');
-    };
-    const down = reconcilerWith(
-      planningWith({
-        workflow: { getHandle: () => ({ describe: unavailable }), start: unavailable } as never,
-      }),
-    );
     await force(
       `UPDATE plan_dispatches SET expires_at = now() - interval '1 minute', due_at = now() - interval '1 second'
         WHERE draft_id = '${d.id}';
        UPDATE plan_drafts SET dispatch_deadline = now() - interval '1 minute' WHERE id = '${d.id}'`,
     );
     const before = await getDraft(d.id);
-    expect(await down.runOnce()).toMatchObject({ claimed: 1, pending: 1 });
+    expect(await nativePass('127.0.0.1:1')).toMatchObject({ claimed: 1, pending: 1 });
     expect(await dispatchRow(d.id)).toMatchObject({
       state: 'pending',
       attempts: 1,
@@ -422,7 +372,7 @@ describe('uncertainty and the retry window', () => {
       dispatch: { state: 'pending', attempts: 1 },
     });
     // The outcome reconciler leaves an unconfirmed hand-off alone, though its deadline passed.
-    await api.app.get(PlanDraftReconciler).runOnce();
+    await planOutcomes(db);
     expect((await getDraft(d.id)).status).toBe('generating');
     // Temporal back: the workflow is confirmed missing past the window, so it is not started.
     await overdue(d.id);
@@ -445,9 +395,7 @@ describe('uncertainty and the retry window', () => {
         WHERE draft_id = '${d.id}'`,
     );
     // It was never handed over, so past the window it fails at once, even on a replay.
-    expect(await planning().dispatch({ ...ctx(), actorType: 'human' }, d.id, 'now')).toEqual({
-      state: 'refused',
-    });
+    expect((await d.replay()).dispatch?.state).toBe('refused');
     const f = await getDraft(d.id);
     expect(f).toMatchObject({
       status: 'failed',
@@ -458,24 +406,14 @@ describe('uncertainty and the retry window', () => {
   });
 
   it('a finished workflow is confirmed, never restarted; its outcome belongs to the outcome reconciler', async () => {
-    const d = await crashAfterGenerating();
-    // Temporal accepted the start on a queue nobody polls; the answer was lost; it then ended.
-    const lost = planningWith({
-      workflow: {
-        getHandle: (id: string) => api.deps.temporal.workflow.getHandle(id),
-        start: async (name: string, o: Record<string, unknown>) => {
-          await api.deps.temporal.workflow.start(name, {
-            ...o,
-            taskQueue: `nobody-${randomUUID()}`,
-          } as never);
-          throw new Error('Deadline exceeded while waiting for the response');
-        },
-      } as never,
-    });
-    // Generating already: the dispatch looks the workflow up first, finds none, starts it.
-    expect(await lost.dispatch({ ...ctx(), actorType: 'human' }, d.id, 'now')).toEqual({
-      state: 'pending',
-    });
+    const create = draftRequest();
+    const d = await create.interrupt();
+    await db.su.query(
+      "UPDATE plan_drafts SET status='generating',dispatch_deadline=now()+interval '1 hour' WHERE id=$1",
+      [d.id],
+    );
+    const { draft: pending } = await create.withStartReply(api.temporal, 'nobody-' + randomUUID());
+    expect(pending.dispatch?.state).toBe('pending');
     await wf(d.planningRunId).terminate('ended before anyone recorded the hand-off');
     const ended = await wf(d.planningRunId).describe();
     expect(ended.status.name).toBe('TERMINATED');
@@ -489,27 +427,15 @@ describe('uncertainty and the retry window', () => {
     await force(
       `UPDATE plan_drafts SET dispatch_deadline = now() - interval '1 minute' WHERE id = '${d.id}'`,
     );
-    await api.app.get(PlanDraftReconciler).runOnce();
+    await planOutcomes(db);
     const f = await getDraft(d.id);
     expect(f.status).toBe('failed');
     expect(f.failureReason).toMatch(/ended \(terminated\)/);
   });
 
   it('a definitive refusal fails the draft at once; nothing was generated', async () => {
-    const d = await crashAfterCommit();
-    const refusing = planningWith({
-      workflow: {
-        getHandle: (id: string) => api.deps.temporal.workflow.getHandle(id),
-        start: async () => {
-          throw new ServiceError('invalid argument', {
-            cause: Object.assign(new Error('bad request'), { code: 3 }),
-          });
-        },
-      } as never,
-    });
-    expect(await refusing.dispatch({ ...ctx(), actorType: 'human' }, d.id, 'now')).toEqual({
-      state: 'refused',
-    });
+    const { draft: d } = await draftRequest().withStartReply();
+    expect(d.dispatch?.state).toBe('refused');
     const f = await getDraft(d.id);
     expect(f).toMatchObject({
       status: 'failed',

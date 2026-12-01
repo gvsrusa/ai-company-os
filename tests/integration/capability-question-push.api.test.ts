@@ -1,3 +1,4 @@
+import { runNativeJob } from '../support/native-api.js';
 import { createECDH } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { pino } from 'pino';
@@ -14,8 +15,7 @@ import {
 } from '@aicos/contracts';
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
-import { WorkQueueService } from '../../apps/api/src/operations/work-queue.service.js';
+import { WorkQueueService } from '../reference-api/src/operations/work-queue.service.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
@@ -52,7 +52,7 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 
 async function subscribe(who: ApiClient, b: ReturnType<typeof browser>, name: string) {
   const r = await who
@@ -226,7 +226,7 @@ describe('a provider question reaches the one person who answers it (ADR-0125)',
     expect(await rows(subs.carol)).toEqual([]);
     // The provider who asked gets no question push (an approval push is another opt-in).
     expect(await rows(subs.alice)).toEqual([]);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, sent: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, sent: 1 });
     const payload = PushPayload.parse(browsers.dave.decrypt(hits(names.dave)[0]!.body));
     expect(payload).toEqual({
       title: 'AI Company OS',
@@ -256,12 +256,12 @@ describe('a provider question reaches the one person who answers it (ADR-0125)',
     ]);
     expect(await rows(subs.dave)).toHaveLength(1);
     expect(await rows(subs.alice)).toEqual([]);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, sent: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, sent: 1 });
     const second = PushPayload.parse(browsers.carol.decrypt(hits(names.carol)[0]!.body));
     expect(second.body).toBe('A provider question is waiting for your answer in Acme.');
     expect(second.url).toBe(`/t/${tenant}/cr/${id}#step-h`);
     expect(hits(names.dave)).toHaveLength(1);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 0 });
+    expect(await sendPush()).toMatchObject({ claimed: 0 });
   });
 
   it('a suspended requester is planned nothing; the owner’s recovery plans for the new holder', async () => {
@@ -289,7 +289,7 @@ describe('a provider question reaches the one person who answers it (ADR-0125)',
         { status: 'pending', reason: null, attempts: 0, episode: `question:${q}:${a}` },
       ]);
       // The recovery came first, so the owner's stranded alert is no longer sent.
-      expect(await sender().runOnce()).toMatchObject({ claimed: 2, sent: 1, skipped: 1 });
+      expect(await sendPush()).toMatchObject({ claimed: 2, sent: 1, skipped: 1 });
     } finally {
       await suspension(ids.dave, false);
     }
@@ -302,7 +302,7 @@ describe('during a retry’s backoff the old holder gets zero further sends', ()
     const id = await request(title);
     const q = await ask(id);
     push.respond(names.dave, { status: 429 });
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, retried: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, retried: 1 });
     expect(hits(names.dave)).toHaveLength(1);
     return { id, q };
   }
@@ -311,7 +311,7 @@ describe('during a retry’s backoff the old holder gets zero further sends', ()
     const { id, q } = await backedOff('Handed during backoff');
     const a = await handOff(dave, id, q, ids.carol);
     await due();
-    expect(await sender().runOnce()).toMatchObject({ claimed: 2, sent: 1, skipped: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 2, sent: 1, skipped: 1 });
     expect((await rows(subs.dave))[0]).toMatchObject({
       status: 'skipped',
       reason: 'not actionable by the subscriber',
@@ -329,7 +329,7 @@ describe('during a retry’s backoff the old holder gets zero further sends', ()
     await act(dave, id, (await get(id)).version, 'clarified', 'EUR').expect(200);
     await drain();
     await due();
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, skipped: 1, sent: 0 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, skipped: 1, sent: 0 });
     expect((await rows(subs.dave))[0]).toMatchObject({ status: 'skipped', attempts: 1 });
     expect(hits(names.dave)).toHaveLength(1);
   });
@@ -337,13 +337,13 @@ describe('during a retry’s backoff the old holder gets zero further sends', ()
   it('reassigned from the delegate back to the requester: the delegate’s retry stops', async () => {
     const id = await request('Reassigned during backoff');
     const q = await ask(id);
-    await sender().runOnce(); // the requester's own alert
+    await sendPush(); // the requester's own alert
     const a1 = await handOff(dave, id, q, ids.carol);
     push.respond(names.carol, { status: 503 });
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, retried: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, retried: 1 });
     const a2 = await handOff(carol, id, q, ids.dave);
     await due();
-    expect(await sender().runOnce()).toMatchObject({ claimed: 2, sent: 1, skipped: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 2, sent: 1, skipped: 1 });
     expect(await rows(subs.carol)).toMatchObject([
       {
         status: 'skipped',
@@ -362,16 +362,16 @@ describe('during a retry’s backoff the old holder gets zero further sends', ()
   it('a stale delivery of the same holder for an earlier assignment is not sent', async () => {
     const id = await request('Earlier assignment');
     const q = await ask(id);
-    await sender().runOnce();
+    await sendPush();
     const a1 = await handOff(dave, id, q, ids.carol);
     push.respond(names.carol, { status: 429 });
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, retried: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, retried: 1 });
     // Carol hands it to dave and dave hands it straight back: carol holds it again, in a new
     // assignment with its own delivery; the backed-off one names the earlier assignment.
     await handOff(carol, id, q, ids.dave);
     const a3 = await handOff(dave, id, q, ids.carol);
     await due();
-    await sender().runOnce();
+    await sendPush();
     expect((await rows(subs.carol)).map((r) => [r.episode, r.status, r.reason])).toEqual([
       [`question:${q}:${a1}`, 'skipped', 'its episode is no longer current'],
       [`question:${q}:${a3}`, 'sent', null],

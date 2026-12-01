@@ -6,7 +6,7 @@ WITH page AS (
     AND (NOT $7 OR (r.status IN ('pending','approved') AND r.expires_at>date_trunc('milliseconds',statement_timestamp())))
   ORDER BY r.created_at DESC,r.id DESC LIMIT $4
 ), eligible AS (
-  SELECT r.*, r.requested_by_type='human' AND r.requested_by_id=$5::text::uuid AS requester,
+  SELECT r.*, a.project_id AS run_project_id, r.requested_by_type='human' AND r.requested_by_id=$5::text::uuid AS requester,
          coalesce(a.initiated_by=$5::text::uuid,false) AS starter,
          coalesce(array_position(ARRAY['member','admin','owner'],$6),0)>=array_position(ARRAY['member','admin','owner'],r.approver_role) AS meets,
          date_trunc('milliseconds',r.expires_at)>date_trunc('milliseconds',statement_timestamp()) AS live,
@@ -34,7 +34,7 @@ SELECT json_build_object(
     'by',r.revoked_by,'at',to_char(r.revoked_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'reason',r.revoke_reason) END,
  'canRevoke',r.status IN ('pending','approved') AND r.live AND $6 IN ('owner','admin'),
  'version',r.version,'createdAt',to_char(r.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-)::text FROM rights r
+)::text, r.run_project_id::text FROM rights r
 CROSS JOIN LATERAL (
  SELECT count(DISTINCT d.actor_id) FILTER(WHERE d.policy_version=r.policy_version AND d.decision='approved') AS approvals,
         bool_or(d.policy_version=r.policy_version AND d.actor_id=$5::text::uuid) AS voted,

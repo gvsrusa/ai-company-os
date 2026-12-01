@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 
 /**
  * Regression for code-review finding 1: concurrent retries with one Idempotency-Key must all
@@ -8,7 +9,7 @@ import { createTenant, startApi, type ApiClient, type TestApi } from '../support
  * over several rounds so the test cannot pass by timing luck.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let alice: ApiClient;
 let tenant: string;
 let company: string;
@@ -17,7 +18,7 @@ const PARALLEL = 6;
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { tenantCreateLimit: 1000 });
+  api = await startRustApi(db, { tenantCreateLimit: 1000 });
   alice = await api.as('alice@alpha.test');
   tenant = await createTenant(alice, 'race-host');
   company = (
@@ -82,7 +83,7 @@ describe('idempotent creates under real concurrency', () => {
 
 describe('rate limit never blocks a replay (finding 4)', () => {
   it('returns the stored 201 after the limit is exhausted', async () => {
-    const limited = await startApi(db, { tenantCreateLimit: 1 });
+    const limited = await startRustApi(db, { tenantCreateLimit: 1 });
     try {
       const bob = await limited.as('bob@beta.test');
       const h = { 'Idempotency-Key': 'rl-replay-0001' };

@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { InvitationCreated, Task, TaskDetail } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -12,7 +13,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * delivered capability request are arranged directly.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let alice: ApiClient; // owner, the founder
 let dave: ApiClient; // member, joins part-way
 let bob: ApiClient; // owner of another tenant
@@ -56,7 +57,7 @@ const dependOn = (taskId: string, on: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db);
+  api = await startRustApi(db);
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
   bob = await api.as('bob@beta.test');

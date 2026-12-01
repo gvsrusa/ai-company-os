@@ -136,6 +136,11 @@ pub(in crate::resources) async fn refresh_with(
         version: 1,
     };
     let mut tx = change.transaction(&app.db).await?;
+    let actor = if ctx.role == "service" {
+        "service"
+    } else {
+        "human"
+    };
     let previous: String =
         sqlx::query_scalar("SELECT state FROM pull_requests WHERE id=$1::text::uuid FOR UPDATE")
             .bind(&key)
@@ -150,8 +155,8 @@ pub(in crate::resources) async fn refresh_with(
     if updated == 1 {
         if live.state != previous {
             sqlx::query("INSERT INTO pull_request_state_changes(tenant_id,company_id,pull_request_id,from_state,to_state,observed_at,provider_head_sha,provider_merge_commit_sha,provider_merged_at,provider_merged_by,via,actor_type,actor_id)
-                VALUES($1::text::uuid,$2::text::uuid,$3::text::uuid,$4,$5,$6::text::timestamptz,$7,$8,$9::text::timestamptz,$10,'refresh','human',$11::text::uuid)")
-                .bind(&ctx.tenant).bind(company).bind(&key).bind(previous).bind(live.state).bind(started).bind(&live.head).bind(&live.merge_commit).bind(&live.merged_at).bind(&live.merged_by).bind(&ctx.user).execute(&mut *tx).await?;
+                VALUES($1::text::uuid,$2::text::uuid,$3::text::uuid,$4,$5,$6::text::timestamptz,$7,$8,$9::text::timestamptz,$10,'refresh',$12,$11::text::uuid)")
+                .bind(&ctx.tenant).bind(company).bind(&key).bind(previous).bind(live.state).bind(started).bind(&live.head).bind(&live.merge_commit).bind(&live.merged_at).bind(&live.merged_by).bind(&ctx.user).bind(actor).execute(&mut *tx).await?;
         }
         if live.state == "merged" {
             knowledge::mark_stale(
@@ -161,6 +166,7 @@ pub(in crate::resources) async fn refresh_with(
                 repository,
                 live.merged_at.as_deref().unwrap_or(&observed),
                 default_head.as_deref(),
+                actor,
             )
             .await?;
         }

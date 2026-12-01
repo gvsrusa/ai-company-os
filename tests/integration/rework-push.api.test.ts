@@ -1,4 +1,4 @@
-import { startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
 import { createECDH, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { pino } from 'pino';
@@ -16,8 +16,7 @@ import {
 } from '@aicos/contracts';
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
-import { WorkQueueService } from '../../apps/api/src/operations/work-queue.service.js';
+import { WorkQueueService } from '../reference-api/src/operations/work-queue.service.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
@@ -61,7 +60,7 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 
 async function subscribe(
   who: ApiClient,
@@ -271,7 +270,7 @@ describe('requested rework reaches the person who starts it (ADR-0117)', () => {
     ]);
     expect(await rows(subs.alice)).toEqual([]);
 
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, sent: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, sent: 1 });
     expect(hits(subs.dn)).toHaveLength(1);
     expect(hits(subs.an)).toHaveLength(0);
     const payload = PushPayload.parse(dv.decrypt(hits(subs.dn)[0]!.body));
@@ -293,7 +292,7 @@ describe('requested rework reaches the person who starts it (ADR-0117)', () => {
     expect(await runsOn(x.id)).toBe(0);
     expect((await detail(r.id)).task.state).toBe('ready');
     expect((await rows(subs.dave))[0]).toMatchObject({ status: 'sent', attempts: 1 });
-    expect(await sender().runOnce()).toMatchObject({ claimed: 0 });
+    expect(await sendPush()).toMatchObject({ claimed: 0 });
     expect(
       (await expectQueueParity(api, db, tenant, native.publicUrl)).rework_requested,
     ).toBeGreaterThan(0);
@@ -313,11 +312,11 @@ describe('requested rework reaches the person who starts it (ADR-0117)', () => {
     await drain();
     expect(await rows(subs.dave)).toHaveLength(1);
     expect((await rows(subs.dave))[0]!.episode).toBe(`rework:${x.id}`);
-    const passes = await Promise.all([sender().runOnce(), sender().runOnce()]);
+    const passes = await Promise.all([sendPush(), sendPush()]);
     expect(passes.reduce((a, b) => a + b.claimed, 0)).toBe(1);
     expect(passes.reduce((a, b) => a + b.sent, 0)).toBe(1);
     expect(hits(subs.dn)).toHaveLength(1);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 0 });
+    expect(await sendPush()).toMatchObject({ claimed: 0 });
     expect(hits(subs.dn)).toHaveLength(1);
   });
 
@@ -331,7 +330,7 @@ describe('requested rework reaches the person who starts it (ADR-0117)', () => {
       expect(await rows(subs.alice)).toEqual([
         { status: 'pending', reason: null, attempts: 0, episode: `rework:${x.id}` },
       ]);
-      expect(await sender().runOnce()).toMatchObject({ claimed: 1, sent: 1 });
+      expect(await sendPush()).toMatchObject({ claimed: 1, sent: 1 });
       const payload = PushPayload.parse(al.decrypt(hits(subs.an)[0]!.body));
       expect(payload.body).toMatch(/^Requested rework needs someone to start it in /);
       expect(payload.url).toBe(`/t/${tenant}/task/${r.id}#start-run`);
@@ -360,7 +359,7 @@ describe('requested rework reaches the person who starts it (ADR-0117)', () => {
        VALUES ($1, $2, $3, 'rework_requested', 'task', $4, $5, $6)`,
       [other, sub, otherCompany, r.id, `rework:${x.id}`, event],
     );
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, skipped: 1, sent: 0 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, skipped: 1, sent: 0 });
     expect(await rows(sub)).toMatchObject([
       { status: 'skipped', reason: 'not actionable by the subscriber', attempts: 0 },
     ]);
@@ -374,13 +373,13 @@ describe('during a retry’s backoff, each change stops it: zero further HTTP at
     const x = await rework(r.id, r.run);
     await drain();
     push.respond(subs.dn, { status: 429 });
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, retried: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, retried: 1 });
     expect(hits(subs.dn)).toHaveLength(1);
     return { ...r, x };
   }
   async function stopped(reason: string) {
     await due(subs.dave);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, skipped: 1, sent: 0 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, skipped: 1, sent: 0 });
     expect((await rows(subs.dave))[0]).toMatchObject({ status: 'skipped', reason, attempts: 1 });
     expect(hits(subs.dn)).toHaveLength(1);
   }
@@ -405,7 +404,7 @@ describe('during a retry’s backoff, each change stops it: zero further HTTP at
       [`rework:${r.x.id}`, 'skipped'],
       [`rework:${newer.id}`, 'pending'],
     ]);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, sent: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, sent: 1 });
     expect(hits(subs.dn)).toHaveLength(2);
   });
 

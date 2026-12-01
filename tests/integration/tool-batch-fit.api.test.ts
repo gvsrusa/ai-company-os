@@ -10,8 +10,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AgentRun, ExecutionPolicy, WorkerPoolIssued } from '@aicos/contracts';
 import type { ModelResponse } from '@aicos/agent-runtime';
 import { tenantSecretPrefix, type RepositoryService } from '@aicos/integrations';
-import { withTenantTx } from '@aicos/database';
-import { RuntimeService, type Ctx } from '../../apps/api/src/runtime/runtime.service.js';
+import { interruptAdmission } from '../support/temporal-rpc.js';
+import { runNativeJob } from '../support/native-api.js';
 import { createPoolActivities } from '../../apps/worker/src/pool.js';
 import { createPoolClient } from '../../apps/worker/src/pool-client.js';
 import { workflowsPath } from '../../apps/worker/src/worker.js';
@@ -47,7 +47,6 @@ let api: TestApi;
 let apiUrl: string;
 let worker: TestWorker;
 let alice: ApiClient;
-let aliceId = '';
 let p: Portfolio;
 let tenant: string;
 let h: Record<string, string>;
@@ -263,7 +262,6 @@ beforeAll(async () => {
   apiUrl = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
   worker = await startTestWorker(db, taskQueue, modelFor, { repoFor });
   alice = await api.as('alice@alpha.test');
-  aliceId = (await alice.get('/v1/me').expect(200)).body.id as string;
   tenant = await createTenant(alice, 'batch-fit');
   p = await seedPortfolio(alice, tenant);
   h = { 'X-Tenant-Id': tenant };
@@ -520,11 +518,15 @@ describe('the per-call deadline still applies to a batch that fits (ADR-0092)', 
         : { content: 'never' };
     modelCalls.n = 0;
     const taskId = await readyTask('Deadline mid-batch');
-    const runtime = api.app.get(RuntimeService);
-    const c: Ctx = { scope: { tenantId: tenant, userId: aliceId }, correlationId: randomUUID() };
-    const created = await withTenantTx(api.deps.db, c.scope, (trx) =>
-      runtime.createRun(trx, c, taskId, ids.hosted ?? ''),
+    const workflow = await interruptAdmission(
+      db,
+      alice,
+      '/v1/tasks/' + taskId + '/runs',
+      { agentId: ids.hosted },
+      h,
+      { ...api.nativeEnv, TEMPORAL_TASK_QUEUE: taskQueue },
     );
+    const created = { id: workflow.slice('agent-run-'.length) };
     await q(
       `UPDATE agent_runs SET limits = jsonb_set(limits, '{maxDurationSeconds}', '3') WHERE id = $1`,
       [created.id],
@@ -539,7 +541,13 @@ describe('the per-call deadline still applies to a batch that fits (ADR-0092)', 
          SELECT tenant_id, company_id, id, 12, 'TOOL_SUCCEEDED', '{}'::jsonb FROM agent_runs WHERE id = $1`,
         [created.id],
       );
-      await runtime.dispatchRun(c, created.id, 'now');
+      await q('UPDATE run_dispatches SET due_at=now() WHERE run_id=$1', [created.id]);
+      expect(
+        await runNativeJob(db.runtimeUrl, 'reconcile-dispatches', {
+          ...api.nativeEnv,
+          TEMPORAL_TASK_QUEUE: taskQueue,
+        }),
+      ).toMatchObject({ started: 1 });
       await until(
         'the first tool',
         async () =>

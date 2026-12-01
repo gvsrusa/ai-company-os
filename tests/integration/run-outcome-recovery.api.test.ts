@@ -1,3 +1,4 @@
+import { seedUndispatchedRun, checkOutcome } from '../support/run-outcomes.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { pino } from 'pino';
@@ -7,19 +8,10 @@ import { createDb, withTenantTx } from '@aicos/database';
 import { signEnvelope } from '@aicos/agent-runtime';
 import { createActivities } from '../../apps/worker/src/activities.js';
 import { modelRegistry } from '../../apps/worker/src/models.js';
-import { RuntimeService, type Ctx } from '../../apps/api/src/runtime/runtime.service.js';
-import { RunOutcomeReconciler } from '../../apps/api/src/runtime/run-outcome.reconciler.js';
-import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { pgUrl } from '../support/env.js';
-import {
-  client,
-  createTenant,
-  startApi,
-  TEST_ENVELOPE_KEY,
-  type ApiClient,
-  type TestApi,
-} from '../support/api.js';
+import { client, createTenant, TEST_ENVELOPE_KEY, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import {
   call,
@@ -38,8 +30,9 @@ import {
  */
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
-const migrated = new Map<ApiClient, ApiClient>();
-let api: TestApi;
+let runtimeDb: ReturnType<typeof createDb>;
+let temporal: Client;
+let connection: Connection;
 let worker: TestWorker;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
@@ -56,13 +49,15 @@ const taskQueue = `test-outcome-${randomUUID()}`;
 let model = new ScriptedModel(() => ({ content: 'done' }));
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const reconciler = () => api.app.get(RunOutcomeReconciler);
-const runtime = () => api.app.get(RuntimeService);
-const wf = (runId: string) => api.deps.temporal.workflow.getHandle(`agent-run-${runId}`);
-const ctx = (): Ctx => ({
-  scope: { tenantId: tenant, userId: ids.alice! },
-  correlationId: randomUUID(),
-});
+const outcomePass = (opts: { firstCheckAfterSeconds?: number } = {}, address?: string) =>
+  runNativeJob(
+    db.runtimeUrl,
+    ['reconcile-run-outcomes', String(opts.firstCheckAfterSeconds ?? 300)],
+    { TEMPORAL_TASK_QUEUE: taskQueue, ...(address ? { TEMPORAL_ADDRESS: address } : {}) },
+  );
+
+const checkNow = (runId: string, status?: 'UNREACHABLE') => checkOutcome(db, runId, status);
+const wf = (runId: string) => temporal.workflow.getHandle('agent-run-' + runId);
 
 async function readyTask(title: string) {
   const t = Task.parse(
@@ -141,13 +136,10 @@ const hasEvent = (runId: string, type: string, n = 1) =>
 /** A committed run whose hand-off is settled as started, with no worker ever touching it. */
 async function settledRun(title: string, workflow: 'terminated' | 'missing') {
   const taskId = await readyTask(title);
-  const c = ctx();
-  const r = await withTenantTx(api.deps.db, c.scope, (trx) =>
-    runtime().createRun(trx, c, taskId, agentId),
-  );
+  const r = await seedUndispatchedRun(db, taskId, agentId, ids.alice!);
   if (workflow === 'terminated') {
     // The real workflow id on a queue nobody serves, then terminated by Temporal.
-    await api.deps.temporal.workflow.start('agentRun', {
+    await temporal.workflow.start('agentRun', {
       taskQueue: `nobody-${randomUUID()}`,
       workflowId: `agent-run-${r.id}`,
       args: ['not-a-token'],
@@ -170,17 +162,17 @@ const closeOut = (runId: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
-  api = await startApi(db, { taskQueue });
+  native = await startNative(db.runtimeUrl, { TEMPORAL_TASK_QUEUE: taskQueue });
+  runtimeDb = createDb(db.runtimeUrl, { max: 4 });
+  connection = await Connection.connect({
+    address: process.env.TEMPORAL_ADDRESS ?? '127.0.0.1:7233',
+  });
+  temporal = new Client({ connection, namespace: process.env.TEMPORAL_NAMESPACE ?? 'aicos' });
   worker = await startTestWorker(db, taskQueue, () => model);
-  alice = await api.as('alice@alpha.test');
-  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
-  dave = await api.as('dave@alpha.test');
-  migrated.set(dave, client(native.publicUrl, 'dave@alpha.test'));
-  carol = await api.as('carol@alpha.test');
-  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
-  bob = await api.as('bob@beta.test');
-  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
+  alice = client(native.publicUrl, 'alice@alpha.test');
+  dave = client(native.publicUrl, 'dave@alpha.test');
+  carol = client(native.publicUrl, 'carol@alpha.test');
+  bob = client(native.publicUrl, 'bob@beta.test');
   tenant = await createTenant(alice, 'outcome-tenant');
   for (const [who, role] of [
     [dave, 'member'],
@@ -234,7 +226,8 @@ afterAll(async () => {
       .catch(() => undefined);
   await worker?.stop();
   await stopNative(native?.child);
-  await api?.close();
+  await connection?.close();
+  await runtimeDb?.destroy();
   await db?.drop();
 });
 
@@ -258,8 +251,8 @@ describe('a workflow terminated after its first recorded activity', () => {
     expect((await run(runId)).state).toBe('running');
 
     // Not due yet: the first look waits for its delay after the hand-off.
-    expect((await reconciler().runOnce()).claimed).toBe(0);
-    const pass = await reconciler().runOnce({ firstCheckAfterSeconds: 0 });
+    expect((await outcomePass()).claimed).toBe(0);
+    const pass = await outcomePass({ firstCheckAfterSeconds: 0 });
     expect(pass).toMatchObject({ claimed: 1, recovered: 1 });
 
     const r = await run(runId);
@@ -308,12 +301,12 @@ describe('a workflow terminated after its first recorded activity', () => {
     expect(outbox[0]!.payload).toMatchObject({ outcome: 'failed', recovered: true, taskId });
 
     const check = RunOutcomeCheck.parse(
-      await compareApiRead(migrated.get(alice)!, alice, `/v1/agent-runs/${runId}/outcome-check`, h),
+      (await alice.get(`/v1/agent-runs/${runId}/outcome-check`, h).expect(200)).body,
     );
     expect(check).toMatchObject({ state: 'recovered', workflowStatus: 'TERMINATED', checks: 1 });
     expect(check.nextCheckAt).toBeNull();
     // Nothing is claimed again, and the recovery never started a replacement workflow.
-    expect((await reconciler().runOnce({ firstCheckAfterSeconds: 0 })).claimed).toBe(0);
+    expect((await outcomePass({ firstCheckAfterSeconds: 0 })).claimed).toBe(0);
     expect((await wf(runId).describe()).status.name).toBe('TERMINATED');
     const runs = (
       await db.su.query<{ n: string }>('SELECT count(*) AS n FROM agent_runs WHERE task_id = $1', [
@@ -345,16 +338,15 @@ describe('a workflow terminated after its first recorded activity', () => {
   });
 
   it('is readable by members and auditors only in its own tenant', async () => {
-    await migrated.get(dave)!.get(`/v1/agent-runs/${runId}/outcome-check`, h).expect(200);
-    await migrated.get(carol)!.get(`/v1/agent-runs/${runId}/outcome-check`, h).expect(200);
+    await dave.get(`/v1/agent-runs/${runId}/outcome-check`, h).expect(200);
+    await carol.get(`/v1/agent-runs/${runId}/outcome-check`, h).expect(200);
     // Another tenant (and a non-member using this tenant's header) never sees it.
-    await migrated
-      .get(bob)!
+    await bob
       .get(`/v1/agent-runs/${runId}/outcome-check`, { 'X-Tenant-Id': bobTenant })
       .expect(404);
-    await migrated.get(bob)!.get(`/v1/agent-runs/${runId}/outcome-check`, h).expect(404);
+    await bob.get(`/v1/agent-runs/${runId}/outcome-check`, h).expect(404);
     const other = await withTenantTx(
-      api.deps.db,
+      runtimeDb,
       { tenantId: bobTenant, userId: (await bob.get('/v1/me').expect(200)).body.id },
       (trx) => trx.selectFrom('run_outcome_checks').select('run_id').execute(),
     );
@@ -364,7 +356,7 @@ describe('a workflow terminated after its first recorded activity', () => {
   it('only the service principal may write checks or close holds', async () => {
     const scope = { tenantId: tenant, userId: ids.alice! };
     await expect(
-      withTenantTx(api.deps.db, scope, (trx) =>
+      withTenantTx(runtimeDb, scope, (trx) =>
         trx
           .updateTable('run_outcome_checks')
           .set({ state: 'watching' })
@@ -373,7 +365,7 @@ describe('a workflow terminated after its first recorded activity', () => {
       ),
     ).resolves.toEqual([expect.objectContaining({ numUpdatedRows: 0n })]);
     await expect(
-      withTenantTx(api.deps.db, scope, (trx) =>
+      withTenantTx(runtimeDb, scope, (trx) =>
         trx
           .insertInto('run_outcome_checks')
           .values({
@@ -387,7 +379,7 @@ describe('a workflow terminated after its first recorded activity', () => {
       ),
     ).rejects.toThrow(/row-level security/);
     await expect(
-      withTenantTx(api.deps.db, scope, (trx) =>
+      withTenantTx(runtimeDb, scope, (trx) =>
         trx
           .selectNoFrom((eb) =>
             eb.fn('auth.model_spend_close_abandoned_run', [eb.val(runId), eb.val('x')]).as('r'),
@@ -408,7 +400,7 @@ describe('a healthy long-running workflow', () => {
     const taskId = await readyTask('Long running');
     const r = await startRun(taskId);
     await hasEvent(r.id, 'MODEL_REQUESTED');
-    expect(await reconciler().reconcileRun(tenant, r.id)).toBe('running');
+    expect(await checkNow(r.id)).toBe('running');
     expect((await run(r.id)).state).toBe('running');
     expect((await task(taskId)).state).toBe('running');
     expect(await terminalEvents(r.id)).toHaveLength(0);
@@ -416,9 +408,9 @@ describe('a healthy long-running workflow', () => {
     expect(row).toMatchObject({ state: 'watching', workflow_status: 'RUNNING', checks: 1 });
     expect(row!.next_check_at.getTime()).toBeGreaterThan(Date.now() + 60_000);
     // Watching means not due: a pass leaves it alone.
-    expect((await reconciler().runOnce({ firstCheckAfterSeconds: 0 })).claimed).toBe(0);
+    expect((await outcomePass({ firstCheckAfterSeconds: 0 })).claimed).toBe(0);
     const check = RunOutcomeCheck.parse(
-      await compareApiRead(migrated.get(alice)!, alice, `/v1/agent-runs/${r.id}/outcome-check`, h),
+      (await alice.get(`/v1/agent-runs/${r.id}/outcome-check`, h).expect(200)).body,
     );
     expect(check).toMatchObject({ state: 'watching', workflowStatus: 'RUNNING' });
     expect(check.nextCheckAt).not.toBeNull();
@@ -428,12 +420,7 @@ describe('a healthy long-running workflow', () => {
     expect(await terminalEvents(r.id)).toHaveLength(1);
     expect(
       RunOutcomeCheck.parse(
-        await compareApiRead(
-          migrated.get(alice)!,
-          alice,
-          `/v1/agent-runs/${r.id}/outcome-check`,
-          h,
-        ),
+        (await alice.get(`/v1/agent-runs/${r.id}/outcome-check`, h).expect(200)).body,
       ),
     ).toMatchObject({ state: 'closed', nextCheckAt: null });
   });
@@ -442,25 +429,17 @@ describe('a healthy long-running workflow', () => {
 describe('when the outcome cannot be known', () => {
   it('an unreachable execution service leaves the run open and the outcome unknown', async () => {
     const { runId, taskId } = await settledRun('Temporal down', 'terminated');
-    const connection = Connection.lazy({ address: '127.0.0.1:1', connectTimeout: 1000 });
-    const down = new RunOutcomeReconciler(
-      api.deps.db,
-      new Client({ connection, namespace: 'aicos' }),
-      pino({ level: 'silent' }),
-    );
-    down.describeTimeoutMs = 3_000;
-    // The client keeps retrying in the background; the reconciler stops waiting after its bound.
-    expect(await down.reconcileRun(tenant, runId)).toBe('unknown');
+    expect(await checkNow(runId, 'UNREACHABLE')).toBe('unknown');
     expect((await run(runId)).state).toBe('queued');
     expect((await task(taskId)).state).toBe('running');
     expect(await terminalEvents(runId)).toHaveLength(0);
     const check = RunOutcomeCheck.parse(
-      await compareApiRead(migrated.get(alice)!, alice, `/v1/agent-runs/${runId}/outcome-check`, h),
+      (await alice.get(`/v1/agent-runs/${runId}/outcome-check`, h).expect(200)).body,
     );
     expect(check).toMatchObject({ state: 'unknown', workflowStatus: 'UNREACHABLE', checks: 1 });
     expect(check.detail).toMatch(/could not be asked/);
     // Once Temporal answers, the terminated workflow is recovered as usual.
-    expect(await reconciler().reconcileRun(tenant, runId)).toBe('recovered');
+    expect(await checkNow(runId)).toBe('recovered');
     expect((await run(runId)).state).toBe('failed');
     expect((await task(taskId)).state).toBe('failed');
     expect((await checkRow(runId))!.checks).toBe(2);
@@ -468,7 +447,7 @@ describe('when the outcome cannot be known', () => {
 
   it('missing workflow history leaves the run open and the outcome unknown', async () => {
     const { runId, taskId } = await settledRun('History expired', 'missing');
-    const pass = await reconciler().runOnce({ firstCheckAfterSeconds: 0 });
+    const pass = await outcomePass({ firstCheckAfterSeconds: 0 });
     expect(pass.unknown).toBeGreaterThanOrEqual(1);
     expect((await run(runId)).state).toBe('queued');
     expect((await task(taskId)).state).toBe('running');
@@ -476,10 +455,10 @@ describe('when the outcome cannot be known', () => {
     expect(row).toMatchObject({ state: 'unknown', workflow_status: 'NOT_FOUND' });
     expect(row!.next_check_at.getTime()).toBeGreaterThan(Date.now() + 30 * 60_000);
     const check = RunOutcomeCheck.parse(
-      await compareApiRead(migrated.get(alice)!, alice, `/v1/agent-runs/${runId}/outcome-check`, h),
+      (await alice.get(`/v1/agent-runs/${runId}/outcome-check`, h).expect(200)).body,
     );
     expect(check.detail).toMatch(/no history of this workflow/);
-    await reconciler().runOnce({ firstCheckAfterSeconds: 0 });
+    await outcomePass({ firstCheckAfterSeconds: 0 });
     expect((await checkRow(runId))!.checks).toBe(1);
     await closeOut(runId);
   });
@@ -505,7 +484,7 @@ describe('an unsettled paid call', () => {
       'a held reservation',
     );
     await wf(r.id).terminate('operator terminated the workflow');
-    expect(await reconciler().reconcileRun(tenant, r.id)).toBe('recovered');
+    expect(await checkNow(r.id)).toBe('recovered');
     const holds = (
       await db.su.query<{ state: string; reserved_micros: string }>(
         `SELECT state, reserved_micros::text FROM model_spend_reservations WHERE agent_run_id = $1`,
@@ -552,9 +531,9 @@ describe('races and stale runs', () => {
             output: 'late answer',
           });
         const results = await Promise.all([
-          reconciler().reconcileRun(tenant, runId),
-          i % 2 ? late() : reconciler().reconcileRun(tenant, runId),
-          i % 2 ? reconciler().reconcileRun(tenant, runId) : late(),
+          checkNow(runId),
+          i % 2 ? late() : checkNow(runId),
+          i % 2 ? checkNow(runId) : late(),
         ]);
         const terminal = await terminalEvents(runId);
         expect(terminal).toHaveLength(1);
@@ -618,7 +597,7 @@ describe('races and stale runs', () => {
        SELECT ${cols.map((c) => override[c] ?? c).join(', ')} FROM agent_runs WHERE id = $1`,
       [runId],
     );
-    expect(await reconciler().reconcileRun(tenant, runId)).toBe('recovered');
+    expect(await checkNow(runId)).toBe('recovered');
     expect((await run(runId)).state).toBe('failed');
     expect(await terminalEvents(runId)).toHaveLength(1);
     expect((await task(taskId)).state).toBe('running');
@@ -634,7 +613,7 @@ describe('races and stale runs', () => {
   it('a run whose task moved on ends without moving the task back', async () => {
     const { runId, taskId } = await settledRun('Moved on', 'terminated');
     await db.su.query(`UPDATE tasks SET state = 'blocked' WHERE id = $1`, [taskId]);
-    expect(await reconciler().reconcileRun(tenant, runId)).toBe('recovered');
+    expect(await checkNow(runId)).toBe('recovered');
     expect((await run(runId)).state).toBe('failed');
     expect((await task(taskId)).state).toBe('blocked');
   });
@@ -642,9 +621,9 @@ describe('races and stale runs', () => {
   it('a lease is exclusive: a concurrent pass claims nothing it already holds', async () => {
     const { runId } = await settledRun('Leased', 'missing');
     await Promise.all([
-      reconciler().runOnce({ firstCheckAfterSeconds: 0 }),
-      reconciler().runOnce({ firstCheckAfterSeconds: 0 }),
-      reconciler().runOnce({ firstCheckAfterSeconds: 0 }),
+      outcomePass({ firstCheckAfterSeconds: 0 }),
+      outcomePass({ firstCheckAfterSeconds: 0 }),
+      outcomePass({ firstCheckAfterSeconds: 0 }),
     ]);
     // Each claim of the run is one check: three concurrent passes looked at it once.
     expect((await checkRow(runId))!.checks).toBe(1);

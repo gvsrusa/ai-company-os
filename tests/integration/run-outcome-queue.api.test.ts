@@ -1,8 +1,13 @@
+import {
+  checkOutcome,
+  fenceRun,
+  makeOutcomeDue,
+  seedUndispatchedRun,
+} from '../support/run-outcomes.js';
 import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { pino } from 'pino';
-import { Client, Connection } from '@temporalio/client';
 import {
   InvitationCreated,
   RunAbandonmentReview,
@@ -11,12 +16,10 @@ import {
   type WorkQueueItem,
 } from '@aicos/contracts';
 import type { z } from 'zod';
-import { createDb, withTenantTx } from '@aicos/database';
+import { createDb } from '@aicos/database';
 import { signEnvelope } from '@aicos/agent-runtime';
 import { createActivities } from '../../apps/worker/src/activities.js';
 import { modelRegistry } from '../../apps/worker/src/models.js';
-import { RuntimeService, type Ctx } from '../../apps/api/src/runtime/runtime.service.js';
-import { RunOutcomeReconciler } from '../../apps/api/src/runtime/run-outcome.reconciler.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { pgUrl } from '../support/env.js';
 import {
@@ -58,27 +61,7 @@ const taskQueue = `test-outcome-queue-${randomUUID()}`;
 let model = new ScriptedModel(() => ({ content: 'done' }));
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const reconciler = () => api.app.get(RunOutcomeReconciler);
-const runtime = () => api.app.get(RuntimeService);
 const wf = (runId: string) => api.deps.temporal.workflow.getHandle(`agent-run-${runId}`);
-const ctx = (): Ctx => ({
-  scope: { tenantId: tenant, userId: ids.alice! },
-  correlationId: randomUUID(),
-});
-/** A reconciler whose execution service cannot be reached. */
-function unreachable() {
-  const r = new RunOutcomeReconciler(
-    api.deps.db,
-    new Client({
-      connection: Connection.lazy({ address: '127.0.0.1:1', connectTimeout: 1000 }),
-      namespace: 'aicos',
-    }),
-    pino({ level: 'silent' }),
-  );
-  r.describeTimeoutMs = 2_000;
-  return r;
-}
-
 const queue = async (who: ApiClient, t = tenant) =>
   WorkQueuePage.parse(
     (
@@ -161,10 +144,7 @@ async function readyTask(title: string) {
 /** A committed run whose hand-off is settled as started; no workflow was ever started for it. */
 async function settledRun(title: string) {
   const taskId = await readyTask(title);
-  const c = ctx();
-  const r = await withTenantTx(api.deps.db, c.scope, (trx) =>
-    runtime().createRun(trx, c, taskId, agentId),
-  );
+  const r = await seedUndispatchedRun(db, taskId, agentId, ids.alice!);
   await db.su.query(
     `UPDATE run_dispatches SET state = 'started', settled_at = now() - interval '1 hour' WHERE run_id = $1`,
     [r.id],
@@ -261,7 +241,7 @@ describe('a dispatched run seen unreachable, then reachable', () => {
     await until(async () => (await eventsOf(runId)).includes('MODEL_REQUESTED'), 'a model call');
     expect(await outcomeItems(alice, runId)).toEqual([]);
 
-    expect(await unreachable().reconcileRun(tenant, runId)).toBe('unknown');
+    expect(await checkOutcome(db, runId, 'UNREACHABLE')).toBe('unknown');
     const first = await check(runId);
     expect(first.unknown_since).toEqual(first.last_checked_at);
     let items = await outcomeItems(alice, runId);
@@ -307,7 +287,7 @@ describe('a dispatched run seen unreachable, then reachable', () => {
 
     // Repeated unknown checks: still one item, the same start, the newer check.
     await sleep(20);
-    expect(await unreachable().reconcileRun(tenant, runId)).toBe('unknown');
+    expect(await checkOutcome(db, runId, 'UNREACHABLE')).toBe('unknown');
     const second = await check(runId);
     expect(second.revision).toBeGreaterThan(first.revision);
     expect(second.unknown_since).toEqual(first.unknown_since);
@@ -322,12 +302,12 @@ describe('a dispatched run seen unreachable, then reachable', () => {
     expect(items[0]!.waitingSince).toBe(first.unknown_since!.toISOString());
 
     // The execution service answers again and the workflow is running: the item leaves.
-    expect(await reconciler().reconcileRun(tenant, runId)).toBe('running');
+    expect(await checkOutcome(db, runId)).toBe('running');
     expect(await outcomeItems(alice, runId)).toEqual([]);
     expect((await check(runId)).unknown_since).toBeNull();
 
     // A new unknown episode starts again, from its own observation.
-    expect(await unreachable().reconcileRun(tenant, runId)).toBe('unknown');
+    expect(await checkOutcome(db, runId, 'UNREACHABLE')).toBe('unknown');
     const again = await check(runId);
     expect(again.unknown_since!.getTime()).toBeGreaterThan(first.unknown_since!.getTime());
     expect((await outcomeItems(alice, runId))[0]!.outcome!.unknownSince).toBe(
@@ -340,9 +320,10 @@ describe('a dispatched run seen unreachable, then reachable', () => {
 describe('a fenced run whose outcome is unknown', () => {
   it('says the cancellation is committed, and a stale closure is still refused after a newer check', async () => {
     const s = await settledRun('Fenced and stale');
-    expect(await unreachable().reconcileRun(tenant, s.runId)).toBe('unknown');
+    expect(await checkOutcome(db, s.runId, 'UNREACHABLE')).toBe('unknown');
     expect((await outcomeItems(alice, s.runId))[0]!.outcome!.fenced).toBe(false);
-    await runtime().requestCancellation(ctx(), s.runId);
+    await fenceRun(db, alice, h, s.runId);
+    await makeOutcomeDue(db, s.runId);
     const [item, ...more] = await outcomeItems(alice, s.runId);
     expect(more).toEqual([]);
     const fenced = await runRow(s.runId);
@@ -358,7 +339,7 @@ describe('a fenced run whose outcome is unknown', () => {
     // The owner reviewed revision r; the platform looks again (r+1) before they confirm.
     const seen = (await review(s.runId)).observation!.revision;
     expect(item!.outcome!.checkRevision).toBe(seen);
-    expect(await unreachable().reconcileRun(tenant, s.runId)).toBe('unknown');
+    expect(await checkOutcome(db, s.runId, 'UNREACHABLE')).toBe('unknown');
     expect((await abandon(s.runId, seen).expect(412)).body.code).toBe('precondition_failed');
     const after = await outcomeItems(alice, s.runId);
     expect(after).toHaveLength(1);
@@ -382,8 +363,8 @@ describe('a fenced run whose outcome is unknown', () => {
     try {
       for (let i = 0; i < 2; i += 1) {
         const s = await settledRun(`Race ${i}`);
-        expect(await unreachable().reconcileRun(tenant, s.runId)).toBe('unknown');
-        await runtime().requestCancellation(ctx(), s.runId);
+        expect(await checkOutcome(db, s.runId, 'UNREACHABLE')).toBe('unknown');
+        await fenceRun(db, alice, h, s.runId);
         const [item] = await outcomeItems(alice, s.runId);
         expect(item!.outcome!.fenced).toBe(true);
         const token = signEnvelope(
@@ -421,9 +402,9 @@ describe('recovery removes the item', () => {
     });
     workflows.push(s.runId);
     await wf(s.runId).terminate('test: ended');
-    expect(await unreachable().reconcileRun(tenant, s.runId)).toBe('unknown');
+    expect(await checkOutcome(db, s.runId, 'UNREACHABLE')).toBe('unknown');
     expect(await outcomeItems(alice, s.runId)).toHaveLength(1);
-    expect(await reconciler().reconcileRun(tenant, s.runId)).toBe('recovered');
+    expect(await checkOutcome(db, s.runId)).toBe('recovered');
     expect(await outcomeItems(alice, s.runId)).toEqual([]);
     expect((await check(s.runId)).unknown_since).toBeNull();
   });
@@ -432,7 +413,7 @@ describe('recovery removes the item', () => {
 describe('the database owns unknown_since', () => {
   it('ignores a value written directly', async () => {
     const s = await settledRun('Direct write');
-    expect(await unreachable().reconcileRun(tenant, s.runId)).toBe('unknown');
+    expect(await checkOutcome(db, s.runId, 'UNREACHABLE')).toBe('unknown');
     const before = await check(s.runId);
     await db.su.query(
       `UPDATE run_outcome_checks SET unknown_since = '2000-01-01', detail = detail WHERE run_id = $1`,

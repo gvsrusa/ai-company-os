@@ -1,4 +1,5 @@
 mod manual;
+pub(crate) mod schedule;
 use super::{Tx, change::Change, ensure_company, input, query, scope, uuid_param, write};
 use crate::{
     App,

@@ -1,11 +1,11 @@
-import { startNative, stopNative } from '../support/native-api.js';
+import { planOutcomes, planRequest } from '../support/plan-handoff.js';
+import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
 import { createDecipheriv, createECDH, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { pino, type Logger } from 'pino';
+import { pino } from 'pino';
 import type { Kysely } from 'kysely';
-import { ServiceError, type Client } from '@temporalio/client';
 import {
   ExecutionPolicy,
   InvitationCreated,
@@ -17,13 +17,8 @@ import {
   PushSubscription,
   WorkQueuePage,
 } from '@aicos/contracts';
-import { createDb, withTenantTx, type DB } from '@aicos/database';
+import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
-import { PlanningService } from '../../apps/api/src/planning/planning.service.js';
-import { PlanDraftReconciler } from '../../apps/api/src/planning/plan-draft.reconciler.js';
-import { ENV, LOGGER } from '../../apps/api/src/tokens.js';
-import type { Env } from '../../apps/api/src/config/env.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
@@ -117,7 +112,7 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 async function subscribe(who: ApiClient, b: Browser, name: string, kinds: string[]) {
   const r = await who
     .post(
@@ -394,7 +389,7 @@ describe('a failure reported by the planning worker', () => {
     ]);
     expect(await deliveries(subs.alice!, ids.malformed!)).toEqual([]);
     push.seen.length = 0;
-    await sender().runOnce();
+    await sendPush();
     const [msg, ...more] = received('dave', dv);
     expect(more).toEqual([]);
     expect(msg).toEqual({
@@ -411,7 +406,7 @@ describe('a failure reported by the planning worker', () => {
     await replay((await failedEvents(ids.malformed!))[0]!.id);
     await drain();
     push.seen.length = 0;
-    await sender().runOnce();
+    await sendPush();
     expect(await deliveries(subs.dave!, ids.malformed!)).toHaveLength(1);
     expect(push.seen).toEqual([]);
   });
@@ -430,7 +425,7 @@ describe('a failure reported by the planning worker', () => {
         episode: `plan_failed:${id}:${d.planningRunId}`,
       }),
     ]);
-    await sender().runOnce();
+    await sendPush();
     expect(await deliveries(subs.dave!, id)).toEqual([expect.objectContaining({ status: 'sent' })]);
     ids.locked = id;
   });
@@ -456,20 +451,11 @@ describe('failures recorded by the API', () => {
 
   it('an inconclusive workflow check fails nothing and announces nothing', async () => {
     const id = await stranded(ids.malformed!);
-    const down = new PlanDraftReconciler(
-      api.deps.db,
-      {
-        workflow: {
-          getHandle: () => ({
-            describe: async () => {
-              throw new Error('14 UNAVAILABLE: Connection dropped');
-            },
-          }),
-        },
-      } as never,
-      pino({ level: 'silent' }),
-    );
-    expect(await down.runOnce()).toMatchObject({ claimed: 1, inconclusive: 1, failed: 0 });
+    expect(await planOutcomes(db, { TEMPORAL_ADDRESS: '127.0.0.1:1' })).toMatchObject({
+      claimed: 1,
+      inconclusive: 1,
+      failed: 0,
+    });
     expect((await getDraft(id)).status).toBe('generating');
     expect(await failedEvents(id)).toEqual([]);
     await drain();
@@ -483,7 +469,7 @@ describe('failures recorded by the API', () => {
       `UPDATE plan_drafts SET reconcile_claimed_until = now() - interval '1 second' WHERE id = $1`,
       [ids.stranded],
     );
-    expect(await api.app.get(PlanDraftReconciler).runOnce()).toMatchObject({ failed: 1 });
+    expect(await planOutcomes(db)).toMatchObject({ failed: 1 });
     const d = await getDraft(ids.stranded!);
     expect(d.status).toBe('failed');
     expect(await failedEvents(ids.stranded!)).toHaveLength(1);
@@ -498,35 +484,24 @@ describe('failures recorded by the API', () => {
         episode: `plan_failed:${d.id}:${d.planningRunId}`,
       }),
     ]);
-    await sender().runOnce();
+    await sendPush();
     expect(await deliveries(subs.dave!, ids.stranded!)).toEqual([
       expect.objectContaining({ status: 'sent' }),
     ]);
   });
 
   it('a refused dispatch: failed at hand-off, announced the same way', async () => {
-    const svc = new PlanningService(
-      api.deps.db,
-      api.app.get<Env>(ENV),
-      api.app.get<Logger>(LOGGER),
-      {
-        workflow: {
-          getHandle: (id: string) => api.deps.temporal.workflow.getHandle(id),
-          start: async () => {
-            throw new ServiceError('invalid argument', {
-              cause: Object.assign(new Error('bad request'), { code: 3 }),
-            });
-          },
-        },
-      } as unknown as Client,
+    const request = planRequest(
+      db,
+      dave,
+      native.publicUrl,
+      taskQueue,
+      objective.id,
+      { projectId: p.commerceProject, agentId: planner },
+      h,
     );
-    const ctx = { scope: { tenantId: tenant, userId: ids.dave! }, correlationId: randomUUID() };
-    const d = await withTenantTx(api.deps.db, ctx.scope, (trx) =>
-      svc.createDraft(trx, ctx, objective.id, { projectId: p.commerceProject, agentId: planner }),
-    );
-    expect(await svc.dispatch({ ...ctx, actorType: 'human' }, d.id, 'now')).toEqual({
-      state: 'refused',
-    });
+    const { draft: d } = await request.withStartReply();
+    expect(d.dispatch?.state).toBe('refused');
     expect((await getDraft(d.id)).status).toBe('failed');
     expect(await failedEvents(d.id)).toHaveLength(1);
     await drain();
@@ -586,7 +561,7 @@ describe('generate again (negative cases first)', () => {
     await replay((await failedEvents(ids.refused!))[0]!.id);
     await drain();
     push.seen.length = 0;
-    await sender().runOnce();
+    await sendPush();
     const rows = await deliveries(subs.dave!, ids.refused!);
     expect(rows).toHaveLength(before);
     // The delivery planned before the replacement is suppressed at send time.
@@ -655,7 +630,7 @@ describe('no failure alert', () => {
       .expect(200);
     expect((await failedItems(dave)).map((i) => i.record.id)).not.toContain(id);
     push.seen.length = 0;
-    await sender().runOnce();
+    await sendPush();
     expect(await deliveries(subs.dave!, id)).toEqual([
       expect.objectContaining({ status: 'skipped', reason: 'not actionable by the subscriber' }),
     ]);

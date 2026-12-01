@@ -1,4 +1,4 @@
-import { startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
 import { createDecipheriv, createECDH, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -15,7 +15,6 @@ import {
 } from '@aicos/contracts';
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 
@@ -91,7 +90,7 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 async function subscribe(
   who: ApiClient,
   b: Browser,
@@ -337,7 +336,7 @@ afterAll(async () => {
 beforeEach(async () => {
   if ((await daveState()) === 'suspended') await reinstateDave();
   await drain();
-  await sender().runOnce();
+  await sendPush();
   push.seen.length = 0;
 });
 
@@ -367,7 +366,7 @@ async function nobodyElse(id: string) {
 describe('suspension after the original push was sent', () => {
   it('owners and admins each get one takeover alert; history keeps the original initiator', async () => {
     const id = await failedByDave('Ship the invoices');
-    await sender().runOnce();
+    await sendPush();
     expect(await originals(subs.dave!, id)).toEqual([expect.objectContaining({ status: 'sent' })]);
     expect(await originals(subs.alice!, id)).toEqual([
       expect.objectContaining({ status: 'skipped', reason: 'not actionable by the subscriber' }),
@@ -377,7 +376,7 @@ describe('suspension after the original push was sent', () => {
 
     await suspendDave();
     await drain();
-    await sender().runOnce();
+    await sendPush();
     for (const [name, b, sub] of [
       ['alice', ab, subs.alice!],
       ['carol', cb, subs.carol!],
@@ -420,7 +419,7 @@ describe('suspension after the original push was sent', () => {
     );
     push.seen.length = 0;
     await drain();
-    await sender().runOnce();
+    await sendPush();
     expect(await takeovers(subs.alice!, id)).toHaveLength(1);
     expect(about('alice', ab, id)).toEqual([]);
     expect(about('carol', cb, id)).toEqual([]);
@@ -428,11 +427,11 @@ describe('suspension after the original push was sent', () => {
 
   it('a blocked task is handed over the same way', async () => {
     const id = await blockedByDave('Wait for the vendor');
-    await sender().runOnce();
+    await sendPush();
     push.seen.length = 0;
     await suspendDave();
     await drain();
-    await sender().runOnce();
+    await sendPush();
     expect(about('alice', ab, id)).toEqual([
       expect.objectContaining({ body: TAKEOVER, tag: `blocked_task:${id}` }),
     ]);
@@ -449,7 +448,7 @@ describe('suspension while the original push is still pending', () => {
     ]);
     await suspendDave();
     await drain();
-    await sender().runOnce();
+    await sendPush();
     for (const [name, b, sub] of [
       ['alice', ab, subs.alice!],
       ['carol', cb, subs.carol!],
@@ -470,12 +469,12 @@ describe('suspension while the original push is still pending', () => {
 describe('stale takeover episodes are suppressed', () => {
   it('reinstated before sending: no takeover alert; the work is Dave’s again', async () => {
     const id = await failedByDave('Rotate the logs');
-    await sender().runOnce();
+    await sendPush();
     push.seen.length = 0;
     await suspendDave();
     await drain();
     await reinstateDave();
-    await sender().runOnce();
+    await sendPush();
     for (const sub of [subs.alice!, subs.carol!])
       expect(await takeovers(sub, id)).toEqual([
         expect.objectContaining({ status: 'skipped', reason: 'not actionable by the subscriber' }),
@@ -487,12 +486,12 @@ describe('stale takeover episodes are suppressed', () => {
 
   it('unblocked before sending: nothing is sent', async () => {
     const id = await blockedByDave('Wait for legal');
-    await sender().runOnce();
+    await sendPush();
     push.seen.length = 0;
     await suspendDave();
     await drain();
     await move(alice, id, 'ready', 'legal signed off');
-    await sender().runOnce();
+    await sendPush();
     for (const sub of [subs.alice!, subs.carol!])
       expect(await takeovers(sub, id)).toEqual([expect.objectContaining({ status: 'skipped' })]);
     expect(about('alice', ab, id)).toEqual([]);
@@ -501,7 +500,7 @@ describe('stale takeover episodes are suppressed', () => {
 
   it('retried and failed differently: the takeover is stale; only the new failure is pushed', async () => {
     const id = await failedByDave('Resize the images');
-    await sender().runOnce();
+    await sendPush();
     push.seen.length = 0;
     await suspendDave();
     await drain();
@@ -509,7 +508,7 @@ describe('stale takeover episodes are suppressed', () => {
     await failedRun(id, ids.dave!, 'out of disk.');
     await failTask(id);
     await drain();
-    await sender().runOnce();
+    await sendPush();
     for (const [name, b, sub] of [
       ['alice', ab, subs.alice!],
       ['carol', cb, subs.carol!],
@@ -527,15 +526,15 @@ describe('stale takeover episodes are suppressed', () => {
 
   it('a later suspension of the same person is a new takeover', async () => {
     const id = await failedByDave('Renew the certificate');
-    await sender().runOnce();
+    await sendPush();
     await suspendDave('first');
     await drain();
-    await sender().runOnce();
+    await sendPush();
     await reinstateDave();
     push.seen.length = 0;
     await suspendDave('second');
     await drain();
-    await sender().runOnce();
+    await sendPush();
     const rows = await takeovers(subs.alice!, id);
     expect(rows.map((r) => r.status)).toEqual(['sent', 'sent']);
     expect(new Set(rows.map((r) => r.episode)).size).toBe(2);
@@ -546,7 +545,7 @@ describe('stale takeover episodes are suppressed', () => {
 describe('who is not told', () => {
   it('a person whose role could not act: nothing changed hands, so no takeover is planned', async () => {
     const id = await failedByDave('Audit the ledger');
-    await sender().runOnce();
+    await sendPush();
     const role = (r: string) =>
       db.su.query(`UPDATE memberships SET role = $3 WHERE tenant_id = $1 AND user_id = $2`, [
         tenant,

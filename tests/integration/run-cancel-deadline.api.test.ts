@@ -1,3 +1,5 @@
+import { startRuntimeApi, type RuntimeApi } from '../support/runtime-api.js';
+import { interruptAdmission } from '../support/temporal-rpc.js';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -17,14 +19,11 @@ import {
 } from '@aicos/agent-runtime';
 import { tenantSecretPrefix, type RepositoryService } from '@aicos/integrations';
 import { createDb, withTenantTx } from '@aicos/database';
-import { RuntimeService, type Ctx } from '../../apps/api/src/runtime/runtime.service.js';
-import { RunCancelReconciler } from '../../apps/api/src/runtime/run-cancel.reconciler.js';
 import { authorizeEffect } from '../../apps/worker/src/run-fence.js';
 import { workflowsPath } from '../../apps/worker/src/worker.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
-import { startNative, stopNative } from '../support/native-api.js';
-import { runNativeCancelReconcile } from '../../apps/api/src/operations/native-reconcile.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
+import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
 import { fetchHistory } from '../support/history.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { pgUrl } from '../support/env.js';
@@ -46,15 +45,15 @@ import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
  * .requestCancellation) without the after-commit delivery that would follow it.
  */
 let db: TestDatabase;
-let api: TestApi;
-let native: Awaited<ReturnType<typeof startNative>>;
-let rustAlice: ApiClient;
-const recoverNative = (namespace = 'aicos') =>
-  runNativeCancelReconcile(
-    db.runtimeUrl,
-    process.env.TEMPORAL_ADDRESS ?? '127.0.0.1:7233',
-    namespace,
-  );
+let api: RuntimeApi;
+const recoverNative = (
+  namespace = 'aicos',
+  address = process.env.TEMPORAL_ADDRESS ?? '127.0.0.1:7233',
+) =>
+  runNativeJob(db.runtimeUrl, 'reconcile-cancellations', {
+    TEMPORAL_NAMESPACE: namespace,
+    TEMPORAL_ADDRESS: address,
+  });
 let worker: TestWorker;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
@@ -102,13 +101,27 @@ function gate() {
   return { open, opened };
 }
 
-const runtime = () => api.app.get(RuntimeService);
-const reconciler = () => api.app.get(RunCancelReconciler);
-const ctx = (userId = ids.alice!): Ctx => ({
-  scope: { tenantId: tenant, userId },
-  correlationId: randomUUID(),
-});
-const wf = (runId: string) => api.deps.temporal.workflow.getHandle(`agent-run-${runId}`);
+const createPendingRun = async (task: string, agentId: string) => {
+  const workflow = await interruptAdmission(
+    db,
+    alice,
+    '/v1/tasks/' + task + '/runs',
+    { agentId },
+    h,
+    { TEMPORAL_TASK_QUEUE: taskQueue },
+  );
+  return getRun(workflow.slice('agent-run-'.length));
+};
+const requestFence = (id: string) =>
+  interruptAdmission(db, alice, '/v1/agent-runs/' + id + '/cancel', {}, h);
+const startPendingRun = async (id: string) => {
+  await db.su.query('UPDATE run_dispatches SET due_at=now() WHERE run_id=$1', [id]);
+  const pass = await runNativeJob(db.runtimeUrl, 'reconcile-dispatches', {
+    TEMPORAL_TASK_QUEUE: taskQueue,
+  });
+  expect(pass.started).toBeGreaterThan(0);
+};
+const wf = (runId: string) => api.temporal.workflow.getHandle(`agent-run-${runId}`);
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const me = async (c: ApiClient) => (await c.get('/v1/me').expect(200)).body.id as string;
 const getRun = async (id: string) =>
@@ -182,16 +195,13 @@ async function start(agentId: string, taskId?: string) {
 /** Starts a run whose time limit is `seconds` (set on the committed run before its dispatch). */
 async function startWithLimit(agentId: string, seconds: number, taskId?: string) {
   const t = taskId ?? (await readyTask(`Timed ${randomUUID().slice(0, 8)}`));
-  const c = ctx();
-  const r = await withTenantTx(api.deps.db, c.scope, (trx) =>
-    runtime().createRun(trx, c, t, agentId),
-  );
+  const r = await createPendingRun(t, agentId);
   started.push(r.id);
   await db.su.query(
     `UPDATE agent_runs SET limits = jsonb_set(limits, '{maxDurationSeconds}', to_jsonb($2::int)) WHERE id = $1`,
     [r.id, seconds],
   );
-  expect((await runtime().dispatchRun(c, r.id, 'now')).state).toBe('started');
+  await startPendingRun(r.id);
   return { run: r, taskId: t };
 }
 
@@ -252,9 +262,7 @@ const repoFor = (token: string): RepositoryService =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
-  rustAlice = client(native.publicUrl, 'alice@alpha.test');
-  api = await startApi(db, { taskQueue });
+  api = await startRuntimeApi(db, taskQueue);
   worker = await startTestWorker(db, taskQueue, (r) => route(r), { repoFor });
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -305,7 +313,6 @@ afterAll(async () => {
       .terminate('test cleanup')
       .catch(() => undefined);
   await worker?.stop();
-  await stopNative(native?.child);
   await api?.close();
   standIn?.remove();
   await db?.drop();
@@ -326,7 +333,7 @@ describe('cancellation after the workflow started (ADR-0092)', () => {
     expect((await wf(run.id).describe()).status.name).toBe('RUNNING');
 
     // The API commits the request and stops before delivering it.
-    expect(await runtime().requestCancellation(ctx(), run.id)).toEqual({ repeated: false });
+    expect(await requestFence(run.id)).toBe('agent-run-' + run.id);
     const shown = await getRun(run.id);
     expect(shown).toMatchObject({
       state: 'running',
@@ -335,7 +342,7 @@ describe('cancellation after the workflow started (ADR-0092)', () => {
     });
     expect(shown.cancelRequestedAt).not.toBeNull();
     // Not yet due: the after-commit delivery has its grace period.
-    expect((await reconciler().runOnce()).claimed).toBe(0);
+    expect((await recoverNative()).claimed).toBe(0);
 
     // A missing namespace also reports NOT_FOUND. Keep this request for the correct namespace.
     await overdue(run.id);
@@ -367,7 +374,7 @@ describe('cancellation after the workflow started (ADR-0092)', () => {
       expect.objectContaining({ from_state: 'running', to_state: 'ready', run_id: run.id }),
     ]);
     expect(await taskState(taskId)).toBe('ready');
-    expect((await reconciler().runOnce()).claimed).toBe(0);
+    expect((await recoverNative()).claimed).toBe(0);
     const audits = await q<{ action: string }>(
       `SELECT action FROM audit_events WHERE resource_id = $1 AND action LIKE 'agent_run.cancel_%' ORDER BY created_at`,
       [run.id],
@@ -387,7 +394,7 @@ describe('cancellation after the workflow started (ADR-0092)', () => {
     const { run } = await start(ids.solo!);
     await until('the model call', () => route('test:primary').calls === 1);
     const first = AgentRun.parse(
-      (await rustAlice.post(`/v1/agent-runs/${run.id}/cancel`, {}, h).expect(202)).body,
+      (await alice.post(`/v1/agent-runs/${run.id}/cancel`, {}, h).expect(202)).body,
     );
     expect(first).toMatchObject({ cancelRequestedBy: ids.alice, cancelDelivery: 'delivered' });
     const again = AgentRun.parse(
@@ -412,13 +419,13 @@ describe('cancellation after the workflow started (ADR-0092)', () => {
       [run.id],
     );
     expect(audits).toHaveLength(1);
-    await rustAlice.post(`/v1/agent-runs/${run.id}/cancel`, {}, h).expect(409);
+    await alice.post(`/v1/agent-runs/${run.id}/cancel`, {}, h).expect(409);
   });
 
   it('cancellation committed first refuses the fallback: no outbound call', async () => {
     models['test:primary'] = new Hooked(async (n) => {
       if (n === 0) {
-        await runtime().requestCancellation(ctx(), runId);
+        await requestFence(runId);
         throw new ModelError('provider unavailable', true, 'not_sent');
       }
       return { content: 'never' };
@@ -426,13 +433,10 @@ describe('cancellation after the workflow started (ADR-0092)', () => {
     models['test:backup'] = new Hooked(() => ({ content: 'never' }));
     let runId = '';
     const t = await readyTask('Cancel before fallback');
-    const c = ctx();
-    const r = await withTenantTx(api.deps.db, c.scope, (trx) =>
-      runtime().createRun(trx, c, t, ids.pair!),
-    );
+    const r = await createPendingRun(t, ids.pair!);
     runId = r.id;
     started.push(r.id);
-    await runtime().dispatchRun(c, r.id, 'now');
+    await startPendingRun(r.id);
     expect(await finished(r.id)).toMatchObject({ state: 'cancelled', outcome: 'cancelled' });
     expect(route('test:primary').calls).toBe(1);
     expect(route('test:backup').calls).toBe(0);
@@ -451,17 +455,14 @@ describe('cancellation after the workflow started (ADR-0092)', () => {
     });
     models['test:backup'] = new Hooked(async () => {
       // The call is already authorized and sent when the cancellation commits.
-      await runtime().requestCancellation(ctx(), runId);
+      await requestFence(runId);
       return { content: 'Finished the work.', promptTokens: 300, completionTokens: 40 };
     });
     const t = await readyTask('Cancel during fallback');
-    const c = ctx();
-    const r = await withTenantTx(api.deps.db, c.scope, (trx) =>
-      runtime().createRun(trx, c, t, ids.pair!),
-    );
+    const r = await createPendingRun(t, ids.pair!);
     runId = r.id;
     started.push(r.id);
-    await runtime().dispatchRun(c, r.id, 'now');
+    await startPendingRun(r.id);
     const done = await finished(r.id);
     expect(done).toMatchObject({ state: 'cancelled', outcome: 'cancelled' });
     expect(done.failureReason).toMatch(/cancelled by a person; the run had reached completed/);
@@ -482,10 +483,7 @@ describe('cancellation after the workflow started (ADR-0092)', () => {
     try {
       const live = async () => {
         const t = await readyTask(`Fence ${randomUUID().slice(0, 6)}`);
-        const c = ctx();
-        const r = await withTenantTx(api.deps.db, c.scope, (trx) =>
-          runtime().createRun(trx, c, t, ids.solo!),
-        );
+        const r = await createPendingRun(t, ids.solo!);
         await q(`UPDATE agent_runs SET state = 'running', started_at = now() WHERE id = $1`, [
           r.id,
         ]);
@@ -493,7 +491,7 @@ describe('cancellation after the workflow started (ADR-0092)', () => {
       };
       // Cancellation first: the publication is refused before any repository write.
       const a = await live();
-      await runtime().requestCancellation(ctx(), a.runId);
+      await requestFence(a.runId);
       await expect(
         authorizeEffect(wdb, a.env, { kind: 'publication', seq: 30, name: 'pull_request' }),
       ).rejects.toMatchObject({ type: 'RunCancelRequested' });
@@ -508,7 +506,7 @@ describe('cancellation after the workflow started (ADR-0092)', () => {
       expect(
         await authorizeEffect(wdb, b.env, { kind: 'publication', seq: 30, name: 'pull_request' }),
       ).toBe('authorized');
-      await runtime().requestCancellation(ctx(), b.runId);
+      await requestFence(b.runId);
       expect(
         await authorizeEffect(wdb, b.env, { kind: 'publication', seq: 30, name: 'pull_request' }),
       ).toBe('existing');
@@ -522,7 +520,7 @@ describe('cancellation after the workflow started (ADR-0092)', () => {
         const r = await live();
         const [auth, cancel] = await Promise.allSettled([
           authorizeEffect(wdb, r.env, { kind: 'publication', seq: 30, name: 'pull_request' }),
-          runtime().requestCancellation(ctx(), r.runId),
+          requestFence(r.runId),
         ]);
         expect(cancel.status).toBe('fulfilled');
         const [row] = await effects(r.runId);
@@ -554,32 +552,28 @@ describe('cancellation after the workflow started (ADR-0092)', () => {
     });
     const { run, taskId } = await start(ids.solo!);
     await until('the model call', () => route('test:primary').calls === 1);
-    const client = api.deps.temporal.workflow;
-    const real = client.getHandle.bind(client);
-    // The execution service is unreachable for the API (the worker keeps its own connection).
-    client.getHandle = ((id: string) => ({
-      ...real(id),
-      cancel: () =>
-        Promise.reject(new Error('14 UNAVAILABLE: connect ECONNREFUSED 127.0.0.1:7233')),
-    })) as typeof client.getHandle;
+    const down = await startNative(db.runtimeUrl, {
+      TEMPORAL_ADDRESS: '127.0.0.1:1',
+    });
     try {
       const r = AgentRun.parse(
-        (await alice.post(`/v1/agent-runs/${run.id}/cancel`, {}, h).expect(202)).body,
+        (await alice.at(down.publicUrl).post(`/v1/agent-runs/${run.id}/cancel`, {}, h).expect(202))
+          .body,
       );
       expect(r).toMatchObject({ state: 'running', cancelDelivery: 'pending' });
       expect(await cancellation(run.id)).toMatchObject({
         state: 'pending',
         attempts: 1,
-        last_error: expect.stringMatching(/UNAVAILABLE/),
+        last_error: expect.stringMatching(/connect|unavailable|transport/i),
       });
       await overdue(run.id);
-      expect(await reconciler().runOnce()).toMatchObject({ claimed: 1, pending: 1 });
+      expect(await recoverNative('aicos', '127.0.0.1:1')).toMatchObject({ claimed: 1, pending: 1 });
       expect(await cancellation(run.id)).toMatchObject({ state: 'pending', attempts: 2 });
       g.open();
       // Never delivered by Temporal: the committed request decides at the next effect.
       expect(await finished(run.id)).toMatchObject({ state: 'cancelled', outcome: 'cancelled' });
     } finally {
-      client.getHandle = real;
+      await stopNative(down.child);
     }
     const ev = await eventsOf(run.id);
     expect(count(ev, 'RUN_CANCELLED')).toBe(1);
@@ -627,22 +621,22 @@ describe('cancellation after the workflow started (ADR-0092)', () => {
     });
     const { run } = await start(ids.solo!);
     await until('the model call', () => route('test:primary').calls === 1);
-    await client(native.publicUrl, 'bob@beta.test')
+    await client(api.server, 'bob@beta.test')
       .post(`/v1/agent-runs/${run.id}/cancel`, {}, bh)
       .expect(404);
-    await client(native.publicUrl, 'bob@beta.test')
+    await client(api.server, 'bob@beta.test')
       .post(`/v1/agent-runs/${run.id}/cancel`, {}, h)
       .expect(404);
-    await client(native.publicUrl, 'carol@alpha.test')
+    await client(api.server, 'carol@alpha.test')
       .post(`/v1/agent-runs/${run.id}/cancel`, {}, h)
       .expect(403);
     expect((await getRun(run.id)).cancelRequestedAt).toBeNull();
     expect(await cancellation(run.id)).toBeUndefined();
     // Records of this tenant stay invisible from another tenant (RLS).
-    await rustAlice.post(`/v1/agent-runs/${run.id}/cancel`, {}, h).expect(202);
+    await alice.post(`/v1/agent-runs/${run.id}/cancel`, {}, h).expect(202);
     const bobId = await me(bob);
     const seen = await withTenantTx(
-      api.deps.db,
+      api.storage,
       { tenantId: bh['X-Tenant-Id']!, userId: bobId },
       async (trx) => ({
         cancellations: await trx.selectFrom('run_cancellations').select('run_id').execute(),
@@ -663,10 +657,7 @@ describe('the run deadline before every effect (ADR-0092)', () => {
         : { content: 'never' },
     );
     const t = await readyTask('Two tools');
-    const c = ctx();
-    const r = await withTenantTx(api.deps.db, c.scope, (trx) =>
-      runtime().createRun(trx, c, t, ids.solo!),
-    );
+    const r = await createPendingRun(t, ids.solo!);
     started.push(r.id);
     await q(
       `UPDATE agent_runs SET limits = jsonb_set(limits, '{maxDurationSeconds}', '3') WHERE id = $1`,
@@ -682,7 +673,7 @@ describe('the run deadline before every effect (ADR-0092)', () => {
          SELECT tenant_id, company_id, id, 12, 'TOOL_SUCCEEDED', '{}'::jsonb FROM agent_runs WHERE id = $1`,
         [r.id],
       );
-      await runtime().dispatchRun(c, r.id, 'now');
+      await startPendingRun(r.id);
       // Its authorization is committed on its own, before the tool runs.
       await until('the first tool', async () => (await effects(r.id)).length === 1);
       const [{ deadline }] = (await q<{ deadline: Date }>(

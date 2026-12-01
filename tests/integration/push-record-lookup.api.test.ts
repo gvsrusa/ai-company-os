@@ -1,4 +1,4 @@
-import { startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
 import { createECDH } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { pino } from 'pino';
@@ -13,8 +13,7 @@ import {
 } from '@aicos/contracts';
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
-import { WorkQueueService } from '../../apps/api/src/operations/work-queue.service.js';
+import { WorkQueueService } from '../reference-api/src/operations/work-queue.service.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { browser, startPushReceiver, type PushReceiver } from '../support/push-receiver.js';
@@ -56,7 +55,7 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 
 async function subscribe(name: string, headers = h) {
   const r = await dave
@@ -247,7 +246,7 @@ describe('an eligible record past position 2,000', () => {
       link: { resource: 'task', id: s.task, tab: null, anchor: null },
     });
 
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, sent: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, sent: 1 });
     expect(await rows(s.sub)).toEqual([{ status: 'sent', reason: null, attempts: 1 }]);
     expect(hits(s.name)).toHaveLength(1);
     expect(PushPayload.parse(dv.decrypt(hits(s.name)[0]!.body))).toEqual({
@@ -257,7 +256,7 @@ describe('an eligible record past position 2,000', () => {
       tag: `task_review:${s.task}`,
     });
     // Nothing more goes out for it.
-    expect(await sender().runOnce()).toMatchObject({ claimed: 0 });
+    expect(await sendPush()).toMatchObject({ claimed: 0 });
     expect(hits(s.name)).toHaveLength(1);
   });
 });
@@ -266,13 +265,13 @@ describe('during a retry’s backoff, the record check stops it (zero further at
   async function backedOff(title: string) {
     const s = await scenario(title);
     push.respond(s.name, { status: 429 });
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, retried: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, retried: 1 });
     expect(hits(s.name)).toHaveLength(1);
     return s;
   }
   async function stopped(s: { name: string; sub: string }, reason: string) {
     await due(s.sub);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, skipped: 1, sent: 0 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, skipped: 1, sent: 0 });
     expect(await rows(s.sub)).toEqual([{ status: 'skipped', reason, attempts: 1 }]);
     expect(hits(s.name)).toHaveLength(1);
   }
@@ -348,7 +347,7 @@ describe('tenant isolation', () => {
        VALUES ($1, $2, $3, 'task_review', 'task', $4, $5, $6)`,
       [other, sub, otherCompany, s.task, episode, event],
     );
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, skipped: 1, sent: 0 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, skipped: 1, sent: 0 });
     expect(await rows(sub)).toEqual([
       { status: 'skipped', reason: 'not actionable by the subscriber', attempts: 0 },
     ]);

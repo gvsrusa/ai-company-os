@@ -11,9 +11,8 @@ import {
 } from '@aicos/contracts';
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
 import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import {
   browser,
@@ -56,7 +55,7 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 
 async function subscribe(name: string, who: ApiClient = dave, headers = h) {
   const r = await who
@@ -165,7 +164,7 @@ describe('recent deliveries of one browser (ADR-0150)', () => {
     const sub = await subscribe('retry');
     push.respond('retry', { status: 429, headers: { 'retry-after': '120' } });
     await reviewForDave('Ship the invoices');
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, retried: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, retried: 1 });
     const mid = await history(sub);
     expect(mid.items).toHaveLength(1);
     expect(mid.items[0]).toMatchObject({
@@ -176,7 +175,7 @@ describe('recent deliveries of one browser (ADR-0150)', () => {
     });
     expect(mid.items[0]!.nextRetryAt).not.toBeNull();
     await db.su.query(`UPDATE push_deliveries SET not_before = now() - interval '1 second'`);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, sent: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, sent: 1 });
     const done = await history(sub);
     expect(done.items).toHaveLength(1);
     expect(done.items[0]).toMatchObject({
@@ -201,9 +200,9 @@ describe('recent deliveries of one browser (ADR-0150)', () => {
     const sub = await subscribe('moved');
     const task = await reviewForDave('Rotate the keys');
     await db.su.query(`UPDATE tasks SET reviewer_user_id = $2 WHERE id = $1`, [task, aliceId]);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, skipped: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, skipped: 1 });
     await reviewForDave('Unrelated review');
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, sent: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, sent: 1 });
     const list = PushSubscriptionList.parse(
       (await dave.get('/v1/me/push-subscriptions', h).expect(200)).body,
     );
@@ -285,7 +284,7 @@ describe('recent deliveries of one browser (ADR-0150)', () => {
     const gone = await subscribe('gone');
     push.respond('gone', { status: 410 });
     await reviewForDave('Close the quarter');
-    expect(await sender().runOnce()).toMatchObject({ claimed: 2, gone: 1, sent: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 2, gone: 1, sent: 1 });
     await dave.get(`/v1/me/push-subscriptions/${gone}/deliveries`, h).expect(404);
     expect((await history(revoked)).items).toHaveLength(1);
     await dave.delete(`/v1/me/push-subscriptions/${revoked}`, h).expect(204);
@@ -298,7 +297,7 @@ describe('isolation', () => {
   it('a teammate, another tenant and a suspended member get 404', async () => {
     const sub = await subscribe('private');
     await reviewForDave('Private review');
-    await sender().runOnce();
+    await sendPush();
     expect((await history(sub)).items).toHaveLength(1);
     // A teammate (the owner) in the same tenant asking for Dave's device id.
     await alice.get(`/v1/me/push-subscriptions/${sub}/deliveries`, h).expect(404);

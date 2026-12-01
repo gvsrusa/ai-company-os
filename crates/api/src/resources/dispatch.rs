@@ -132,7 +132,7 @@ impl Dispatcher<'_> {
 
 #[derive(Default, Serialize)]
 pub(crate) struct Pass {
-    claimed: usize,
+    pub(crate) claimed: usize,
     started: usize,
     refused: usize,
     pending: usize,

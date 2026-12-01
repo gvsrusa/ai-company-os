@@ -1,11 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import type { Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createMgmtServer } from '../../apps/api/src/health/mgmt-server.js';
-import { DURATION_BUCKETS } from '../../apps/api/src/health/metrics.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
+import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
 
 /**
  * NFR-008: `GET /metrics` on the management port in the Prometheus text format: request counts
@@ -13,14 +10,15 @@ import { createTenant, startApi, type ApiClient, type TestApi } from '../support
  * backlog and the platform loops' last successful pass. Never on the public API port.
  */
 let db: TestDatabase;
-let api: TestApi;
+// Stable boundaries of the exported Prometheus histogram.
+const DURATION_BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10];
+let api: Awaited<ReturnType<typeof startNative>>;
+let anon: ApiClient;
 let alice: ApiClient;
 let tenant: string;
-let mgmt: Server;
-let mgmtUrl: string;
 
 async function scrape() {
-  const res = await fetch(`${mgmtUrl}/metrics`);
+  const res = await fetch(`${api.managementUrl}/metrics`);
   return { status: res.status, type: res.headers.get('content-type'), text: await res.text() };
 }
 
@@ -32,17 +30,14 @@ function sample(text: string, series: string): number | undefined {
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db);
-  alice = await api.as('alice@alpha.test');
+  api = await startNative(db.runtimeUrl);
+  alice = client(api.publicUrl, 'alice@alpha.test');
+  anon = client(api.publicUrl);
   tenant = await createTenant(alice, 'metrics-tenant');
-  mgmt = createMgmtServer(api.deps.db, { metrics: api.deps.metrics! });
-  await new Promise<void>((r) => mgmt.listen(0, '127.0.0.1', r));
-  mgmtUrl = `http://127.0.0.1:${(mgmt.address() as AddressInfo).port}`;
 }, 60_000);
 
 afterAll(async () => {
-  await new Promise((r) => mgmt?.close(r));
-  await api?.close();
+  await stopNative(api?.child);
   await db?.drop();
 });
 
@@ -55,9 +50,9 @@ describe('management /metrics (NFR-008)', () => {
     const base4 = sample(before.text, series('4xx')) ?? 0;
     // Three different ids, one template: 404 for unknown companies in this tenant.
     for (let i = 0; i < 3; i++) await alice.get(`/v1/companies/${randomUUID()}`, h).expect(404);
-    await api.anon.get('/no/such/path').expect(404);
-    await api.anon.get(`/no/such/${randomUUID()}`).expect(404);
-    await api.anon.get('/health/live').expect(200);
+    await anon.get('/no/such/path').expect(404);
+    await anon.get(`/no/such/${randomUUID()}`).expect(404);
+    await anon.get('/health/live').expect(200);
 
     const m = await scrape();
     expect(m.status).toBe(200);
@@ -180,27 +175,15 @@ describe('management /metrics (NFR-008)', () => {
   });
 
   it('records the reconciliation scheduler pass as its heartbeat', async () => {
-    const { ReconciliationScheduler } =
-      await import('../../apps/api/src/operations/reconciliation.scheduler.js');
-    await api.app.get(ReconciliationScheduler).runOnce();
+    await runNativeJob(db.runtimeUrl, ['run-job', 'reconciliation']);
     const { text } = await scrape();
     const at = sample(text, 'reconciliation_scheduler_last_success_timestamp_seconds')!;
     expect(Math.abs(at - Date.now() / 1000)).toBeLessThan(30);
   });
 
   it('is served on the management port only, never on the public API port', async () => {
-    await api.anon.get('/metrics').expect(404);
+    await anon.get('/metrics').expect(404);
     await alice.get('/metrics').expect(404);
-    const bare = createMgmtServer(api.deps.db);
-    await new Promise<void>((r) => bare.listen(0, '127.0.0.1', r));
-    try {
-      const port = (bare.address() as AddressInfo).port;
-      expect((await fetch(`http://127.0.0.1:${port}/metrics`)).status).toBe(404);
-      expect((await fetch(`http://127.0.0.1:${port}/metrics`, { method: 'POST' })).status).toBe(
-        405,
-      );
-    } finally {
-      await new Promise((r) => bare.close(r));
-    }
+    expect((await fetch(`${api.managementUrl}/metrics`, { method: 'POST' })).status).toBe(405);
   });
 });

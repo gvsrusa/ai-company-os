@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Invitation, InvitationCreated, InvitationList } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 
 /**
  * ADR-0150 "Outstanding invitations": open, unexpired invitations are filtered in SQL before the
@@ -11,7 +12,7 @@ import { createTenant, startApi, type ApiClient, type TestApi } from '../support
  * effective outcome and the membership and audit trail agree. Real PostgreSQL and Keycloak.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // joins as a member
 let dave: ApiClient;
@@ -38,7 +39,7 @@ const userId = async (c: ApiClient) => (await c.get('/v1/me').expect(200)).body.
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db);
+  api = await startRustApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');

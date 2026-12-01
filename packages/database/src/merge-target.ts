@@ -46,6 +46,7 @@ export interface ImpactSnapshot {
   headSha: string;
   interfaces: {
     interfaceId: string;
+    sourcePath: string | null;
     baselineVersionId: string | null;
     baselineDigest: string | null;
     consumers: string[];
@@ -63,8 +64,22 @@ const consumerKey = (c: {
   semanticVersion: string;
 }) => `${c.consumerApplicationId}|${c.environment}|${c.semanticVersion}`;
 
-export const snapshotDigest = (s: ImpactSnapshot) =>
-  `sha256:${createHash('sha256').update(canonicalJson(s)).digest('hex')}`;
+/** A binding names the immutable check. Compare its saved source path with the current
+ * registration separately to keep the evidence digest used by outstanding approvals. */
+export const snapshotDigest = (s: ImpactSnapshot) => {
+  const interfaces = s.interfaces.map(
+    ({ interfaceId, baselineVersionId, baselineDigest, consumers, versions }) => ({
+      interfaceId,
+      baselineVersionId,
+      baselineDigest,
+      consumers,
+      versions,
+    }),
+  );
+  return `sha256:${createHash('sha256')
+    .update(canonicalJson({ headSha: s.headSha, interfaces }))
+    .digest('hex')}`;
+};
 
 const sortSnapshot = (s: ImpactSnapshot): ImpactSnapshot => ({
   headSha: s.headSha,
@@ -154,6 +169,7 @@ export function recordedSnapshot(row: CheckRow): ImpactSnapshot {
       const interfaceId = str(r.interfaceId, 'interfaceId');
       return {
         interfaceId,
+        sourcePath: typeof r.sourcePath === 'string' ? r.sourcePath : null,
         baselineVersionId: strOrNull(r.baselineVersionId, 'baselineVersionId'),
         baselineDigest: strOrNull(r.baselineDigest, 'baselineDigest'),
         consumers: (r.consumers as Record<string, unknown>[]).map((c) =>
@@ -200,7 +216,7 @@ export async function liveSnapshot(
     : [];
   const latest = new Map(versions.map((v) => [v.interface_id, v]));
   const interfaces: ImpactSnapshot['interfaces'] = [];
-  for (const id of ids) {
+  for (const { id, source_path } of ifaces) {
     const edges = await knownConsumerEdges(trx, id);
     const v = latest.get(id);
     const matter = versionIdsThatMatter(v?.id ?? null, edges);
@@ -213,6 +229,7 @@ export async function liveSnapshot(
       : [];
     interfaces.push({
       interfaceId: id,
+      sourcePath: source_path,
       baselineVersionId: v?.id ?? null,
       baselineDigest: v?.contract_digest ?? null,
       versions: digests.map((m) => ({ versionId: m.id, digest: m.contract_digest })),
@@ -235,9 +252,13 @@ export function snapshotStaleReasons(
 ): ImpactStaleReason[] {
   const out: ImpactStaleReason[] = [];
   if (then.headSha !== now.headSha) out.push('head_changed');
-  const a = then.interfaces.map((i) => i.interfaceId);
-  const b = now.interfaces.map((i) => i.interfaceId);
-  if (a.length !== b.length || a.some((id, k) => id !== b[k])) out.push('interfaces_changed');
+  const a = then.interfaces;
+  const b = now.interfaces;
+  if (
+    a.length !== b.length ||
+    a.some((i, k) => i.interfaceId !== b[k]?.interfaceId || i.sourcePath !== b[k]?.sourcePath)
+  )
+    out.push('interfaces_changed');
   const byId = new Map(now.interfaces.map((i) => [i.interfaceId, i]));
   let baseline = false;
   let consumers = false;

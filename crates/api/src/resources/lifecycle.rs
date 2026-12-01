@@ -1,6 +1,6 @@
 //! Deprecation, retirement and consumer migration plans for published interface versions.
 mod completion;
-mod proposals;
+pub(super) mod proposals;
 use super::*;
 use crate::tenants::issue;
 use axum::{

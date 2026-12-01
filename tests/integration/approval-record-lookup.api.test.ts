@@ -1,4 +1,4 @@
-import { startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
 import { createECDH, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { pino, type Logger } from 'pino';
@@ -15,13 +15,13 @@ import {
 import { createDb, type DB } from '@aicos/database';
 import type { Role } from '@aicos/domain';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
-import { WorkQueueService } from '../../apps/api/src/operations/work-queue.service.js';
-import { OperationsService } from '../../apps/api/src/operations/operations.service.js';
-import { ApprovalsService } from '../../apps/api/src/approvals/approvals.service.js';
-import { DeploymentVerificationService } from '../../apps/api/src/releases/verification.service.js';
-import { DB as DB_TOKEN, ENV } from '../../apps/api/src/tokens.js';
-import type { Env } from '../../apps/api/src/config/env.js';
+import { PushSender } from '../reference-api/src/notifications/push.sender.js';
+import { WorkQueueService } from '../reference-api/src/operations/work-queue.service.js';
+import { OperationsService } from '../reference-api/src/operations/operations.service.js';
+import { ApprovalsService } from '../reference-api/src/approvals/approvals.service.js';
+import { DeploymentVerificationService } from '../reference-api/src/releases/verification.service.js';
+import { DB as DB_TOKEN, ENV } from '../reference-api/src/tokens.js';
+import type { Env } from '../reference-api/src/config/env.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
@@ -66,7 +66,7 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 
 async function subscribe(who: ApiClient, name: string, b: ReturnType<typeof browser>, t = h) {
   const sub = PushSubscription.parse(
@@ -436,13 +436,13 @@ describe('during a retry’s backoff the send-time check stops it (zero further 
     const id = await gated(ids.dave);
     await drain();
     push.respond(s.name, { status: 429 });
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, retried: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, retried: 1 });
     expect(hits(s.name)).toHaveLength(1);
     return id;
   }
   async function stopped(reason: string) {
     await due(s.sub);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, skipped: 1, sent: 0 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, skipped: 1, sent: 0 });
     expect(await rows(s.sub)).toEqual([{ status: 'skipped', reason, attempts: 1 }]);
     expect(hits(s.name)).toHaveLength(1);
   }
@@ -497,7 +497,7 @@ describe('during a retry’s backoff the send-time check stops it (zero further 
   it('the requester is never sent their own request; an eligible approver is, once', async () => {
     const id = await gated(ids.carol);
     await drain();
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, skipped: 1, sent: 0 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, skipped: 1, sent: 0 });
     expect(await rows(s.sub)).toEqual([
       { status: 'skipped', reason: 'not actionable by the subscriber', attempts: 0 },
     ]);
@@ -511,7 +511,7 @@ describe('during a retry’s backoff the send-time check stops it (zero further 
     const sub = await subscribe(alice, name, browsers.alice, { 'X-Tenant-Id': solo });
     const id = await gated(ids.alice, solo, soloCompany);
     await drain();
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, sent: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, sent: 1 });
     expect(await rows(sub)).toEqual([{ status: 'sent', reason: null, attempts: 1 }]);
     expect(PushPayload.parse(browsers.alice.decrypt(hits(name)[0]!.body)).url).toBe(
       `/t/${solo}/approvals/${id}`,
@@ -537,7 +537,7 @@ describe('during a retry’s backoff the send-time check stops it (zero further 
        VALUES ($1, $2, $3, 'approval', 'approval_request', $4, $5, $6)`,
       [solo, sub, soloCompany, id, `approval_request:${id}`, event],
     );
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, skipped: 1, sent: 0 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, skipped: 1, sent: 0 });
     expect(hits(name)).toHaveLength(0);
   });
 });

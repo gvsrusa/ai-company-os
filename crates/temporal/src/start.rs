@@ -115,6 +115,13 @@ impl ExecutionService {
     }
 
     pub async fn workflow_exists(&self, workflow: &str) -> anyhow::Result<bool> {
+        Ok(self.describe_workflow(workflow).await?.is_some())
+    }
+
+    pub async fn describe_workflow(
+        &self,
+        workflow: &str,
+    ) -> anyhow::Result<Option<(&'static str, Option<std::time::SystemTime>)>> {
         tokio::time::timeout(Duration::from_secs(10), async {
             let client = self.client.get_or_try_init(connect).await?;
             match client
@@ -122,9 +129,24 @@ impl ExecutionService {
                 .describe(Default::default())
                 .await
             {
-                Ok(_) => Ok(true),
+                Ok(description) => {
+                    use temporalio_client::WorkflowExecutionStatus::*;
+                    let status = match description.status() {
+                        Running => "RUNNING",
+                        Completed => "COMPLETED",
+                        Failed => "FAILED",
+                        Canceled => "CANCELLED",
+                        Terminated => "TERMINATED",
+                        TimedOut => "TIMED_OUT",
+                        ContinuedAsNew => "CONTINUED_AS_NEW",
+                        Paused => "PAUSED",
+                        Unspecified => "UNSPECIFIED",
+                        _ => "UNKNOWN",
+                    };
+                    Ok(Some((status, description.close_time())))
+                }
                 Err(WorkflowInteractionError::NotFound(s)) if super::workflow_missing(&s) => {
-                    Ok(false)
+                    Ok(None)
                 }
                 Err(e) => Err(e.into()),
             }

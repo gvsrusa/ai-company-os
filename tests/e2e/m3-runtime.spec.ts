@@ -1,3 +1,4 @@
+import { atApp } from './origins.js';
 import { expect, test, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
@@ -32,7 +33,7 @@ test('M3: an AI employee runs a bounded task with a real model; a person accepts
   await page.fill('#username', 'alice@alpha.test');
   await page.fill('#password', 'dev-only-Password1!');
   await page.click('#kc-login');
-  await expect(page).toHaveURL(/localhost:3000\//);
+  await expect(page).toHaveURL(atApp);
   const more = page.getByText('Create another organization');
   if (await more.isVisible()) await more.click();
   await page.getByLabel('Organization name').fill(`Runtime ${run}`);

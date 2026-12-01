@@ -16,6 +16,17 @@
       "cache": false,
       "passThroughEnv": ["AICOS_NODE_BINDING"],
       "outputs": ["dist/**"]
+    },
+    "@aicos/api#build": {
+      "dependsOn": ["^build"],
+      "cache": false,
+      "passThroughEnv": ["AICOS_API_BIN", "CARGO_TARGET_DIR"],
+      "outputs": ["dist/aicos-api"]
+    },
+    "@aicos/api#dev": {
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": ["AICOS_API_BIN", "CARGO_TARGET_DIR"]
     }
   },
   "globalDependencies": [".env"]

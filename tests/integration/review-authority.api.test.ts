@@ -1,4 +1,4 @@
-import { startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
 import { createECDH, randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -16,7 +16,6 @@ import {
 } from '@aicos/contracts';
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 
@@ -52,7 +51,7 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 
 async function subscribe(who: ApiClient, path: string) {
   const ecdh = createECDH('prime256v1');
@@ -234,7 +233,7 @@ describe('a one-person organization (ADR-0061 sole reviewer)', () => {
     });
 
     await drain();
-    expect((await sender().runOnce()).sent).toBe(1);
+    expect((await sendPush()).sent).toBe(1);
     expect(push.seen.filter((p) => p.startsWith('/alice'))).toHaveLength(1);
     expect(await delivery(ids.aliceSub!, t)).toEqual([expect.objectContaining({ status: 'sent' })]);
     // The auditor is planned for and skipped: never a reviewer.
@@ -274,7 +273,7 @@ describe('with a second member who may review', () => {
     ids.daveSub = await subscribe(dave, 'dave');
     // Send whatever the earlier tests left planned, so each test below counts only its own.
     await drain();
-    await sender().runOnce();
+    await sendPush();
     push.seen.length = 0;
   });
 
@@ -287,7 +286,7 @@ describe('with a second member who may review', () => {
     expect(await dashboardReview(dave, t)).toMatchObject({ canReview: true });
 
     await drain();
-    expect((await sender().runOnce()).sent).toBe(1);
+    expect((await sendPush()).sent).toBe(1);
     expect(await delivery(ids.aliceSub!, t)).toEqual([
       expect.objectContaining({ status: 'skipped', reason: 'not actionable by the subscriber' }),
     ]);
@@ -307,7 +306,7 @@ describe('with a second member who may review', () => {
     try {
       // Nobody else may review now: the founder is the sole reviewer again.
       expect(await queued(alice, t)).toBeDefined();
-      expect((await sender().runOnce()).sent).toBe(1);
+      expect((await sendPush()).sent).toBe(1);
       expect(await delivery(ids.daveSub!, t)).toEqual([
         expect.objectContaining({ status: 'skipped', reason: 'not an active member' }),
       ]);

@@ -2,7 +2,8 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { InvitationCreated, InvitationList, MemberList } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 
 /**
  * ADR-0154: a suspended member who opens a valid invitation gets the same unavailable answer as
@@ -13,7 +14,7 @@ import { createTenant, startApi, type ApiClient, type TestApi } from '../support
  * (Redemption is rate limited per person, so this file keeps each person's attempts few.)
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient;
 let dave: ApiClient;
@@ -71,7 +72,7 @@ const suspend = async (t: string, userId: string, version: number) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db);
+  api = await startRustApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');

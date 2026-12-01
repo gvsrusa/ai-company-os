@@ -1,8 +1,6 @@
 import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { WorkflowNotFoundError } from '@temporalio/client';
-import type { Logger } from 'pino';
 import { ModelError, type ModelRequest, type ModelResponse } from '@aicos/agent-runtime';
 import {
   ExecutionPolicy,
@@ -14,11 +12,7 @@ import {
   PlanDraftLaunchView,
   Project,
 } from '@aicos/contracts';
-import {
-  PlanDraftReconciler,
-  runNativePlanReconcile,
-} from '../../apps/api/src/planning/plan-draft.reconciler.js';
-import { LOGGER } from '../../apps/api/src/tokens.js';
+import { observingPlanOutcome, planOutcomes } from '../support/plan-handoff.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
@@ -104,14 +98,7 @@ async function usage(m: string) {
   return u.items.find((i) => i.projectId === p.commerceProject)!;
 }
 const nativePass = (namespace = api.deps.env.TEMPORAL_NAMESPACE) =>
-  runNativePlanReconcile(db.runtimeUrl, api.deps.env.TEMPORAL_ADDRESS, namespace);
-/** A reconciler whose Temporal lookup is replaced (unavailable, or racing a completion). */
-const reconcilerWith = (describe: () => Promise<unknown>) =>
-  new PlanDraftReconciler(
-    api.deps.db,
-    { workflow: { getHandle: () => ({ describe }) } } as never,
-    api.app.get<Logger>(LOGGER),
-  );
+  planOutcomes(db, { TEMPORAL_NAMESPACE: namespace });
 /**
  * A draft the API recorded as generating whose workflow never started (the API stopped between
  * the two), with its dispatch deadline `deadlineSeconds` from now.
@@ -328,29 +315,31 @@ describe('stranded plan drafts get a definitive outcome', () => {
 
   it('a late completion racing reconciliation survives as ready', async () => {
     const s = await stranded(base);
-    const racing = reconcilerWith(async () => {
-      // The worker records its result while the reconciler looks the workflow up.
-      await db.su.query(
-        `UPDATE plan_drafts SET status = 'ready', usage_measured = true, generated_at = now()
+    const racing = () =>
+      observingPlanOutcome(db, async () => {
+        // The worker records its result while the reconciler looks the workflow up.
+        await db.su.query(
+          `UPDATE plan_drafts SET status = 'ready', usage_measured = true, generated_at = now()
           WHERE id = $1`,
-        [s.id],
-      );
-      throw new WorkflowNotFoundError('not found', `plan-draft-${s.planning_run_id}`, undefined);
-    });
-    expect(await racing.runOnce()).toMatchObject({ claimed: 1, failed: 0, skipped: 1 });
+          [s.id],
+        );
+        return 5;
+      });
+    expect(await racing()).toMatchObject({ claimed: 1, failed: 0, skipped: 1 });
     expect(await getDraft(s.id)).toMatchObject({ status: 'ready', failureReason: null });
   });
 
   it('a superseded claim cannot fail the draft or append a failure audit', async () => {
     const s = await stranded(base);
-    const racing = reconcilerWith(async () => {
-      await db.su.query(
-        'UPDATE plan_drafts SET reconcile_claim_token = gen_random_uuid() WHERE id = $1',
-        [s.id],
-      );
-      throw new WorkflowNotFoundError('not found', `plan-draft-${s.planning_run_id}`, undefined);
-    });
-    expect(await racing.runOnce()).toEqual({ claimed: 1, failed: 0, skipped: 1, inconclusive: 0 });
+    const racing = () =>
+      observingPlanOutcome(db, async () => {
+        await db.su.query(
+          'UPDATE plan_drafts SET reconcile_claim_token = gen_random_uuid() WHERE id = $1',
+          [s.id],
+        );
+        return 5;
+      });
+    expect(await racing()).toEqual({ claimed: 1, failed: 0, skipped: 1, inconclusive: 0 });
     expect((await getDraft(s.id)).status).toBe('generating');
     expect(
       (
@@ -402,10 +391,11 @@ describe('stranded plan drafts get a definitive outcome', () => {
   it('Temporal unavailable: inconclusive, the draft is unchanged and retried after the lease', async () => {
     const s = await stranded(base);
     const before = await getDraft(s.id);
-    const down = reconcilerWith(async () => {
-      throw new Error('14 UNAVAILABLE: No connection established');
+    expect(await planOutcomes(db, { TEMPORAL_ADDRESS: '127.0.0.1:1' })).toMatchObject({
+      claimed: 1,
+      inconclusive: 1,
+      failed: 0,
     });
-    expect(await down.runOnce()).toMatchObject({ claimed: 1, inconclusive: 1, failed: 0 });
     const after = await getDraft(s.id);
     // The lease is not a change of the draft: same status and version.
     expect(after).toEqual(before);

@@ -1,24 +1,25 @@
+import { TEST_ENVELOPE_KEY } from '../support/env.js';
+import { startRuntimeApi, type RuntimeApi } from '../support/runtime-api.js';
+import { interruptAdmission } from '../support/temporal-rpc.js';
+import { runNativeJob } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WorkflowNotFoundError } from '@temporalio/client';
 import { verifyEnvelope } from '@aicos/agent-runtime';
 import { Agent, AgentRun, InvitationCreated, RunIntent, Task, TaskDetail } from '@aicos/contracts';
 import { withTenantTx } from '@aicos/database';
-import { RuntimeService, type Ctx } from '../../apps/api/src/runtime/runtime.service.js';
-import { runNativeDispatchReconcile } from '../../apps/api/src/operations/native-reconcile.js';
-import { RunDispatchReconciler } from '../../apps/api/src/runtime/run-dispatch.reconciler.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
  * Committed runs are recovered after an API crash (ADR-0065). Real PostgreSQL, Keycloak tokens
  * and Temporal; no worker listens on the task queue, so a started workflow stays running and its
- * run stays queued. A crash after commit is the run-creation transaction committed through the
- * API's own RuntimeService without the after-commit dispatch that would follow it.
+ * run stays queued. The test interrupts a disposable Rust listener after its admission commit and before
+ * the execution service acknowledges the workflow start.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RuntimeApi;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
 let bob: ApiClient; // owner of another tenant
@@ -30,13 +31,12 @@ const ids: Record<string, string> = {};
 const started: string[] = [];
 const taskQueue = `test-dispatch-${randomUUID()}`;
 const me = async (c: ApiClient) => (await c.get('/v1/me').expect(200)).body.id as string;
-const runtime = () => api.app.get(RuntimeService);
-const nativePass = () => runNativeDispatchReconcile(api.deps.env);
-const ctx = (userId = ids.alice!): Ctx => ({
-  scope: { tenantId: tenant, userId },
-  correlationId: randomUUID(),
-});
-const wf = (runId: string) => api.deps.temporal.workflow.getHandle(`agent-run-${runId}`);
+const nativePass = (opts: Record<string, string> = {}) =>
+  runNativeJob(db.runtimeUrl, 'reconcile-dispatches', {
+    TEMPORAL_TASK_QUEUE: taskQueue,
+    ...opts,
+  });
+const wf = (runId: string) => api.temporal.workflow.getHandle(`agent-run-${runId}`);
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 
 const detail = async (id: string) =>
@@ -60,12 +60,16 @@ async function readyTask(title: string) {
 }
 /** The run-creation transaction commits; the process dies before the after-commit dispatch. */
 async function crashAfterCommit(taskId: string) {
-  const c = ctx();
-  const run = await withTenantTx(api.deps.db, c.scope, (trx) =>
-    runtime().createRun(trx, c, taskId, agent.id),
-  );
-  started.push(run.id);
-  return run;
+  const key = randomUUID();
+  const path = '/v1/tasks/' + taskId + '/runs';
+  const body = { agentId: agent.id };
+  const headers = { ...h, 'Idempotency-Key': key };
+  const workflow = await interruptAdmission(db, alice, path, body, headers, {
+    TEMPORAL_TASK_QUEUE: taskQueue,
+  });
+  const id = workflow.slice('agent-run-'.length);
+  started.push(id);
+  return { id, replay: () => alice.post(path, body, headers).expect(202) };
 }
 const dispatchRow = async (runId: string) =>
   (
@@ -104,7 +108,7 @@ async function missing(runId: string) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { taskQueue });
+  api = await startRuntimeApi(db, taskQueue);
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
   bob = await api.as('bob@beta.test');
@@ -165,12 +169,12 @@ describe('the dispatch record', () => {
   it('is invisible to other tenants and to non-members', async () => {
     const t = await readyTask('Isolated start');
     const run = await crashAfterCommit(t);
-    const seen = await withTenantTx(api.deps.db, { tenantId: tenant, userId: ids.bob! }, (trx) =>
+    const seen = await withTenantTx(api.storage, { tenantId: tenant, userId: ids.bob! }, (trx) =>
       trx.selectFrom('run_dispatches').select('run_id').execute(),
     );
     expect(seen).toEqual([]);
     const other = await withTenantTx(
-      api.deps.db,
+      api.storage,
       { tenantId: ids.bobTenant!, userId: ids.bob! },
       (trx) =>
         trx.selectFrom('run_dispatches').select('run_id').where('run_id', '=', run.id).execute(),
@@ -198,9 +202,9 @@ describe('recovery after a crash', () => {
     expect(first.status.name).toBe('RUNNING');
     const history = await wf(run.id).fetchHistory();
     const start = history.events?.[0]?.workflowExecutionStartedEventAttributes;
-    expect(start?.taskQueue?.name).toBe(api.deps.env.SPEND_LEDGER_TASK_QUEUE);
+    expect(start?.taskQueue?.name).toBe(taskQueue + '-ledger-v1');
     const token = JSON.parse(Buffer.from(start?.input?.payloads?.[0]?.data ?? []).toString());
-    expect(verifyEnvelope(token, api.deps.env.WORKER_ENVELOPE_KEY)).toMatchObject({
+    expect(verifyEnvelope(token, TEST_ENVELOPE_KEY)).toMatchObject({
       runId: run.id,
       tenantId: tenant,
     });
@@ -209,7 +213,7 @@ describe('recovery after a crash', () => {
       { action: 'agent_run.dispatch_recovered', actor_type: 'service' },
     ]);
     // A late after-commit dispatch, and another pass, change nothing: still one execution.
-    expect(await runtime().dispatchRun(ctx(), run.id, 'now')).toEqual({ state: 'settled' });
+    expect((await run.replay()).body.id).toBe(run.id);
     expect((await nativePass()).claimed).toBe(0);
     expect((await wf(run.id).describe()).runId).toBe(first.runId);
     expect(await runRow(run.id)).toMatchObject({ state: 'queued' });
@@ -220,8 +224,7 @@ describe('recovery after a crash', () => {
     const t = await readyTask('Interrupted workflow handoff');
     const run = await crashAfterCommit(t);
     await overdue(run.id);
-    const pass = await runNativeDispatchReconcile({
-      ...api.deps.env,
+    const pass = await nativePass({
       TEMPORAL_ADDRESS: '127.0.0.1:1',
     });
     expect(pass).toMatchObject({ claimed: 1, pending: 1 });
@@ -239,7 +242,7 @@ describe('recovery after a crash', () => {
   it('Temporal accepted but the API died before recording it: found running and settled', async () => {
     const t = await readyTask('Crash after accept');
     const run = await crashAfterCommit(t);
-    const handle = await api.deps.temporal.workflow.start('agentRun', {
+    const handle = await api.temporal.workflow.start('agentRun', {
       taskQueue,
       workflowId: `agent-run-${run.id}`,
       args: ['accepted-before-the-crash'],
@@ -254,13 +257,13 @@ describe('recovery after a crash', () => {
     const t = await readyTask('Racing dispatchers');
     const run = await crashAfterCommit(t);
     await overdue(run.id);
-    const [a, pass, b] = await Promise.all([
-      runtime().dispatchRun(ctx(), run.id, 'now'),
-      nativePass(),
-      runtime().dispatchRun(ctx(ids.dave), run.id, 'now'),
-    ]);
+    await Promise.all([run.replay(), nativePass(), run.replay()]);
     // Exactly one of them settled the record; the others found it settled.
-    expect([a, b].filter((r) => r.state === 'started').length + pass.started).toBe(1);
+    expect(
+      (await wf(run.id).fetchHistory()).events?.filter(
+        (e) => e.workflowExecutionStartedEventAttributes,
+      ),
+    ).toHaveLength(1);
     expect(await dispatchRow(run.id)).toMatchObject({ state: 'started' });
     expect((await wf(run.id).describe()).status.name).toBe('RUNNING');
     expect(await runRow(run.id)).toMatchObject({ state: 'queued' });
@@ -307,23 +310,21 @@ describe('recovery after a crash', () => {
       ).body,
     );
     // The clearance commits (the dependency is withdrawn) and the API dies before dispatching.
-    await db.su.query(`UPDATE tasks SET state = 'cancelled' WHERE id = $1`, [dep.id]);
-    const c = ctx();
-    const { starts } = await withTenantTx(api.deps.db, c.scope, (trx) =>
-      runtime().startAuthorizedWork(trx, c, [w], { closedTaskId: dep.id }),
+    const workflow = await interruptAdmission(
+      db,
+      alice,
+      '/v1/tasks/' + dep.id + '/transitions',
+      { to: 'cancelled', reason: 'withdrawn' },
+      ifm(dep.version),
+      { TEMPORAL_TASK_QUEUE: taskQueue },
     );
-    expect(starts).toHaveLength(1);
-    const runId = starts[0]!.run.id;
+    const runId = workflow.slice('agent-run-'.length);
     started.push(runId);
     expect(await dispatchRow(runId)).toMatchObject({ state: 'pending', intent_id: intent.id });
     expect((await detail(w)).runIntent).toMatchObject({ id: intent.id, status: 'active', runId });
 
     await overdue(runId);
-    await Promise.all([
-      nativePass(),
-      runtime().dispatchRun(ctx(), runId, 'now'),
-      api.app.get(RunDispatchReconciler).runOnce(),
-    ]);
+    await Promise.all([nativePass(), nativePass(), nativePass()]);
     expect((await detail(w)).runIntent).toMatchObject({ id: intent.id, status: 'consumed', runId });
     const consumed = (await audits(w, 'task.run_intent.%')).map((a) => a.action);
     expect(consumed).toEqual(['task.run_intent.authorized', 'task.run_intent.consumed']);

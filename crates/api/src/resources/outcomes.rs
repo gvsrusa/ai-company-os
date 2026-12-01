@@ -1,4 +1,5 @@
 //! Reconciler observations and owner decisions for fenced runs with an unknown outcome.
+pub(crate) mod schedule;
 use super::*;
 use crate::tenants::issue;
 use axum::{

@@ -9,6 +9,8 @@ publish.workspace = true
 aicos-js-json = { path = "../js-json", features = ["collation"] }
 indexmap = "2"
 percent-encoding = "2"
+regex = "1"
+url = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 hex = "0.4"

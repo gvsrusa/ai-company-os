@@ -12,7 +12,8 @@ import {
 } from '@aicos/contracts';
 import { GitHubRepositoryService } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import {
   call,
@@ -65,7 +66,7 @@ test('rejects negative amounts', () => {
 
 describe.skipIf(!enabled)('coding loop against a real GitHub repository', () => {
   let db: TestDatabase;
-  let api: TestApi;
+  let api: RustTestApi;
   let worker: TestWorker;
   let alice: ApiClient;
   let p: Portfolio;
@@ -79,7 +80,7 @@ describe.skipIf(!enabled)('coding loop against a real GitHub repository', () => 
     // Single-organization install: the operator shares the platform GitHub token (ADR-0028).
     process.env.SHARED_SECRET_REFS = 'env:GITHUB_TOKEN';
     db = await createTestDatabase();
-    api = await startApi(db, { taskQueue });
+    api = await startRustApi(db, { taskQueue });
     worker = await startTestWorker(db, taskQueue, () => model);
     alice = await api.as('alice@alpha.test');
     const tenant = await createTenant(alice, 'coding-tenant');
@@ -347,7 +348,7 @@ it.skipIf(enabled)(
  */
 describe.skipIf(!mergeEnabled)('gated merge against a real GitHub repository', () => {
   let db: TestDatabase;
-  let api: TestApi;
+  let api: RustTestApi;
   let alice: ApiClient;
   let carol: ApiClient;
   let h: Record<string, string>;
@@ -359,7 +360,7 @@ describe.skipIf(!mergeEnabled)('gated merge against a real GitHub repository', (
   beforeAll(async () => {
     process.env.SHARED_SECRET_REFS = 'env:GITHUB_TOKEN';
     db = await createTestDatabase();
-    api = await startApi(db);
+    api = await startRustApi(db);
     alice = await api.as('alice@alpha.test');
     carol = await api.as('carol@alpha.test');
     const tenant = await createTenant(alice, 'merge-tenant');

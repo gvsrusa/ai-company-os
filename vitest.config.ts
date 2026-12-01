@@ -23,7 +23,9 @@ export default defineConfig({
           name: 'unit',
           include: [
             'packages/*/src/**/*.test.ts',
-            'apps/*/src/**/*.test.ts',
+            'apps/worker/src/**/*.test.ts',
+            'apps/web/src/**/*.test.ts',
+            'tests/reference-api/src/**/*.test.ts',
             'tests/boundaries/**/*.test.ts',
           ],
           environment: 'node',

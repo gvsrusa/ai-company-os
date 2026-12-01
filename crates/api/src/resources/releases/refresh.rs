@@ -8,8 +8,9 @@ pub(super) async fn handle(
     headers: HeaderMap,
     Path(key): Path<String>,
 ) -> Response {
-    refresh(&app, &id, &headers, &key)
+    refresh(&app, &id, Reader::Human(&headers), &key)
         .await
+        .map(write::versioned)
         .unwrap_or_else(|p| p.response(&id))
 }
 fn safe_url(v: &Value) -> Option<String> {
@@ -38,13 +39,27 @@ fn newest(a: &Value, b: &Value) -> Ordering {
             .unwrap_or(Ordering::Equal)
     })
 }
-async fn refresh(
+pub(super) enum Reader<'a> {
+    Human(&'a HeaderMap),
+    Service(&'a str),
+}
+
+impl Reader<'_> {
+    async fn scope(&self, app: &App) -> Result<TenantScope, Problem> {
+        match self {
+            Self::Human(headers) => scope(app, headers, None, "catalog.write").await,
+            Self::Service(tenant) => service_scope(app.db.begin().await?, (*tenant).into()).await,
+        }
+    }
+}
+
+pub(super) async fn refresh(
     app: &App,
     id: &RequestId,
-    headers: &HeaderMap,
+    reader: Reader<'_>,
     key: &str,
-) -> Result<Response, Problem> {
-    let mut ctx = scope(app, headers, None, "catalog.write").await?;
+) -> Result<Value, Problem> {
+    let mut ctx = reader.scope(app).await?;
     let key = uuid_param("deploymentId", key)?;
     let initial = deploy::detail(&mut ctx.tx, &key).await?;
     let external = initial["externalId"]
@@ -102,7 +117,7 @@ async fn refresh(
         .iter()
         .collect::<Vec<_>>();
     statuses.sort_by(|a, b| newest(a, b));
-    let mut ctx = scope(app, headers, None, "catalog.write").await?;
+    let mut ctx = reader.scope(app).await?;
     deploy::lock(&mut ctx.tx, &key).await?;
     let mut current = deploy::detail(&mut ctx.tx, &key).await?;
     if current["status"] == "in_progress"
@@ -148,5 +163,5 @@ async fn refresh(
         }
     }
     ctx.tx.commit().await?;
-    Ok(write::versioned(current))
+    Ok(current)
 }

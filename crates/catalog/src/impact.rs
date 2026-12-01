@@ -9,19 +9,19 @@ pub const MAX_PINNED_COMPARISONS: u32 = 4;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PublishedVersion {
-    id: String,
-    semantic_version: String,
-    digest: String,
-    bytes: u64,
-    published_ms: i64,
+    pub id: String,
+    pub semantic_version: String,
+    pub digest: String,
+    pub bytes: u64,
+    pub published_ms: i64,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConsumerPin {
-    version_id: String,
-    consumer_application_id: String,
-    consumer_name: String,
-    environment: String,
+    pub version_id: String,
+    pub consumer_application_id: String,
+    pub consumer_name: String,
+    pub environment: String,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,12 +33,12 @@ pub struct Consumer {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Version {
-    id: String,
-    semantic_version: String,
-    digest: String,
-    bytes: u64,
-    latest: bool,
-    consumers: Vec<Consumer>,
+    pub id: String,
+    pub semantic_version: String,
+    pub digest: String,
+    pub bytes: u64,
+    pub latest: bool,
+    pub consumers: Vec<Consumer>,
 }
 fn priority(environment: &str) -> u8 {
     match environment {
@@ -94,19 +94,28 @@ pub fn order(
 
 #[derive(Deserialize)]
 pub struct CandidateBase {
-    id: String,
-    latest: bool,
-    bytes: u64,
+    pub id: String,
+    pub latest: bool,
+    pub bytes: u64,
 }
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct Budget {
-    comparisons: u32,
-    bytes: u64,
+    pub comparisons: u32,
+    pub bytes: u64,
 }
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            comparisons: 40,
+            bytes: 24 * 1024 * 1024,
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub struct Charge {
-    id: String,
-    budget: Budget,
+    pub id: String,
+    pub budget: Budget,
 }
 
 /// The latest diff is already available. Charge each additional hydrated contract and the

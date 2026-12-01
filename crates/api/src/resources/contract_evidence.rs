@@ -18,7 +18,7 @@ enum View {
 pub fn router() -> Router<App> {
     Router::new()
         .route(
-            "/v1/pull-requests/{pull_id}/contract-evidence",
+            "/v1/pull-requests/{pull_request_id}/contract-evidence",
             get(read).layer(Extension(View::Pull)),
         )
         .route(
@@ -26,11 +26,11 @@ pub fn router() -> Router<App> {
             get(read).layer(Extension(View::Approval)),
         )
         .route(
-            "/v1/pull-requests/{pull_id}/impact-checks/latest",
+            "/v1/pull-requests/{pull_request_id}/impact-checks/latest",
             get(read).layer(Extension(View::Latest)),
         )
         .route(
-            "/v1/pull-requests/{pull_id}/impact-checks/{check_id}/exception",
+            "/v1/pull-requests/{pull_request_id}/impact-checks/{check_id}/exception",
             post(record_exception),
         )
 }
@@ -133,6 +133,18 @@ impl Check {
             "compatibility":self.dto["compatibility"],"createdAt":self.dto["createdAt"],"versions":versions})
     }
 }
+pub(super) async fn check_view(
+    tx: &mut Tx,
+    pull_id: &str,
+    check_id: &str,
+) -> Result<Value, Problem> {
+    let pr = pull(tx, pull_id).await?;
+    Check::load(tx, &pr, Some(check_id), None)
+        .await?
+        .ok_or(Problem::Missing)?
+        .latest()
+}
+
 async fn read(
     State(app): State<App>,
     Extension(id): Extension<RequestId>,
@@ -257,6 +269,19 @@ pub(super) async fn verify_approval(tx: &mut Tx, t: &Value) -> Result<(), Proble
         Err(Problem::Missing) => return Err(stale(&["evidence_changed"])),
         other => other?,
     };
+    // Registration edits take an UPDATE lock. Keep the recorded source bindings stable from
+    // the verification through the approval decision or provider merge in this transaction.
+    sqlx::query(
+        "SELECT i.id FROM pull_request_impact_checks c
+        CROSS JOIN LATERAL jsonb_array_elements(c.results) result
+        JOIN interfaces i ON i.id=(result->>'interfaceId')::uuid
+        WHERE c.id=$1::text::uuid AND c.pull_request_id=$2::text::uuid
+        ORDER BY i.created_at,i.id FOR SHARE OF i",
+    )
+    .bind(b["checkId"].as_str())
+    .bind(&pr.id)
+    .fetch_all(&mut **tx)
+    .await?;
     let check = Check::load(tx, &pr, b["checkId"].as_str(), None)
         .await?
         .ok_or_else(|| stale(&["evidence_changed"]))?;

@@ -244,11 +244,8 @@ pub(super) async fn file(
     name: &str,
     path_in_repo: &str,
     reference: &str,
-) -> Result<Option<super::file::Blob>, String> {
-    let Some(repo) = path(root, owner, name)
-        .await
-        .map_err(|p| p.description().2.to_owned())?
-    else {
+) -> Result<Option<super::file::Blob>, super::file::Error> {
+    let Some(repo) = path(root, owner, name).await? else {
         return Ok(None);
     };
     let rev = if valid_sha(reference) {
@@ -275,28 +272,23 @@ pub(super) async fn file(
             {
                 return Ok(None);
             }
-            return Err(p.description().2.to_owned());
+            return Err(p.into());
         }
     };
     if kind != "blob" {
         return Ok(None);
     }
-    let sha = git(&repo, &["rev-parse", "--verify", &object])
-        .await
-        .map_err(|p| p.description().2.to_owned())?;
+    let sha = git(&repo, &["rev-parse", "--verify", &object]).await?;
     if !valid_sha(&sha) {
         return Err("unreadable blob id".into());
     }
     let size = git(&repo, &["cat-file", "-s", &sha])
-        .await
-        .map_err(|p| p.description().2.to_owned())?
+        .await?
         .parse::<usize>()
-        .map_err(|_| "unreadable file size".to_string())?;
+        .map_err(|_| "unreadable file size")?;
     if size > super::file::MAX_BYTES {
-        return Err("file exceeds 1 MB".into());
+        return Err(super::file::Error::TooLarge("file exceeds 1 MB"));
     }
-    let content = git_bytes(&repo, &["cat-file", "blob", &sha], size)
-        .await
-        .map_err(|p| p.description().2.to_owned())?;
+    let content = git_bytes(&repo, &["cat-file", "blob", &sha], size).await?;
     Ok(Some(super::file::Blob { sha, content }))
 }

@@ -12,9 +12,8 @@ import {
 } from '@aicos/contracts';
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
 import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import {
   browser,
@@ -59,10 +58,10 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 async function settle() {
   await drain();
-  await sender().runOnce();
+  await sendPush();
 }
 
 let n = 0;
@@ -223,7 +222,7 @@ describe('pausing one of two devices (ADR-0193)', () => {
       kinds: ['task_review', 'failed_run'],
     });
     const taskId = await handoffToDave('Ship the invoices');
-    expect(await sender().runOnce()).toMatchObject({ sent: 1, skipped: 1 });
+    expect(await sendPush()).toMatchObject({ sent: 1, skipped: 1 });
     expect(hits(laptop.name)).toEqual([]);
     expect(hits(phone.name)).toHaveLength(1);
     expect(PushPayload.parse(keys[phone.name]!.decrypt(hits(phone.name)[0]!.body)).url).toBe(
@@ -255,7 +254,7 @@ describe('pausing one of two devices (ADR-0193)', () => {
     await pause(dave, laptop.id, new Date(Date.now() + HOUR)).expect(200);
     push.respond(phone.name, { status: 400 });
     await handoffToDave('Archive the logs');
-    await sender().runOnce();
+    await sendPush();
     expect((await history(laptop.id))[0]?.state).toBe('skipped_device_paused');
     expect((await history(phone.id))[0]).toMatchObject({ state: 'rejected', httpStatus: 400 });
   });
@@ -264,14 +263,14 @@ describe('pausing one of two devices (ADR-0193)', () => {
     const laptop = await device();
     push.respond(laptop.name, { status: 429, headers: { 'retry-after': '60' } });
     await handoffToDave('Retry under pause');
-    expect(await sender().runOnce()).toMatchObject({ retried: 1 });
+    expect(await sendPush()).toMatchObject({ retried: 1 });
     expect(hits(laptop.name)).toHaveLength(1);
     await pause(dave, laptop.id, new Date(Date.now() + HOUR)).expect(200);
     await db.su.query(
       `UPDATE push_deliveries SET not_before = now() - interval '1 second' WHERE subscription_id = $1`,
       [laptop.id],
     );
-    expect(await sender().runOnce()).toMatchObject({ skipped: 1 });
+    expect(await sendPush()).toMatchObject({ skipped: 1 });
     expect(hits(laptop.name)).toHaveLength(1); // no second request
     expect(await deliveries(laptop.id)).toMatchObject([
       { status: 'skipped', reason: 'device paused', attempts: 1 },
@@ -282,13 +281,13 @@ describe('pausing one of two devices (ADR-0193)', () => {
     const laptop = await device();
     await pause(dave, laptop.id, new Date(Date.now() + HOUR)).expect(200);
     await handoffToDave('During the meeting');
-    await sender().runOnce();
+    await sendPush();
     const resumed = PushSubscription.parse((await resume(dave, laptop.id).expect(200)).body);
     expect(resumed).toMatchObject({ pausedUntil: null, kinds: ['task_review', 'failed_run'] });
     await settle();
     expect(hits(laptop.name)).toEqual([]); // the skipped alert is not resent
     await handoffToDave('After the meeting');
-    await sender().runOnce();
+    await sendPush();
     expect(hits(laptop.name)).toHaveLength(1);
     expect((await deliveries(laptop.id)).map((d) => d.status)).toEqual(['skipped', 'sent']);
   });
@@ -305,7 +304,7 @@ describe('pausing one of two devices (ADR-0193)', () => {
     );
     await db.su.query(`SET session_replication_role = DEFAULT`);
     await handoffToDave('After the pause ended');
-    await sender().runOnce();
+    await sendPush();
     expect(hits(laptop.name)).toHaveLength(1);
     expect((await devices())[0]).toMatchObject({
       pausedUntil: null, // an end that has passed is no pause
@@ -316,7 +315,7 @@ describe('pausing one of two devices (ADR-0193)', () => {
   it('an alert already handed to the push service keeps its outcome when the device pauses', async () => {
     const laptop = await device();
     await handoffToDave('Sent before the pause');
-    await sender().runOnce();
+    await sendPush();
     expect(await deliveries(laptop.id)).toMatchObject([{ status: 'sent' }]);
     await pause(dave, laptop.id, new Date(Date.now() + HOUR)).expect(200);
     await settle();

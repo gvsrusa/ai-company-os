@@ -130,7 +130,10 @@ describe('push contracts', () => {
     ).toBe(false);
   });
   it('the service worker opens only what the contract admits, else the home page', () => {
-    const code = readFileSync(new URL('../../../web/public/sw.js', import.meta.url), 'utf8');
+    const code = readFileSync(
+      new URL('../../../../apps/web/public/sw.js', import.meta.url),
+      'utf8',
+    );
     const safePath = runInNewContext(`${code}\n;safePath`, {
       self: { addEventListener: () => undefined },
     }) as (v: unknown) => string;
@@ -206,7 +209,10 @@ describe('push contracts', () => {
       PushPayload.safeParse({ title: 'x', body: 'y', url: malformed[0], tag: 'z' }).success,
     ).toBe(false);
     // The service worker agrees with the contract on every one of them.
-    const code = readFileSync(new URL('../../../web/public/sw.js', import.meta.url), 'utf8');
+    const code = readFileSync(
+      new URL('../../../../apps/web/public/sw.js', import.meta.url),
+      'utf8',
+    );
     const safePath = runInNewContext(`${code}\n;safePath`, {
       self: { addEventListener: () => undefined },
     }) as (v: unknown) => string;

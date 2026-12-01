@@ -1,7 +1,7 @@
 import { githubTransport } from '../support/github-transport.js';
-import { randomUUID } from 'node:crypto';
-import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { createHash, randomUUID } from 'node:crypto';
+import { recordedSnapshot, snapshotDigest } from '@aicos/database';
+import { canonicalJson } from '@aicos/domain';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   ApprovalRequest,
@@ -11,10 +11,9 @@ import {
   PullRequestImpactCheck,
   RepositoryMergePolicy,
 } from '@aicos/contracts';
-import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -28,10 +27,8 @@ import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
  * contract diff and registered consumers.
  */
 let db: TestDatabase;
-let api: TestApi;
 let transport: Awaited<ReturnType<typeof githubTransport>>;
 let native: Awaited<ReturnType<typeof startNative>>;
-let nativeAlice: ApiClient;
 let alice: ApiClient; // owner (requests)
 let carol: ApiClient; // admin (approves)
 let dave: ApiClient; // member
@@ -42,10 +39,10 @@ let bh: Record<string, string>;
 const ids: Record<string, string> = {};
 const sha = (c: string) => c.repeat(40);
 const SPEC = 'specs/orders.json';
+const MOVED_SPEC = 'contracts/orders.json';
+let beforeFileReply: (() => Promise<void>) | undefined;
 
 const github = {
-  server: undefined as Server | undefined,
-  url: '',
   files: new Map<string, string>(),
   prs: new Map<number, { head: string; state: 'open' | 'merged' }>(),
   merges: [] as number[],
@@ -54,19 +51,23 @@ const github = {
 };
 
 beforeAll(async () => {
-  github.server = createServer((req, res) => {
+  transport = await githubTransport((req, res) => {
     const [path, query = ''] = (req.url ?? '').split('?') as [string, string?];
     const q = new URLSearchParams(query);
     let raw = '';
     req.on('data', (c: Buffer) => (raw += c.toString('utf8')));
-    req.on('end', () => {
+    req.on('end', async () => {
       const reply = (status: number, body: unknown) => {
         res.writeHead(status, { 'content-type': 'application/json' });
         res.end(JSON.stringify(body));
       };
-      if (req.method === 'GET' && path === `/repos/acme/orders/contents/${SPEC}`) {
+      const spec = [SPEC, MOVED_SPEC].find(
+        (file) => path === `/repos/acme/orders/contents/${file}`,
+      );
+      if (req.method === 'GET' && spec) {
+        if (beforeFileReply) await beforeFileReply();
         if (github.down) return reply(503, { message: 'Service Unavailable' });
-        const content = github.files.get(`${q.get('ref')}:${SPEC}`);
+        const content = github.files.get(`${q.get('ref')}:${spec}`);
         if (content === undefined) return reply(404, { message: 'Not Found' });
         return reply(200, {
           type: 'file',
@@ -99,16 +100,17 @@ beforeAll(async () => {
       return reply(404, { message: 'Not Found' });
     });
   });
-  await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
-  github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
-  api = await startApi(db, {
-    github: (token) => new GitHubRepositoryService(token, fetch, github.url),
+  const ref = 'env:MOCK_GITHUB_TOKEN';
+  native = await startNative(db.runtimeUrl, {
+    ...transport.env,
+    SHARED_SECRET_REFS: ref,
+    MOCK_GITHUB_TOKEN: 'test-only-token',
   });
-  alice = await api.as('alice@alpha.test');
-  carol = await api.as('carol@alpha.test');
-  dave = await api.as('dave@alpha.test');
-  bob = await api.as('bob@beta.test');
+  alice = client(native.publicUrl, 'alice@alpha.test');
+  carol = client(native.publicUrl, 'carol@alpha.test');
+  dave = client(native.publicUrl, 'dave@alpha.test');
+  bob = client(native.publicUrl, 'bob@beta.test');
   const tenant = await createTenant(alice, 'contract-evidence');
   for (const [who, role] of [
     [carol, 'admin'],
@@ -134,14 +136,6 @@ beforeAll(async () => {
     )
     .expect(201);
 
-  const ref = `env:${tenantSecretPrefix(tenant)}GH_TOKEN`;
-  process.env[ref.slice(4)] = 'test-only-token';
-  transport = await githubTransport((req, res) => {
-    github.server!.emit('request', req, res);
-  });
-  native = await startNative(db.runtimeUrl, transport.env);
-  nativeAlice = client(native.publicUrl, 'alice@alpha.test');
-  ids.secretVar = ref.slice(4);
   ids.connection = (
     await alice
       .post(
@@ -210,10 +204,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await stopNative(native?.child);
   await transport?.close();
-  await api?.close();
   await db?.drop();
-  await new Promise((r) => github.server?.close(r));
-  if (ids.secretVar) Reflect.deleteProperty(process.env, ids.secretVar);
 });
 
 /** An open pull request of acme/orders at `head` (tracked and mirrored on GitHub). */
@@ -252,19 +243,16 @@ const check = async (prId: string, head: string) =>
     ).body,
   );
 const ask = (prId: string, as: ApiClient = alice) =>
-  as
-    .at(native.publicUrl)
-    .post(
-      `/v1/companies/${p.company}/approval-requests`,
-      { action: 'pull_request.merge', target: { pullRequestId: prId }, reason: 'Reviewed.' },
-      h,
-    );
+  as.post(
+    `/v1/companies/${p.company}/approval-requests`,
+    { action: 'pull_request.merge', target: { pullRequestId: prId }, reason: 'Reviewed.' },
+    h,
+  );
 const get = async (id: string) =>
   ApprovalRequest.parse((await alice.get(`/v1/approval-requests/${id}`, h).expect(200)).body);
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const decide = async (id: string, status: number, as: ApiClient = carol) =>
   as
-    .at(native.publicUrl)
     .post(
       `/v1/approval-requests/${id}/decisions`,
       { decision: 'approve', reason: 'ok' },
@@ -273,24 +261,18 @@ const decide = async (id: string, status: number, as: ApiClient = carol) =>
     .expect(status);
 const execute = async (id: string, status: number) =>
   alice
-    .at(native.publicUrl)
     .post(`/v1/approval-requests/${id}/execute`, {}, ifm((await get(id)).version))
     .expect(status);
 const evidence = async (prId: string, as: ApiClient = alice) =>
   ContractEvidence.parse(
-    await compareApiRead(
-      as === alice ? nativeAlice : client(native.publicUrl, 'dave@alpha.test'),
-      as,
-      `/v1/pull-requests/${prId}/contract-evidence`,
-      h,
-    ),
+    (await as.get(`/v1/pull-requests/${prId}/contract-evidence`, h).expect(200)).body,
   );
 const policyPath = () => `/v1/repositories/${ids.repo}/merge-policy`;
 
 describe('contract evidence for merge (ADR-0063)', () => {
   it('policy off: a merge is requested, approved and executed exactly as before', async () => {
     const original = await alice.get(policyPath(), h).expect(200);
-    const rust = await nativeAlice.get(policyPath(), h).expect(200);
+    const rust = await alice.get(policyPath(), h).expect(200);
     expect(rust.text).toBe(original.text);
     expect(rust.headers.etag).toBe(original.headers.etag);
     const pol = RepositoryMergePolicy.parse(rust.body);
@@ -329,7 +311,7 @@ describe('contract evidence for merge (ADR-0063)', () => {
         { ...h, 'If-Match': '"0"' },
       )
       .expect(409);
-    const on = await nativeAlice
+    const on = await alice
       .put(policyPath(), { requireContractEvidence: true }, { ...h, 'If-Match': '"0"' })
       .expect(200);
     expect(on.headers.etag).toBe('"1"');
@@ -340,7 +322,7 @@ describe('contract evidence for merge (ADR-0063)', () => {
     });
     const visible = await alice.get(policyPath(), h).expect(200);
     expect(visible.text).toBe(on.text);
-    await nativeAlice.get(policyPath(), { ...h, 'If-None-Match': on.headers.etag }).expect(304);
+    await alice.get(policyPath(), { ...h, 'If-None-Match': on.headers.etag }).expect(304);
     // Stale version.
     await carol
       .put(policyPath(), { requireContractEvidence: false }, { ...h, 'If-Match': '"0"' })
@@ -351,7 +333,7 @@ describe('contract evidence for merge (ADR-0063)', () => {
     );
     expect(audit.rowCount).toBe(1);
     // Another tenant: not found.
-    await client(native.publicUrl, 'bob@beta.test').get(policyPath(), bh).expect(404);
+    await bob.get(policyPath(), bh).expect(404);
     await bob
       .put(policyPath(), { requireContractEvidence: false }, { ...bh, 'If-Match': '"1"' })
       .expect(404);
@@ -383,14 +365,8 @@ describe('contract evidence for merge (ADR-0063)', () => {
     const req = ApprovalRequest.parse((await ask(prId).expect(201)).body);
     expect(req.target.contractEvidence).toMatchObject({ checkId: c.id });
     expect(
-      (
-        await compareApiRead(
-          nativeAlice,
-          alice,
-          `/v1/approval-requests/${req.id}/contract-evidence`,
-          h,
-        )
-      ).state,
+      (await alice.get(`/v1/approval-requests/${req.id}/contract-evidence`, h).expect(200)).body
+        .state,
     ).toBe('clean');
     await forcePush(3, prId, sha('4'));
     // The decision is refused; nothing is recorded.
@@ -402,12 +378,7 @@ describe('contract evidence for merge (ADR-0063)', () => {
     expect(again.body.code).toBe('contract_evidence_stale');
     expect(again.body.detail).toContain('head changed');
     const bound = ContractEvidence.parse(
-      await compareApiRead(
-        nativeAlice,
-        alice,
-        `/v1/approval-requests/${req.id}/contract-evidence`,
-        h,
-      ),
+      (await alice.get(`/v1/approval-requests/${req.id}/contract-evidence`, h).expect(200)).body,
     );
     expect(bound).toMatchObject({ state: 'stale', check: { id: c.id } });
 
@@ -421,6 +392,80 @@ describe('contract evidence for merge (ADR-0063)', () => {
     expect(x.body.code).toBe('contract_evidence_stale');
     expect((await get(req2.id)).status).toBe('failed');
     expect(github.merges).not.toContain(3);
+  });
+
+  it('refuses a bound merge and an in-flight check when the registered source moves at the same head', async () => {
+    const number = 14;
+    const head = sha('a');
+    const prId = await openPr(number, head);
+    fileAt(head, ordersV1());
+    const original = await check(prId, head);
+    const req = ApprovalRequest.parse((await ask(prId).expect(201)).body);
+    const saved = await db.su.query('SELECT * FROM pull_request_impact_checks WHERE id=$1', [
+      original.id,
+    ]);
+    const snapshot = recordedSnapshot(saved.rows[0]);
+    expect(snapshot.interfaces.map((i) => i.sourcePath)).toEqual([SPEC]);
+    // Outstanding merge approvals use the original checksum, before paths were compared.
+    const historical = JSON.parse(
+      JSON.stringify(snapshot, (key, value: unknown) => (key === 'sourcePath' ? undefined : value)),
+    );
+    const digest = `sha256:${createHash('sha256').update(canonicalJson(historical)).digest('hex')}`;
+    expect(snapshotDigest(snapshot)).toBe(digest);
+    expect(req.target.contractEvidence).toMatchObject({
+      checkId: original.id,
+      evidenceDigest: digest,
+    });
+    await decide(req.id, 200);
+
+    const started = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    beforeFileReply = () => {
+      started.resolve(undefined);
+      return release.promise;
+    };
+    const checking = alice
+      .post(`/v1/pull-requests/${prId}/impact-checks`, { expectedHeadSha: head }, h)
+      .then((response) => response);
+    const source = (path: string) =>
+      alice
+        .patch(
+          `/v1/interfaces/${p.ordersInterface}`,
+          { sourceRepositoryId: ids.repo, sourcePath: path },
+          h,
+        )
+        .expect(200);
+    try {
+      await Promise.race([
+        started.promise,
+        checking.then(() => {
+          throw new Error('check did not read the registered file');
+        }),
+      ]);
+      await source(MOVED_SPEC);
+      release.resolve(undefined);
+      expect((await checking).status).toBe(412);
+      const stale = await evidence(prId);
+      expect(stale).toMatchObject({
+        state: 'stale',
+        staleReasons: ['interfaces_changed'],
+        check: { id: original.id },
+      });
+      expect((await ask(prId).expect(409)).body.code).toBe('contract_evidence_stale');
+      expect((await execute(req.id, 409)).body.code).toBe('contract_evidence_stale');
+      expect(github.merges).not.toContain(number);
+
+      github.files.set(`${head}:${MOVED_SPEC}`, JSON.stringify(ordersV1()));
+      const current = await check(prId, head);
+      expect(current).toMatchObject({ stale: false, headSha: head });
+      expect(current.interfaces.map((i) => i.sourcePath)).toEqual([MOVED_SPEC]);
+      expect((await ask(prId).expect(201)).body.target.contractEvidence.checkId).toBe(current.id);
+    } finally {
+      beforeFileReply = undefined;
+      release.resolve(undefined);
+      await checking;
+      await source(SPEC);
+    }
   });
 
   it('a consumer registered after the check refuses the execution', async () => {
@@ -479,28 +524,20 @@ describe('contract evidence for merge (ADR-0063)', () => {
 
     const path = `/v1/pull-requests/${prId}/impact-checks/${c.id}/exception`;
     // A member cannot record it; another tenant cannot see it; a reason is required.
-    await client(native.publicUrl, 'dave@alpha.test')
-      .post(path, { reason: 'Spec is generated later.' }, h)
-      .expect(403);
-    await client(native.publicUrl, 'bob@beta.test').post(path, { reason: 'x' }, bh).expect(404);
-    await client(native.publicUrl, 'bob@beta.test')
-      .get(`/v1/pull-requests/${prId}/contract-evidence`, bh)
-      .expect(404);
-    await client(native.publicUrl, 'bob@beta.test')
-      .get(`/v1/approval-requests/${req.id}/contract-evidence`, bh)
-      .expect(404);
-    await nativeAlice.post(path, { reason: '   ' }, h).expect(400);
+    await dave.post(path, { reason: 'Spec is generated later.' }, h).expect(403);
+    await bob.post(path, { reason: 'x' }, bh).expect(404);
+    await bob.get(`/v1/pull-requests/${prId}/contract-evidence`, bh).expect(404);
+    await bob.get(`/v1/approval-requests/${req.id}/contract-evidence`, bh).expect(404);
+    await alice.post(path, { reason: '   ' }, h).expect(400);
     const e = ContractEvidenceException.parse(
       (
-        await nativeAlice
+        await alice
           .post(path, { reason: 'Spec is generated at release; checked by hand.' }, h)
           .expect(201)
       ).body,
     );
     expect(e).toMatchObject({ checkId: c.id, headSha: sha('7'), compatibility: 'unknown' });
-    expect((await nativeAlice.post(path, { reason: 'again' }, h).expect(409)).body.code).toBe(
-      'conflict',
-    );
+    expect((await alice.post(path, { reason: 'again' }, h).expect(409)).body.code).toBe('conflict');
     const audit = await db.su.query(
       `SELECT event_metadata FROM audit_events WHERE action = 'pull_request.contract_exception_recorded' AND resource_id = $1`,
       [prId],
@@ -528,7 +565,7 @@ describe('contract evidence for merge (ADR-0063)', () => {
     github.files.set(`${sha('9')}:${SPEC}`, '{ nope');
     const unknown = await check(prId, sha('9'));
     await forcePush(7, prId, sha('a'));
-    const r = await client(native.publicUrl, 'carol@alpha.test')
+    const r = await carol
       .post(`/v1/pull-requests/${prId}/impact-checks/${unknown.id}/exception`, { reason: 'x' }, h)
       .expect(409);
     expect(r.body.code).toBe('contract_evidence_stale');

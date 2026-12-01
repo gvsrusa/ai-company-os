@@ -1,3 +1,4 @@
+import { runNativeJob } from '../support/native-api.js';
 import { createECDH, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -15,7 +16,6 @@ import {
 } from '@aicos/contracts';
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
 import { asRuntime, createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 
@@ -49,7 +49,7 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 const rpath = (userId: string, t = tenant) => `/v1/tenants/${t}/members/${userId}/reinstatement`;
 const spath = (userId: string) => `/v1/tenants/${tenant}/members/${userId}/suspension`;
 const preview = (who: ApiClient, userId: string, t = tenant) => who.get(rpath(userId, t));
@@ -382,7 +382,7 @@ describe('reinstating a suspended teammate', () => {
     expect((await detail(ids.kept!)).task.reviewerUserId).toBe(ids.dave);
     expect((await detail(ids.moved!)).task.reviewerUserId).toBe(ids.carol);
     push.seen.length = 0;
-    await sender().runOnce();
+    await sendPush();
     const status = async (task: string) =>
       (
         await db.su.query<{ status: string; reason: string | null }>(

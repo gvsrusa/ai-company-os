@@ -1,5 +1,6 @@
 mod create;
 mod provider;
+pub(crate) mod schedule;
 mod sync;
 use super::*;
 use axum::{
@@ -163,7 +164,19 @@ async fn audit(
     event: &str,
     metadata: Value,
 ) -> Result<(), Problem> {
+    audit_as(tx, change, "human", action, event, metadata).await
+}
+async fn audit_as(
+    tx: &mut Tx,
+    change: &change::Change<'_>,
+    actor: &str,
+    action: &str,
+    event: &str,
+    metadata: Value,
+) -> Result<(), Problem> {
     let mut payload = metadata.clone();
     payload["id"] = json!(change.key);
-    change.record(tx, action, event, metadata, payload).await
+    change
+        .record_as(tx, actor, action, event, metadata, payload)
+        .await
 }

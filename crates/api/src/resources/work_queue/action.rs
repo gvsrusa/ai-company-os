@@ -24,7 +24,10 @@ pub(in crate::resources) async fn get(
         .fetch_optional(&mut *ctx.tx)
         .await?
         .ok_or(Problem::Missing)?;
-        let path = current(&mut ctx, &kind, &episode, &record).await?;
+        let path = resolve(&mut ctx, &kind, &episode, &record, false)
+            .await?
+            .ok()
+            .map(|alert| alert.path);
         ctx.tx.commit().await?;
         let state = if path.is_some() { "open" } else { "ended" };
         Ok::<_, Problem>(
@@ -38,28 +41,41 @@ pub(in crate::resources) async fn get(
     result.unwrap_or_else(|e| e.response(&request))
 }
 
-async fn current(
+pub(in crate::resources) struct Alert {
+    pub path: String,
+    pub company: String,
+    pub item: Value,
+}
+const INACTIVE: &str = "not actionable by the subscriber";
+pub(in crate::resources) async fn resolve(
     ctx: &mut TenantScope,
     kind: &str,
     episode: &str,
     id: &str,
-) -> Result<Option<String>, Problem> {
+    sending: bool,
+) -> Result<Result<Alert, &'static str>, Problem> {
     if matches!(kind, "review_answer" | "review_returned") {
         if !aicos_authz::can(&ctx.role, "task.review") || episode != format!("{kind}:{id}") {
-            return Ok(None);
+            return Ok(Err(INACTIVE));
         }
-        let query=concat!("SELECT t.id::text FROM task_review_questions q JOIN tasks t ON t.id=q.task_id AND t.tenant_id=q.tenant_id
+        let query=concat!("SELECT t.id::text,c.name FROM task_review_questions q JOIN companies c ON c.id=q.company_id AND c.tenant_id=q.tenant_id JOIN tasks t ON t.id=q.task_id AND t.tenant_id=q.tenant_id
             WHERE q.id=$1::text::uuid AND q.reviewer_user_id=$2::text::uuid AND t.state='in_review' AND t.reviewer_user_id=q.reviewer_user_id
               AND task_review_transition(q.tenant_id,q.task_id)=q.review_transition_id AND (",include_str!("../review_basis.sql"),")='named_reviewer'
               AND (($4::text='review_answer' AND q.status='answered') OR ($4='review_returned' AND q.status='open' AND q.return_reason IS NOT NULL))");
-        let task: Option<String> = sqlx::query_scalar(query)
+        let task: Option<(String, String)> = sqlx::query_as(query)
             .bind(id)
             .bind(&ctx.user)
             .bind(crate::resources::project_insights::review_roles())
             .bind(kind)
             .fetch_optional(&mut *ctx.tx)
             .await?;
-        return Ok(task.map(|t| format!("/t/{}/task/{t}#review-question-{id}", ctx.tenant)));
+        return Ok(task
+            .map(|(t, company)| Alert {
+                path: format!("/t/{}/task/{t}#review-question-{id}", ctx.tenant),
+                company,
+                item: Value::Null,
+            })
+            .ok_or(INACTIVE));
     }
     let source = match kind {
         "knowledge_reopened" => "knowledge_correction",
@@ -79,21 +95,44 @@ async fn current(
     .await?;
     let items = queue.page(None, 1)?;
     let Some(v) = items.first() else {
-        return Ok(None);
+        return Ok(Err(INACTIVE));
+    };
+    // The sender rechecks the suspension with its duplicate-delivery checks. A history
+    // link, on the other hand, ends as soon as its suspension ends.
+    let observed = if sending && matches!(source, "blocked_task" | "failed_run") {
+        episode
+            .strip_prefix("takeover:")
+            .and_then(|s| s.split_once(':'))
+            .filter(|(uuid, base)| valid_takeover(uuid, base))
+            .map_or(episode, |(_, base)| base)
+    } else {
+        episode
     };
     if !episode::current(
         ctx,
         source,
-        episode,
+        observed,
         id,
         v,
         queue.delivery_episode.as_deref(),
     )
     .await?
     {
-        return Ok(None);
+        return Ok(Err(match kind {
+            "verification_due" => "a later verification episode replaced it",
+            "knowledge_reopened" => INACTIVE,
+            _ => "its episode is no longer current",
+        }));
     }
-    Ok(Some(path(&ctx.tenant, &v["link"], id)?))
+    Ok(Ok(Alert {
+        path: path(&ctx.tenant, &v["link"], id)?,
+        company: text(&v["company"], "name")?.to_string(),
+        item: (*v).clone(),
+    }))
+}
+
+fn valid_takeover(uuid: &str, base: &str) -> bool {
+    uuid::Uuid::try_parse(uuid).is_ok() && base.starts_with("task:")
 }
 
 fn path(tenant: &str, link: &Value, record: &str) -> Result<String, Problem> {

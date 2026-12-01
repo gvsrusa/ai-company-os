@@ -41,6 +41,7 @@ struct Run<'a> {
     app: &'a App,
     change: Change<'a>,
     role: String,
+    lease: Option<&'a schedule::Lease<'a>>,
 }
 impl Run<'_> {
     async fn scope(&self) -> Result<TenantScope, Problem> {
@@ -50,6 +51,23 @@ impl Run<'_> {
             user: self.change.user.into(),
             role: self.role.clone(),
         })
+    }
+    fn actor(&self) -> &'static str {
+        if self.lease.is_some() {
+            "service"
+        } else {
+            "human"
+        }
+    }
+    async fn keep_lease(&self) -> Result<(), Problem> {
+        if let Some(lease) = self.lease
+            && lease.due()
+        {
+            let mut tx = self.change.transaction(&self.app.db).await?;
+            lease.renew(&mut tx).await?;
+            tx.commit().await?;
+        }
+        Ok(())
     }
     fn company(&self) -> &str {
         self.change.key
@@ -75,8 +93,17 @@ async fn run_manual(
     key: &str,
     headers: &HeaderMap,
 ) -> Result<Response, Problem> {
-    let mut ctx = scope(app, headers, None, "integration.manage").await?;
+    let ctx = scope(app, headers, None, "integration.manage").await?;
     let company = uuid_param("companyId", key)?;
+    Ok(Entity(execute(app, id, ctx, company, None).await?).into_response())
+}
+pub(super) async fn execute(
+    app: &App,
+    id: &RequestId,
+    mut ctx: TenantScope,
+    company: String,
+    lease: Option<&schedule::Lease<'_>>,
+) -> Result<Value, Problem> {
     let start = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
     ensure_company(&mut ctx.tx, &company).await?;
     let pulls:Vec<String>=sqlx::query_scalar("SELECT id::text FROM pull_requests
@@ -89,6 +116,7 @@ async fn run_manual(
     let run = Run {
         app,
         role: ctx.role,
+        lease,
         change: Change {
             tenant: &ctx.tenant,
             user: &ctx.user,
@@ -101,12 +129,14 @@ async fn run_manual(
     let (mut refreshed, mut verified, mut unreachable) = (0, 0, 0);
     let (mut pull_errors, mut repo_errors) = (Vec::new(), Vec::new());
     for key in &pulls {
+        run.keep_lease().await?;
         match repositories::refresh_with(app, id, run.scope().await?, key.clone()).await {
             Ok(_) => refreshed += 1,
             Err(e) => pull_errors.push(failure(key, e.description().2)),
         }
     }
     for (key, conn) in &repos {
+        run.keep_lease().await?;
         match repositories::verify_with(app, id, run.scope().await?, key.clone(), conn.clone())
             .await
         {
@@ -190,15 +220,24 @@ async fn run_manual(
     } else {
         "completed_with_failures"
     };
-    let key:String=sqlx::query_scalar("INSERT INTO reconciliation_runs(tenant_id,company_id,trigger,actor_type,actor_id,status,counts,failures,started_at)
-        VALUES($1::text::uuid,$2::text::uuid,'manual','human',$3::text::uuid,$4,$5::text::jsonb,$6::text::jsonb,$7::text::timestamptz) RETURNING id::text")
-        .bind(run.change.tenant).bind(&company).bind(run.change.user).bind(status).bind(counts.to_string()).bind(json!(failures).to_string()).bind(start)
+    if let Some(lease) = lease {
+        lease.renew(&mut tx).await?;
+    }
+    let trigger = if lease.is_some() {
+        "schedule"
+    } else {
+        "manual"
+    };
+    let key:String=sqlx::query_scalar("INSERT INTO reconciliation_runs(tenant_id,company_id,trigger,actor_type,actor_id,status,counts,failures,started_at,schedule_id)
+        VALUES($1::text::uuid,$2::text::uuid,$8,$9,$3::text::uuid,$4,$5::text::jsonb,$6::text::jsonb,$7::text::timestamptz,$10::text::uuid) RETURNING id::text")
+        .bind(run.change.tenant).bind(&company).bind(run.change.user).bind(status).bind(counts.to_string()).bind(json!(failures).to_string()).bind(start).bind(trigger).bind(run.actor()).bind(lease.map(|l|l.key))
         .fetch_one(&mut *tx).await?;
     counts["runId"] = json!(key);
-    counts["trigger"] = json!("manual");
+    counts["trigger"] = json!(trigger);
     run.change
-        .record(
+        .record_as(
             &mut tx,
+            run.actor(),
             "reconciliation.ran",
             "ReconciliationRan",
             counts,
@@ -207,5 +246,5 @@ async fn run_manual(
         .await?;
     tx.commit().await?;
     out["runId"] = json!(key);
-    Ok(Entity(out).into_response())
+    Ok(out)
 }

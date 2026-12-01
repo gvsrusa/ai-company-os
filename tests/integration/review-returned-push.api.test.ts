@@ -15,8 +15,7 @@ import {
 } from '@aicos/contracts';
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
-import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
@@ -156,7 +155,7 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 let round = 0;
 async function subscribe(
   who: ApiClient,
@@ -342,7 +341,7 @@ describe('Question returned (ADR-0183)', () => {
       ]);
     // Only the reviewer who asked: not the teammate who returned it, not the owner.
     for (const s of [subs.d1, subs.d2, subs.a1]) expect(await rows(s.id)).toEqual([]);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 2, sent: 2 });
+    expect(await sendPush()).toMatchObject({ claimed: 2, sent: 2 });
     const path = `/t/${tenant}/task/${r.task}#review-question-${q.id}`;
     for (const k of ['c1', 'c2'] as const) {
       expect(hits(subs[k].name)).toHaveLength(1);
@@ -408,7 +407,7 @@ describe('Question returned (ADR-0183)', () => {
         // Membership is the sender's call: planned for both devices, neither is alerted.
         expect(await planned()).toHaveLength(2);
         push.seen.length = 0;
-        await sender().runOnce();
+        await sendPush();
         expect(await planned()).toEqual([
           { status: 'skipped', reason: 'not an active member' },
           { status: 'skipped', reason: 'not an active member' },
@@ -444,7 +443,7 @@ describe('Question returned (ADR-0183)', () => {
         `DELETE FROM push_deliveries WHERE tenant_id = $1 AND subscription_id <> $2`,
         [tenant, subs.c1.id],
       );
-      expect(await sender().runOnce()).toMatchObject({ claimed: 1, retried: 1 });
+      expect(await sendPush()).toMatchObject({ claimed: 1, retried: 1 });
       const [d] = await rows(subs.c1.id);
       expect(d).toMatchObject({ status: 'pending', episode: `review_returned:${q.id}` });
       expect(await action(carol, subs.c1.id, must(d).id)).toMatchObject({ state: 'open' });
@@ -455,7 +454,7 @@ describe('Question returned (ADR-0183)', () => {
       await drain();
       await keepReviewer();
       await due(subs.c1.id);
-      await sender().runOnce();
+      await sendPush();
       // Not sent again: skipped, or gone with a subscription the suspension removed.
       expect(
         (await rows(subs.c1.id)).filter(
@@ -491,14 +490,14 @@ describe('Question returned (ADR-0183)', () => {
     await giveBack(q.id, r.task);
     await drain();
     expect(await rows(subs.c2.id)).toEqual([]);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, retried: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, retried: 1 });
     // c1 turns the kind off before the retry.
     await db.su.query(
       `UPDATE push_subscriptions SET kinds = ARRAY['review_question','review_answer'] WHERE id = $1`,
       [subs.c1.id],
     );
     await due(subs.c1.id);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, skipped: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, skipped: 1 });
     expect((await rows(subs.c1.id))[0]).toMatchObject({
       status: 'skipped',
       reason: 'kind turned off',
@@ -531,7 +530,7 @@ describe('Question returned (ADR-0183)', () => {
         [tenant, subs.c2.id, p.company, q.id, `review_answer:${q.id}`, must(ev.rows[0]).id],
       ),
     ).rejects.toThrow(/push_deliveries_record_kind_check/);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, skipped: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, skipped: 1 });
     expect((await rows(subs.c1.id))[0]).toMatchObject({
       status: 'skipped',
       reason: 'not actionable by the subscriber',

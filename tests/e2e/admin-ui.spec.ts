@@ -1,3 +1,4 @@
+import { atApp, apiOrigin as API } from './origins.js';
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { expect, test, type Browser, type Locator, type Page } from '@playwright/test';
@@ -9,10 +10,9 @@ import { OIDC, pgUrl } from '../support/env.js';
  * page and section passes axe (no serious or critical WCAG 2.2 AA violation), reflows at 320 px,
  * and takes at least one real write through the browser; primary actions are reached with the
  * keyboard. Data is arranged through the public API with real Keycloak tokens (test-only
- * direct-grant client). The only database write is the delivery history of one event (eight
- * dead-lettered attempts take hours of real backoff); the retry itself goes through the UI.
+ * direct-grant client). The database supplies prior worker evidence and a dead-lettered delivery. The retry and
+ * pull-request impact check both go through the UI.
  */
-const API = 'http://127.0.0.1:4000';
 const run = Date.now().toString(36);
 
 async function token(user: string) {
@@ -55,7 +55,7 @@ async function login(browser: Browser, user: string) {
   await page.fill('#username', user);
   await page.fill('#password', OIDC.password);
   await page.click('#kc-login');
-  await expect(page).toHaveURL(/localhost:3000\//);
+  await expect(page).toHaveURL(atApp);
   return { context, page };
 }
 
@@ -170,7 +170,9 @@ test('admin pages: worker pools, secrets, blueprints, policies, agents, endpoint
       owningProjectId: project,
     })
   ).id;
-  await a(`/v1/applications/${app}/repositories`, { url: 'https://github.com/acme/orders' });
+  const repository = await a(`/v1/applications/${app}/repositories`, {
+    url: 'https://github.com/acme/orders',
+  });
   const iface = (
     await a(`/v1/applications/${app}/interfaces`, { slug: 'orders', name: 'Orders API' })
   ).id;
@@ -262,6 +264,26 @@ test('admin pages: worker pools, secrets, blueprints, policies, agents, endpoint
        VALUES ($1,$2,$3,$4,'ConnectionCreated',$5,$6,'HTTP 503',12)`,
       [tenant, company, sub, ev, n, n === 8 ? 'dead_lettered' : 'failed'],
     );
+  // The worker normally creates these records after a coding run. An unbound interface lets
+  // the check run against a recorded head without contacting a third-party repository.
+  await su.query(
+    `WITH completed_run AS (
+       INSERT INTO agent_runs (tenant_id, company_id, project_id, task_id, agent_id, agent_version,
+         instructions_digest, model_provider, model_id, adapter_id, workflow_id, limits,
+         effective_tools, initiated_by, state, outcome, ended_at)
+       SELECT t.tenant_id, t.company_id, t.project_id, t.id, ag.id, ag.version,
+              ag.instructions_digest, 'test', 'recorded', 'test', 'e2e-pr-' || t.id,
+              '{"maxSteps":2,"maxToolCalls":1,"maxTotalTokens":1000,"maxDurationSeconds":60}', '{}',
+              t.created_by, 'succeeded', 'completed_unverified', now()
+         FROM tasks t JOIN agents ag ON ag.id=$2 AND ag.company_id=t.company_id
+         WHERE t.id=$1 RETURNING id, tenant_id, company_id, task_id)
+     INSERT INTO pull_requests (tenant_id, company_id, repository_id, task_id, run_id, number, url,
+         head_branch, head_sha, base_branch, base_sha, state, observed_at)
+       SELECT tenant_id, company_id, $3, task_id, id, 42, 'https://github.com/acme/orders/pull/42',
+              'feature', repeat('1',40), 'main', repeat('2',40), 'open', now()
+         FROM completed_run`,
+    [task, builder.id, repository.id],
+  );
   await su.end();
 
   const { context, page } = await login(browser, 'alice@alpha.test');
@@ -532,6 +554,14 @@ test('admin pages: worker pools, secrets, blueprints, policies, agents, endpoint
   // ---- Task page: tracker link form (the repository has no GitHub connection: a real refusal).
   // The tracker sits on the task's Evidence tab (docs/design/enterprise-ui.md).
   await page.goto(`/t/${tenant}/task/${task}?tab=evidence`);
+  const impact = page.getByRole('region', { name: 'Consumer impact' });
+  await expect(impact).toContainText('Not checked yet');
+  await impact.getByRole('button', { name: 'Run check for pull request #42' }).click();
+  await expect(impact).toContainText('Nothing to check');
+  await page.reload();
+  await expect(impact).toContainText(
+    'No interface of this application has a source file in this repository.',
+  );
   const tracker = page.getByRole('region', { name: 'Issue tracker' });
   await expect(tracker.getByRole('button', { name: 'Link an issue' })).toBeVisible();
   await a11y(page, 'task (tracker)');

@@ -81,7 +81,7 @@ const newInterface = async (slug: string) =>
       .expect(201)
   ).body.id as string;
 const publish = (iface: string, semver: string, contract: unknown, changeProposalId?: string) =>
-  alice.post(
+  alice.at(native.publicUrl).post(
     `/v1/interfaces/${iface}/versions`,
     {
       semanticVersion: semver,
@@ -104,6 +104,7 @@ const propose = async (iface: string, semver: string, contract: unknown) =>
   ChangeProposal.parse(
     (
       await carol
+        .at(native.publicUrl)
         .post(`/v1/interfaces/${iface}/change-proposals`, { semanticVersion: semver, contract }, h)
         .expect(201)
     ).body,
@@ -135,12 +136,101 @@ const withOlderPin = async (slug: string) => {
 };
 
 describe('publication gates on every pinned version (ADR-0070)', () => {
+  it('publishes a subsequent compatible version while the transitive graph is unavailable', async () => {
+    const iface = await newInterface('direct-gate');
+    await publish(iface, '1.0.0', v1()).expect(201);
+    await db.su.query('BEGIN');
+    try {
+      // The publication gate uses direct pins. A held graph table must not delay publication.
+      await db.su.query('LOCK TABLE asset_relations IN ACCESS EXCLUSIVE MODE');
+      await publish(iface, '1.1.0', plus(v1(), 1, '1.1.0')).expect(201);
+    } finally {
+      await db.su.query('ROLLBACK');
+    }
+  });
+
   it('a compatible first publication and a compatible change with no pins need no proposal', async () => {
     const iface = await newInterface('first-publication');
     await publish(iface, '1.0.0', v1()).expect(201);
     await publish(iface, '1.1.0', plus(v1(), 1, '1.1.0')).expect(201);
   });
 
+  it('replays concurrent publication and proposal creates without duplicating side effects', async () => {
+    const iface = await newInterface('concurrent-idempotency');
+    const headers = { ...h, 'Idempotency-Key': 'publish-contract-once' };
+    const url = `/v1/interfaces/${iface}/versions`;
+    const publisher = alice.at(native.publicUrl);
+    const body = { semanticVersion: '1.0.0', environments: ['staging'], contract: v1() };
+    const [first, replay] = await Promise.all([
+      publisher.post(url, body, headers).expect(201),
+      publisher.post(url, { ...body, requiredScopes: [] }, headers).expect(201),
+    ]);
+    expect(replay.body).toEqual(first.body);
+    await publisher.post(url, { ...body, semanticVersion: '1.1.0' }, headers).expect(422);
+    await pin(first.body.id, 'staging');
+    const proposalUrl = `/v1/interfaces/${iface}/change-proposals`;
+    const proposalBody = { semanticVersion: '2.0.0', contract: v2() };
+    const proposer = carol.at(native.publicUrl);
+    const proposalHeaders = { ...h, 'Idempotency-Key': 'propose-contract-once' };
+    const responses = await Promise.all([
+      proposer.post(proposalUrl, proposalBody, proposalHeaders).expect(201),
+      proposer.post(proposalUrl, proposalBody, proposalHeaders).expect(201),
+    ]);
+    expect(responses[1].body).toEqual(responses[0].body);
+    expect(responses[1].headers.etag).toBe(`"${responses[0].body.version}"`);
+    const counts = await db.su.query(
+      `SELECT (SELECT count(*)::int FROM tasks WHERE source='change_proposal' AND source_ref=$1) AS tasks,
+              (SELECT count(*)::int FROM evidence_records WHERE subject_id=$2 AND evidence_type='contract_snapshot') AS snapshots`,
+      [responses[0].body.id, first.body.id],
+    );
+    expect(counts.rows[0]).toEqual({ tasks: 1, snapshots: 1 });
+  });
+
+  it('orders versions by publication even when the later publication opened its transaction first', async () => {
+    const iface = await newInterface('ordered-publication');
+    const client = alice.at(native.publicUrl);
+    const path = `/v1/interfaces/${iface}/versions`;
+    const key = 'publication-started-early';
+    const user = (await client.get('/v1/me').expect(200)).body.id as string;
+    const other = new pg.Client({ connectionString: db.superUrl });
+    await other.connect();
+    try {
+      await other.query('BEGIN');
+      await other.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
+        `idem:${user}:${key}`,
+      ]);
+      const later = client
+        .post(
+          path,
+          { semanticVersion: '1.1.0', environments: ['staging'], contract: plus(v1(), 1, '1.1.0') },
+          { ...h, 'Idempotency-Key': key },
+        )
+        .then((r) => r);
+      try {
+        await expect
+          .poll(
+            async () =>
+              (
+                await other.query(
+                  'SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))) AS blocked',
+                )
+              ).rows[0].blocked,
+          )
+          .toBe(true);
+        await publish(iface, '1.0.0', v1()).expect(201);
+      } finally {
+        await other.query('ROLLBACK');
+      }
+      expect((await later).status).toBe(201);
+      const detail = (await client.get(`/v1/interfaces/${iface}`, h).expect(200)).body;
+      expect(detail.versions.map((v: { semanticVersion: string }) => v.semanticVersion)).toEqual([
+        '1.1.0',
+        '1.0.0',
+      ]);
+    } finally {
+      await other.end();
+    }
+  });
   it('a break only against an older pinned version blocks publication until an independent approval', async () => {
     const { iface, ids } = await withOlderPin('older-only');
     const candidate = v2(1, '2.1.0'); // compatible with 2.0.0, breaking for the v1 consumer
@@ -194,6 +284,7 @@ describe('publication gates on every pinned version (ADR-0070)', () => {
     expect((await approve(cp, carol).expect(403)).body.code).toBe('forbidden');
     await bob.get(`/v1/change-proposals/${cp.id}`, bh).expect(404);
     await bob
+      .at(native.publicUrl)
       .post(
         `/v1/interfaces/${iface}/versions`,
         { semanticVersion: '2.1.0', environments: ['staging'], contract: candidate },

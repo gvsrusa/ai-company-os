@@ -207,3 +207,48 @@ impl Decision<'_> {
         Ok(next)
     }
 }
+
+/// A new publication invalidates consumer verification against previous versions of this interface.
+pub(super) async fn invalidate_for_publication(
+    ctx: &mut TenantScope,
+    id: &RequestId,
+    interface: &str,
+    version: &str,
+) -> Result<(), Problem> {
+    let affected = sqlx::query(
+        "SELECT c.id::text, c.company_id::text, c.version
+        FROM capability_requests c JOIN interface_versions v ON v.id=c.delivered_version_id
+        WHERE v.interface_id=$1::text::uuid AND c.state='consumer_integration'
+        ORDER BY c.id FOR UPDATE OF c",
+    )
+    .bind(interface)
+    .fetch_all(&mut *ctx.tx)
+    .await?;
+    let reason = format!(
+        "a new contract version ({version}) was published; consumer verification must be repeated"
+    );
+    for row in affected {
+        Decision {
+            request: row.try_get("id")?,
+            company: row.try_get("company_id")?,
+            evidence: None,
+            provider_task: None,
+            alternative: None,
+            delivered: None,
+            action: None,
+        }
+        .apply(
+            ctx,
+            id,
+            row.try_get("version")?,
+            StateChange {
+                from: "consumer_integration",
+                to: "published",
+                kind: "contract_changed",
+                reason: &reason,
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}

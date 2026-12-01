@@ -1,4 +1,4 @@
-import { startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
 import { createDecipheriv, createECDH, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -21,7 +21,6 @@ import {
 import { createDb, withServiceTx, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
 import { planPush } from '../../apps/worker/src/push-plan.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
@@ -115,7 +114,7 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 async function subscribe(who: ApiClient, b: Browser, name: string, kinds: string[]) {
   const r = await who
     .post(
@@ -589,7 +588,7 @@ describe('ready plans a suspension hands to owners and admins', () => {
     // A replayed suspension event plans nothing new.
     expect(await replaySuspension(s)).toBe(0);
     push.seen.length = 0;
-    await sender().runOnce();
+    await sendPush();
     const sentTo = async (sub: string) =>
       (await deliveries(sub, ids.p1!)).filter((x) => x.episode === ep).map((x) => x.status);
     expect(await sentTo(subs.alice!)).toEqual(['sent']);
@@ -635,7 +634,7 @@ describe('ready plans a suspension hands to owners and admins', () => {
       expect((await deliveries(subs.dave!, ids.p2!)).map((x) => x.episode)).not.toContain(ep);
       expect((await deliveries(subs.carol!, ids.p2!)).map((x) => x.episode)).not.toContain(ep);
       push.seen.length = 0;
-      await sender().runOnce();
+      await sendPush();
       expect(
         (await deliveries(subs.alice!, ids.p2!)).filter((x) => x.episode === ep)[0]!.status,
       ).toBe('sent');
@@ -651,7 +650,7 @@ describe('ready plans a suspension hands to owners and admins', () => {
     ids.p4 = await delegate(); // applied during backoff
     ids.p5 = await delegate(); // pending when Dave is reinstated
     await drain();
-    await sender().runOnce();
+    await sendPush();
     const s = await suspend(ids.dave!);
     await drain();
     const [e3, e4, e5] = [
@@ -667,7 +666,7 @@ describe('ready plans a suspension hands to owners and admins', () => {
       .post(`/v1/plan-drafts/${ids.p4}/apply`, {}, ifm((await getDraft(ids.p4, carol)).version))
       .expect(200);
     push.seen.length = 0;
-    await sender().runOnce();
+    await sendPush();
     const at = async (sub: string, id: string, ep: string) =>
       (await deliveries(sub, id)).find((x) => x.episode === ep);
     expect(await at(subs.alice!, ids.p3, e3)).toMatchObject({ status: 'skipped' });
@@ -685,7 +684,7 @@ describe('ready plans a suspension hands to owners and admins', () => {
     await reinstate(ids.dave!);
     await backoff([e5], 'now');
     push.seen.length = 0;
-    await sender().runOnce();
+    await sendPush();
     expect(await at(subs.alice!, ids.p5, e5)).toMatchObject({ status: 'skipped' });
     expect(received('alice', al).filter((m) => m.url.includes(ids.p5!))).toEqual([]);
     expect(received('carol', cb)).toEqual([]);

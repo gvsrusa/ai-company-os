@@ -17,7 +17,7 @@ import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { expectQueueParity } from '../support/queue-parity.js';
-import { WorkQueueService } from '../../apps/api/src/operations/work-queue.service.js';
+import { WorkQueueService } from '../reference-api/src/operations/work-queue.service.js';
 
 /**
  * ADR-0158: an open GitHub Issues sync conflict is a My Work item for owners and admins

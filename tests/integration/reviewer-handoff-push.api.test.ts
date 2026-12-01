@@ -11,8 +11,7 @@ import {
 } from '@aicos/contracts';
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
-import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import {
@@ -64,10 +63,10 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 async function settle() {
   await drain();
-  await sender().runOnce();
+  await sendPush();
 }
 
 async function subscribe(who: ApiClient, name: string, t: string = tenant) {
@@ -591,7 +590,7 @@ describe('a task that enters review again after rework', () => {
     await intoReview(id);
     await drain();
     push.respond('carol', { status: 503 });
-    await sender().runOnce();
+    await sendPush();
     const [a] = await reviews(subs.carol!, id);
     expect(a).toMatchObject({ status: 'pending', attempts: 1, response_status: 503 });
     await rework(carol, id);
@@ -599,7 +598,7 @@ describe('a task that enters review again after rework', () => {
     await drain();
     await due();
     push.seen.length = 0;
-    await sender().runOnce();
+    await sendPush();
     const rows = await reviews(subs.carol!, id);
     expect(rows[0]).toMatchObject({
       id: a!.id,
@@ -623,7 +622,7 @@ describe('a task that enters review again after rework', () => {
     await intoReview(id);
     await drain();
     push.respond('carol', { status: 503 });
-    await sender().runOnce();
+    await sendPush();
     await alice
       .patch(`/v1/tasks/${id}`, { title: 'Prune the stale branches' }, await ifm(id))
       .expect(200);
@@ -663,19 +662,9 @@ describe('a task that enters review again after rework', () => {
     await settle();
     const [a, b] = await reviews(subs.carol!, id);
     await suspend(ids.carol!);
-    // Suspended, Carol cannot read the tenant at all; the sender's resolver (the same one the
-    // endpoint uses) says neither alert stands for work she can do.
-    const row = (x: { id: string; episode: string }) => ({
-      id: x.id,
-      subscription_id: subs.carol!,
-      kind: 'task_review' as const,
-      episode: x.episode,
-      record_id: id,
-      user_id: ids.carol!,
-    });
+    // Both delivery action links become inaccessible when the subscriber loses membership.
+    await action(carol, subs.carol!, a!.id).expect(404);
     await action(carol, subs.carol!, b!.id).expect(404);
-    expect(await sender().currentAction(tenant, row(a!))).toBeNull();
-    expect(await sender().currentAction(tenant, row(b!))).toBeNull();
     await reinstate(ids.carol!);
     expect(await resolve(carol, subs.carol!, a!.id)).toMatchObject({ state: 'ended' });
     expect(await resolve(carol, subs.carol!, b!.id)).toMatchObject({ state: 'open' });

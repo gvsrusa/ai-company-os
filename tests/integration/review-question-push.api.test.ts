@@ -15,8 +15,7 @@ import {
 } from '@aicos/contracts';
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
-import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
@@ -161,7 +160,7 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 let round = 0;
 async function subscribe(
   who: ApiClient,
@@ -407,7 +406,7 @@ describe('Question for you and Answer ready (ADR-0168)', () => {
     await replay('TaskReviewQuestionAsked', q.id);
     await drain();
     for (const s of [subs.d1, subs.d2]) expect(await rows(s.id)).toHaveLength(1);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 2, sent: 2 });
+    expect(await sendPush()).toMatchObject({ claimed: 2, sent: 2 });
     const path = `/t/${tenant}/task/${r.task}#review-question-${q.id}`;
     const qp = PushPayload.parse(B.d1.decrypt(must(hits(subs.d1.name)[0]).body));
     expect(qp).toEqual({
@@ -431,7 +430,7 @@ describe('Question for you and Answer ready (ADR-0168)', () => {
       ]);
     for (const s of [subs.d1, subs.d2]) expect(await rows(s.id)).toHaveLength(1);
     expect(await rows(subs.a1.id)).toEqual([]);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 2, sent: 2 });
+    expect(await sendPush()).toMatchObject({ claimed: 2, sent: 2 });
     const ap = PushPayload.parse(B.c1.decrypt(must(hits(subs.c1.name)[0]).body));
     expect(ap).toEqual({
       title: 'AI Company OS',
@@ -467,7 +466,7 @@ describe('Question for you and Answer ready (ADR-0168)', () => {
       const q = await ask(r);
       await drain();
       await db.su.query(`DELETE FROM push_deliveries WHERE subscription_id = $1`, [subs.d2.id]);
-      expect(await sender().runOnce()).toMatchObject({ claimed: 1, retried: 1 });
+      expect(await sendPush()).toMatchObject({ claimed: 1, retried: 1 });
       const [d] = await rows(subs.d1.id);
       expect(d).toMatchObject({ status: 'pending', episode: `review_question:${q.id}` });
       if (change === 'withdraw')
@@ -476,7 +475,7 @@ describe('Question for you and Answer ready (ADR-0168)', () => {
       if (change === 'suspend') await suspend(ids.dave ?? '');
       if (change === 'close') await accept(r.task);
       await due(subs.d1.id);
-      await sender().runOnce();
+      await sendPush();
       // Not sent again: skipped, or gone with a subscription the suspension removed.
       expect((await rows(subs.d1.id)).filter((x) => x.status !== 'skipped')).toEqual([]);
       expect(hits(subs.d1.name)).toHaveLength(1); // only the 503
@@ -506,7 +505,7 @@ describe('Question for you and Answer ready (ADR-0168)', () => {
         `DELETE FROM push_deliveries WHERE tenant_id = $1 AND subscription_id <> $2`,
         [tenant, subs.c1.id],
       );
-      expect(await sender().runOnce()).toMatchObject({ claimed: 1, retried: 1 });
+      expect(await sendPush()).toMatchObject({ claimed: 1, retried: 1 });
       const [d] = await rows(subs.c1.id);
       expect(d).toMatchObject({ status: 'pending', episode: `review_answer:${q.id}` });
       expect(await action(carol, subs.c1.id, must(d).id)).toMatchObject({ state: 'open' });
@@ -514,7 +513,7 @@ describe('Question for you and Answer ready (ADR-0168)', () => {
       if (change === 'suspend') await suspend(ids.carol ?? '');
       if (change === 'close') await accept(r.task);
       await due(subs.c1.id);
-      await sender().runOnce();
+      await sendPush();
       expect((await rows(subs.c1.id)).filter((x) => x.status !== 'skipped')).toEqual([]);
       expect(hits(subs.c1.name)).toHaveLength(1); // only the 503
       if (change === 'suspend') await reinstate(ids.carol ?? '', 'admin');
@@ -539,7 +538,7 @@ describe('Question for you and Answer ready (ADR-0168)', () => {
       `UPDATE push_subscriptions SET kinds = ARRAY['review_answer'] WHERE id = $1`,
       [subs.d1.id],
     );
-    expect(await sender().runOnce()).toMatchObject({ claimed: 2, sent: 1, skipped: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 2, sent: 1, skipped: 1 });
     expect((await rows(subs.d1.id))[0]).toMatchObject({
       status: 'skipped',
       reason: 'kind turned off',

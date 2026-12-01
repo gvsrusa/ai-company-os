@@ -1,8 +1,9 @@
+import { checkOutcome, fenceRun, seedUndispatchedRun } from '../support/run-outcomes.js';
+import { runNativeJob } from '../support/native-api.js';
 import { createECDH, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { pino } from 'pino';
 import type { Kysely } from 'kysely';
-import { Client, Connection } from '@temporalio/client';
 import {
   InvitationCreated,
   MemberList,
@@ -11,11 +12,8 @@ import {
   RunAbandonmentReview,
   Task,
 } from '@aicos/contracts';
-import { createDb, withTenantTx, type DB } from '@aicos/database';
+import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
-import { RuntimeService, type Ctx } from '../../apps/api/src/runtime/runtime.service.js';
-import { RunOutcomeReconciler } from '../../apps/api/src/runtime/run-outcome.reconciler.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
@@ -55,38 +53,7 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
-const runtime = () => api.app.get(RuntimeService);
-/** The API's own reconciler, on the real Temporal: a run with no workflow has no history. */
-const noHistory = () => api.app.get(RunOutcomeReconciler);
-/** A reconciler whose execution service cannot be reached. */
-function unreachable() {
-  const r = new RunOutcomeReconciler(
-    api.deps.db,
-    new Client({
-      connection: Connection.lazy({ address: '127.0.0.1:1', connectTimeout: 1000 }),
-      namespace: 'aicos',
-    }),
-    pino({ level: 'silent' }),
-  );
-  r.describeTimeoutMs = 2_000;
-  return r;
-}
-/** A reconciler that sees the workflow in `status` (RUNNING: healthy; TERMINATED: ended). */
-function seeing(status: string) {
-  const temporal = {
-    workflow: {
-      getHandle: () => ({
-        describe: async () => ({ status: { name: status }, closeTime: new Date() }),
-      }),
-    },
-  } as unknown as ConstructorParameters<typeof RunOutcomeReconciler>[1];
-  return new RunOutcomeReconciler(api.deps.db, temporal, pino({ level: 'silent' }));
-}
-const ctx = (): Ctx => ({
-  scope: { tenantId: tenant, userId: ids.alice! },
-  correlationId: randomUUID(),
-});
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 const tenantHeader = (t: string) => ({ 'X-Tenant-Id': t });
 
 /** A subscription of `who` at its own receiver path, for `kinds`. */
@@ -178,10 +145,7 @@ async function settledRun(title: string) {
       },
     )
     .expect(200);
-  const c = ctx();
-  const r = await withTenantTx(api.deps.db, c.scope, (trx) =>
-    runtime().createRun(trx, c, t.id, agentId),
-  );
+  const r = await seedUndispatchedRun(db, t.id, agentId, ids.alice!);
   await db.su.query(
     `UPDATE run_dispatches SET state = 'started', settled_at = now() - interval '1 hour' WHERE run_id = $1`,
     [r.id],
@@ -190,8 +154,8 @@ async function settledRun(title: string) {
 }
 /** Two consecutive unknown observations (unreachable, then no history): one persistent period. */
 async function persistentlyUnknown(runId: string) {
-  expect(await unreachable().reconcileRun(tenant, runId)).toBe('unknown');
-  expect(await noHistory().reconcileRun(tenant, runId)).toBe('unknown');
+  expect(await checkOutcome(db, runId, 'UNREACHABLE')).toBe('unknown');
+  expect(await checkOutcome(db, runId, 'NOT_FOUND')).toBe('unknown');
   await drain();
 }
 const members = async () =>
@@ -312,7 +276,7 @@ describe('one unknown period', () => {
   it('one transient failure sends nothing; a healthy look ends the period', async () => {
     const a = await subscribe(alice, ['run_outcome_unknown']);
     const runId = await settledRun('One blip');
-    expect(await unreachable().reconcileRun(tenant, runId)).toBe('unknown');
+    expect(await checkOutcome(db, runId, 'UNREACHABLE')).toBe('unknown');
     const first = await check(runId);
     expect(first).toMatchObject({ state: 'unknown', unknown_streak: 1 });
     expect(first.unknown_episode).toMatch(/^[0-9a-f-]{36}$/);
@@ -321,19 +285,19 @@ describe('one unknown period', () => {
     expect(await deliveries(a.id)).toEqual([]);
 
     // The workflow is seen running: the period ends; the next blip is a new period at 1 again.
-    expect(await seeing('RUNNING').reconcileRun(tenant, runId)).toBe('running');
+    expect(await checkOutcome(db, runId, 'RUNNING')).toBe('running');
     expect(await check(runId)).toMatchObject({
       state: 'watching',
       unknown_episode: null,
       unknown_streak: 0,
     });
-    expect(await unreachable().reconcileRun(tenant, runId)).toBe('unknown');
+    expect(await checkOutcome(db, runId, 'UNREACHABLE')).toBe('unknown');
     const again = await check(runId);
     expect(again.unknown_streak).toBe(1);
     expect(again.unknown_episode).not.toBe(first.unknown_episode);
     await drain();
     expect(await deliveries(a.id)).toEqual([]);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 0 });
+    expect(await sendPush()).toMatchObject({ claimed: 0 });
   });
 
   it('a sustained period: one delivery per opted-in owner subscription, replay-safe', async () => {
@@ -345,9 +309,9 @@ describe('one unknown period', () => {
     const runId = await settledRun('Lost run');
 
     // Unreachable, then no history: the same period, seen twice.
-    expect(await unreachable().reconcileRun(tenant, runId)).toBe('unknown');
+    expect(await checkOutcome(db, runId, 'UNREACHABLE')).toBe('unknown');
     const one = await check(runId);
-    expect(await noHistory().reconcileRun(tenant, runId)).toBe('unknown');
+    expect(await checkOutcome(db, runId, 'NOT_FOUND')).toBe('unknown');
     const two = await check(runId);
     expect(two).toMatchObject({ unknown_streak: 2, unknown_episode: one.unknown_episode });
     expect(two.unknown_since).toEqual(one.unknown_since);
@@ -356,8 +320,8 @@ describe('one unknown period', () => {
     expect(ev!.payload).toMatchObject({ runId, episode: one.unknown_episode });
 
     // More checks in the same period emit nothing more.
-    expect(await noHistory().reconcileRun(tenant, runId)).toBe('unknown');
-    expect(await unreachable().reconcileRun(tenant, runId)).toBe('unknown');
+    expect(await checkOutcome(db, runId, 'NOT_FOUND')).toBe('unknown');
+    expect(await checkOutcome(db, runId, 'UNREACHABLE')).toBe('unknown');
     expect((await check(runId)).unknown_streak).toBe(4);
     expect(await persisted(runId)).toHaveLength(1);
 
@@ -386,7 +350,7 @@ describe('one unknown period', () => {
     expect(await deliveries(d.id)).toEqual([]);
     expect(await deliveries(b.id)).toEqual([]);
 
-    expect(await sender().runOnce()).toMatchObject({ claimed: 3, sent: 3 });
+    expect(await sendPush()).toMatchObject({ claimed: 3, sent: 3 });
     for (const s of [a, a2, c]) {
       const [hit, ...more] = hits(s.name);
       expect(more).toEqual([]);
@@ -396,24 +360,24 @@ describe('one unknown period', () => {
       expect(payload.body).not.toContain('Lost run');
     }
     // Nothing more on a later pass or a later check.
-    expect(await noHistory().reconcileRun(tenant, runId)).toBe('unknown');
+    expect(await checkOutcome(db, runId, 'NOT_FOUND')).toBe('unknown');
     await drain();
-    expect(await sender().runOnce()).toMatchObject({ claimed: 0 });
+    expect(await sendPush()).toMatchObject({ claimed: 0 });
   });
 
   it('a healthy interval, then a second sustained incident, alerts again', async () => {
     const a = await subscribe(alice, ['run_outcome_unknown']);
     const runId = await settledRun('Twice lost');
     await persistentlyUnknown(runId);
-    expect(await sender().runOnce()).toMatchObject({ sent: 1 });
+    expect(await sendPush()).toMatchObject({ sent: 1 });
     const firstEpisode = (await deliveries(a.id))[0]!.episode;
 
-    expect(await seeing('RUNNING').reconcileRun(tenant, runId)).toBe('running');
+    expect(await checkOutcome(db, runId, 'RUNNING')).toBe('running');
     await persistentlyUnknown(runId);
     const rows = await deliveries(a.id);
     expect(rows).toHaveLength(2);
     expect(rows[1]!.episode).not.toBe(firstEpisode);
-    expect(await sender().runOnce()).toMatchObject({ sent: 1 });
+    expect(await sendPush()).toMatchObject({ sent: 1 });
     expect(hits(a.name)).toHaveLength(2);
   });
 
@@ -421,8 +385,8 @@ describe('one unknown period', () => {
     const a = await subscribe(alice, ['run_outcome_unknown']);
     const runId = await settledRun('Ended before sending');
     await persistentlyUnknown(runId);
-    expect(await seeing('RUNNING').reconcileRun(tenant, runId)).toBe('running');
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, skipped: 1 });
+    expect(await checkOutcome(db, runId, 'RUNNING')).toBe('running');
+    expect(await sendPush()).toMatchObject({ claimed: 1, skipped: 1 });
     expect((await deliveries(a.id))[0]).toMatchObject({ status: 'skipped' });
     expect(hits(a.name)).toEqual([]);
   });
@@ -435,13 +399,13 @@ describe('during 429 backoff, the retry is suppressed by', () => {
     const runId = await settledRun(title);
     push.respond(c.name, { status: 429 }, { status: 201 });
     await persistentlyUnknown(runId);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, retried: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, retried: 1 });
     expect(hits(c.name)).toHaveLength(1);
     return { c, runId };
   }
   async function suppressed(c: { id: string; name: string }, reason: string | RegExp) {
     await due();
-    const pass = await sender().runOnce();
+    const pass = await sendPush();
     expect(pass.sent).toBe(0);
     expect(hits(c.name)).toHaveLength(1);
     const rows = await deliveries(c.id);
@@ -450,13 +414,13 @@ describe('during 429 backoff, the retry is suppressed by', () => {
 
   it('recovery', async () => {
     const { c, runId } = await backoff('Recovered in backoff');
-    expect(await seeing('TERMINATED').reconcileRun(tenant, runId)).toBe('recovered');
+    expect(await checkOutcome(db, runId, 'TERMINATED')).toBe('recovered');
     await suppressed(c, 'not actionable by the subscriber');
   });
 
   it('an owner’s manual closure', async () => {
     const { c, runId } = await backoff('Closed in backoff');
-    await runtime().requestCancellation(ctx(), runId);
+    await fenceRun(db, alice, h, runId);
     const rev = RunAbandonmentReview.parse(
       (await alice.get(`/v1/agent-runs/${runId}/abandonment`, h).expect(200)).body,
     ).observation!.revision;
@@ -500,7 +464,7 @@ describe('during 429 backoff, the retry is suppressed by', () => {
   it('and still sends once the period holds', async () => {
     const { c } = await backoff('Still unknown in backoff');
     await due();
-    expect(await sender().runOnce()).toMatchObject({ sent: 1 });
+    expect(await sendPush()).toMatchObject({ sent: 1 });
     expect(hits(c.name)).toHaveLength(2);
   });
 });

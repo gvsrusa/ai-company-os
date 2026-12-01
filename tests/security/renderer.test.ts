@@ -1,7 +1,18 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { closeRenderer, renderPrototype } from '../../apps/api/src/design/renderer.js';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { NativePrototypeRenderer } from '../../packages/backend-native/index.js';
+
+const runtime = createRequire(new URL('../../apps/api/package.json', import.meta.url));
+const renderer = new NativePrototypeRenderer(
+  process.execPath,
+  join(dirname(runtime.resolve('playwright-core/package.json')), 'cli.js'),
+  runtime.resolve('axe-core/axe.min.js'),
+);
+const renderPrototype = (html: string, options?: { tokens: { name: string; value: string }[] }) =>
+  renderer.render(html, JSON.stringify(options?.tokens ?? []));
 
 /** DES-003/004 renderer: untrusted prototypes can neither run scripts nor reach the network. */
 let server: Server;
@@ -17,7 +28,7 @@ beforeAll(async () => {
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
 afterAll(async () => {
-  await closeRenderer();
+  await renderer.close();
   await new Promise((r) => server.close(r));
 });
 

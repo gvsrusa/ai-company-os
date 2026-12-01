@@ -14,7 +14,7 @@ pub fn router() -> Router<App> {
     Router::new()
         .route("/v1/repositories/{repository_id}/verify", post(verify))
         .route(
-            "/v1/pull-requests/{pull_id}/refresh",
+            "/v1/pull-requests/{pull_request_id}/refresh",
             post(pull_refresh::refresh),
         )
         .route("/webhooks/github/{connection_id}", post(webhook::receive))
@@ -44,7 +44,7 @@ pub(super) enum CompareFailure {
 
 const COMPARE_LIMIT: usize = 250;
 
-fn valid_sha(s: &str) -> bool {
+pub(super) fn valid_sha(s: &str) -> bool {
     s.len() == 40
         && s.bytes()
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
@@ -162,8 +162,13 @@ pub(super) async fn verify_with(
     let provider_id:Option<String>=sqlx::query_scalar("UPDATE repositories SET verification_status=$2,observed_at=date_trunc('milliseconds',clock_timestamp()),source_system=$3,connection_id=CASE WHEN $3='local_git' THEN connection_id ELSE $4::text::uuid END,provider_repo_id=coalesce($5,provider_repo_id),default_branch=coalesce($6,default_branch),visibility=coalesce($7,visibility) WHERE id=$1::text::uuid RETURNING provider_repo_id")
             .bind(&repo).bind(status).bind(provider).bind(conn).bind(info.as_ref().map(|r|&r.provider_id)).bind(info.as_ref().map(|r|&r.branch)).bind(info.as_ref().map(|r|r.visibility)).fetch_optional(&mut *tx).await?.ok_or(Problem::Missing)?;
     change
-        .record(
+        .record_as(
             &mut tx,
+            if ctx.role == "service" {
+                "service"
+            } else {
+                "human"
+            },
             "repository.verified",
             "RepositoryVerified",
             json!({"status":status,"providerRepoId":provider_id}),

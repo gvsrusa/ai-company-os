@@ -1,10 +1,6 @@
 use super::*;
 
-fn dto(raw: &str) -> Result<Value, Problem> {
-    let mut proposal: Value = serde_json::from_str(raw).map_err(|_| Problem::Internal)?;
-    let consumers = proposal["knownConsumers"]
-        .as_array()
-        .ok_or(Problem::Internal)?;
+pub(in crate::resources) fn groups(consumers: &[Value]) -> Value {
     let mut groups = vec![];
     for env in ["development", "staging", "production"] {
         let mut apps = vec![];
@@ -19,7 +15,15 @@ fn dto(raw: &str) -> Result<Value, Problem> {
             groups.push(json!({"environment":env,"consumerApplicationIds":apps,"edgeIds":edges}));
         }
     }
-    proposal["consumersByEnvironment"] = json!(groups);
+    json!(groups)
+}
+
+fn dto(raw: &str) -> Result<Value, Problem> {
+    let mut proposal: Value = serde_json::from_str(raw).map_err(|_| Problem::Internal)?;
+    let consumers = proposal["knownConsumers"]
+        .as_array()
+        .ok_or(Problem::Internal)?;
+    proposal["consumersByEnvironment"] = groups(consumers);
     if let Some(mut versions) = contract_evidence::version_rows(&proposal["versionComparisons"])? {
         let grades = ["compatible", "potentially_breaking", "unknown", "breaking"];
         let mut worst = 0;
@@ -41,7 +45,7 @@ fn dto(raw: &str) -> Result<Value, Problem> {
     Ok(proposal)
 }
 
-async fn read(tx: &mut Tx, key: &str) -> Result<Value, Problem> {
+pub(in crate::resources) async fn read(tx: &mut Tx, key: &str) -> Result<Value, Problem> {
     let raw: String = sqlx::query_scalar(concat!(
         include_str!("proposal.sql"),
         " WHERE p.id=$1::text::uuid"

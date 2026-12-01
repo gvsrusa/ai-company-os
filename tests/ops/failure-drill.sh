@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 set -a; [ -f .env ] && . ./.env; set +a
 C="docker compose -f infrastructure/compose/dev.yml"
 PORT=4100 MGMT=4101
-API_PORT=$PORT MGMT_PORT=$MGMT LOG_LEVEL=silent node apps/api/dist/main.js &
+API_PORT=$PORT MGMT_PORT=$MGMT LOG_LEVEL=silent "${AICOS_API_BIN:-apps/api/dist/aicos-api}" &
 API=$!
 trap 'kill $API 2>/dev/null || true' EXIT
 for _ in $(seq 1 50); do curl -fsS "http://127.0.0.1:$MGMT/health/ready" >/dev/null 2>&1 && break; sleep 0.2; done

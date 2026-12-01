@@ -47,6 +47,9 @@ async fn one(tx: &mut Tx, query: &'static str, id: &str) -> Result<Value, Proble
         .ok_or(Problem::Missing)?;
     decode(&body)
 }
+pub(super) async fn version_dto(tx: &mut Tx, id: &str) -> Result<Value, Problem> {
+    one(tx, queries::VERSION, id).await
+}
 async fn company(tx: &mut Tx, id: &str) -> Result<(), Problem> {
     sqlx::query("SELECT 1 FROM companies WHERE id=$1::text::uuid")
         .bind(id)

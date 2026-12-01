@@ -94,6 +94,7 @@ describe('change impact and release gate (LIF-006, NFR-012)', () => {
     proposal = ChangeProposal.parse(
       (
         await dave
+          .at(native.publicUrl)
           .post(
             `/v1/interfaces/${p.ordersInterface}/change-proposals`,
             { semanticVersion: '2.0.0', contract: ordersV2Breaking() },
@@ -134,7 +135,7 @@ describe('change impact and release gate (LIF-006, NFR-012)', () => {
 
   it('blocks publication until a different person approves exactly the reviewed content', async () => {
     const publish = (extra: Record<string, unknown> = {}, contract: unknown = ordersV2Breaking()) =>
-      alice.post(
+      alice.at(native.publicUrl).post(
         `/v1/interfaces/${p.ordersInterface}/versions`,
         {
           semanticVersion: '2.0.0',
@@ -214,6 +215,7 @@ describe('change impact and release gate (LIF-006, NFR-012)', () => {
     const own = ChangeProposal.parse(
       (
         await alice
+          .at(native.publicUrl)
           .post(
             `/v1/interfaces/${p.ordersInterface}/change-proposals`,
             { semanticVersion: '2.1.0', contract: add },
@@ -237,6 +239,7 @@ describe('change impact and release gate (LIF-006, NFR-012)', () => {
       paths: { ...add.paths, '/ping': { get: { responses: { '200': { description: 'ok' } } } } },
     };
     await alice
+      .at(native.publicUrl)
       .post(
         `/v1/interfaces/${p.ordersInterface}/versions`,
         {
@@ -250,6 +253,7 @@ describe('change impact and release gate (LIF-006, NFR-012)', () => {
       )
       .expect(409);
     await alice
+      .at(native.publicUrl)
       .post(
         `/v1/interfaces/${p.ordersInterface}/versions`,
         { semanticVersion: '2.1.0', environments: ['staging'], requiredScopes: [], contract: add },

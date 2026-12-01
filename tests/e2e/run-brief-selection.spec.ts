@@ -1,3 +1,4 @@
+import { atApp, apiOrigin as API } from './origins.js';
 import { expect, test, type Page, type Route } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import pg from 'pg';
@@ -11,7 +12,6 @@ import { OIDC, pgUrl } from '../support/env.js';
  * task stands in for a forged selection.
  */
 const run = Date.now().toString(36);
-const API = process.env.API_BASE_URL ?? 'http://127.0.0.1:4000';
 const OLLAMA = process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434';
 const shots = 'test-results/screens/run-brief-selection';
 
@@ -161,7 +161,7 @@ test('the decision forms follow the selected run’s brief', async ({ page }) =>
     await page.fill('#username', 'alice@alpha.test');
     await page.fill('#password', 'dev-only-Password1!');
     await page.click('#kc-login');
-    await expect(page).toHaveURL(/localhost:3000\//);
+    await expect(page).toHaveURL(atApp);
     await page.goto(`/t/${tenant}/task/${taskId}`);
 
     // Server-action calls asking for one run's brief can be held back or failed by run id.

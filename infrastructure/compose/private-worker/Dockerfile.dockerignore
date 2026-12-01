@@ -8,3 +8,4 @@ target
 .superpowers
 playwright-report
 test-results
+tests/reference-api/src

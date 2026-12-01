@@ -7,9 +7,8 @@ import {
   MemberList,
   ProjectDesignSystem,
 } from '@aicos/contracts';
-import { designSystemDigest } from '../../apps/api/src/design/tokens.js';
-import { closeRenderer } from '../../apps/api/src/design/renderer.js';
-import { decodePng } from '../../apps/api/src/design/png-diff.js';
+import { closeReferenceRenderer } from '../support/reference-servers.js';
+import { decodeScreenshot } from '../../packages/backend-native/index.js';
 import { startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
@@ -83,7 +82,7 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => {
   await stopNative(native?.child);
-  await closeRenderer();
+  await closeReferenceRenderer();
   await api.close();
   await db.drop();
 });
@@ -197,10 +196,9 @@ describe('design systems (DES-005)', () => {
       )
       .expect(201);
     expect(v.body).toMatchObject({ version: '1.0.0', publishedBy: ids.alice, adoptedBy: [] });
+    // Recorded from the previous implementation for this token tree and component.
     expect(v.body.digest).toBe(
-      designSystemDigest(tokens, [
-        { name: 'Button', html: '<button>Go</button>', css: 'button{padding:8px}' },
-      ]),
+      'sha256:4c32059da38a25975169eed72c1d235d00d0bb32faf5adfc3b720410ac102395',
     );
     expect(v.body.digest).toMatch(/^sha256:[0-9a-f]{64}$/);
     ids.v1 = v.body.id;
@@ -386,7 +384,7 @@ describe('design approval with roles, tokens in renders (DES-002, DES-005)', () 
     const shot = await alice
       .get(`/v1/artifacts/${ledger.renders[0].screenshotArtifactId}`, h)
       .expect(200);
-    const png = decodePng(shot.body as Buffer);
+    const png = decodeScreenshot(shot.body as Buffer);
     expect([...png.rgba.subarray(0, 3)]).toEqual([0x0b, 0x5f, 0x5a]);
     ids.ledger = ledger.id;
     ids.board = board.id;
@@ -806,7 +804,9 @@ describe('native design version compatibility', () => {
     const input = { version: '2.1.0', tokens: tree };
     const key = { ...h, 'Idempotency-Key': 'numeric-token-publish' };
     const first = await systems.post(url, input, key).expect(201);
-    expect(first.body.digest).toBe(designSystemDigest(tree, []));
+    expect(first.body.digest).toBe(
+      'sha256:49f5137dea8737cd9c8af0b5761afbbae8ec1f4854f5f79f2b90cab155a38605',
+    );
     const replay = await alice.post(url, { components: [], ...input }, key).expect(201);
     expect(replay.body).toEqual(first.body);
     const detail = `/v1/design-systems/${system.body.id}`;

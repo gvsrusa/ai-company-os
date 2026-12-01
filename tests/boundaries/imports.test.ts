@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { ESLint } from 'eslint';
 import { describe, expect, it } from 'vitest';
 
@@ -43,12 +44,20 @@ describe('package boundaries (SAD §17.1)', () => {
       await violations('packages/contracts/src/x.ts', "import { sql } from 'kysely';\nvoid sql;\n"),
     ).toHaveLength(1);
   });
-  it('api may import database (allowed direction)', async () => {
-    expect(
-      await violations(
-        'apps/api/src/x.ts',
-        "import { createDb } from '@aicos/database';\nvoid createDb;\n",
-      ),
-    ).toHaveLength(0);
+  it('the shipped API dependency tree excludes the migration reference server', () => {
+    const visited = new Set<string>();
+    function checkDependencies(directory: string) {
+      if (visited.has(directory)) return;
+      visited.add(directory);
+      const manifest = JSON.parse(readFileSync(directory + '/package.json', 'utf8'));
+      for (const [name, version] of Object.entries(manifest.dependencies ?? {})) {
+        expect(name).not.toMatch(/^@nestjs\//);
+        expect(name).not.toBe('@aicos/reference-api');
+        if (typeof version === 'string' && version.startsWith('workspace:')) {
+          checkDependencies('packages/' + name.replace(/^@aicos\//, ''));
+        }
+      }
+    }
+    checkDependencies('apps/api');
   });
 });

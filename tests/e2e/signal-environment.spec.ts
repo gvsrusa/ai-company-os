@@ -1,3 +1,4 @@
+import { atApp } from './origins.js';
 import { expect, test } from '@playwright/test';
 
 const run = Date.now().toString(36);
@@ -13,7 +14,7 @@ test('OPS-004: report staging, production and unreported signals through the for
   await page.fill('#username', 'alice@alpha.test');
   await page.fill('#password', 'dev-only-Password1!');
   await page.click('#kc-login');
-  await expect(page).toHaveURL(/localhost:3000\//);
+  await expect(page).toHaveURL(atApp);
   const more = page.getByText('Create another organization');
   if (await more.isVisible()) await more.click();
   await page.getByLabel('Organization name').fill(`Env ${run}`);

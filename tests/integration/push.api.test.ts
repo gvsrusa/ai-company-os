@@ -1,4 +1,4 @@
-import { startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
 import { createDecipheriv, createECDH, createHmac, randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -14,7 +14,6 @@ import {
 } from '@aicos/contracts';
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
@@ -93,7 +92,7 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 
 /** Subscribes through the API, then points the stored endpoint at the local stand-in. */
 async function subscribe(who: ApiClient, b: Browser, path: string, kinds: string[], headers = h) {
@@ -371,7 +370,7 @@ describe('push delivery', () => {
     const t = await newTask('Rotate the payroll signing keys', dave);
     await intoReview(t.id);
     await drain();
-    expect(await sender().runOnce()).toMatchObject({ sent: 1, failed: 0 });
+    expect(await sendPush()).toMatchObject({ sent: 1, failed: 0 });
 
     const got = seenAt('alice');
     expect(got).toHaveLength(1);
@@ -404,7 +403,7 @@ describe('push delivery', () => {
   it('deduplicates per episode, and a new episode is pushed again', async () => {
     await taskEvent(ids.review!, 'in_review'); // the same episode, e.g. a re-delivered event
     await drain();
-    expect((await sender().runOnce()).sent).toBe(0);
+    expect((await sendPush()).sent).toBe(0);
     expect(seenAt('alice')).toHaveLength(0);
     expect((await deliveries(subs.alice!)).filter((d) => d.record_id === ids.review)).toHaveLength(
       1,
@@ -421,7 +420,7 @@ describe('push delivery', () => {
       .expect(200);
     await intoReview(ids.review!);
     await drain();
-    expect((await sender().runOnce()).sent).toBe(1);
+    expect((await sendPush()).sent).toBe(1);
     expect(seenAt('alice')).toHaveLength(1);
   });
 
@@ -431,7 +430,7 @@ describe('push delivery', () => {
     await drain();
     // Accepted before the sender ran: nothing is waiting any more.
     await db.su.query(`UPDATE tasks SET state = 'accepted' WHERE id = $1`, [t.id]);
-    expect(await sender().runOnce()).toMatchObject({ sent: 0 });
+    expect(await sendPush()).toMatchObject({ sent: 0 });
     expect(seenAt('alice')).toHaveLength(0);
     expect((await deliveries(subs.alice!)).find((d) => d.record_id === t.id)).toMatchObject({
       status: 'skipped',
@@ -455,7 +454,7 @@ describe('push delivery', () => {
     try {
       // With alice suspended, dave is the only person left who may review, so his own task is
       // his to review (ADR-0061 sole reviewer) and is pushed to him instead.
-      expect((await sender().runOnce()).sent).toBe(1);
+      expect((await sendPush()).sent).toBe(1);
     } finally {
       await db.su.query(
         `UPDATE memberships SET state = 'active' WHERE user_id = $1 AND tenant_id = $2`,
@@ -487,7 +486,7 @@ describe('push delivery', () => {
       )
       .expect(200);
     await drain();
-    expect(await sender().runOnce()).toMatchObject({ sent: 1, gone: 1 });
+    expect(await sendPush()).toMatchObject({ sent: 1, gone: 1 });
     const [msg] = seenAt('alice');
     expect(PushPayload.parse(aliceB.decrypt(msg!.body))).toMatchObject({
       body: 'A blocked task is waiting for you in Acme Robotics.',
@@ -512,7 +511,7 @@ describe('push delivery', () => {
     const t = await newTask('Tidy the backlog', dave);
     await intoReview(t.id);
     await drain();
-    await sender().runOnce();
+    await sendPush();
     expect(seenAt('alice')).toHaveLength(0);
     expect((await deliveries(subs.alice!)).find((d) => d.record_id === t.id)).toBeUndefined();
   });
@@ -548,7 +547,7 @@ describe('push delivery for approvals', () => {
         .expect(201)
     ).body as { id: string };
     await drain();
-    expect(await sender().runOnce()).toMatchObject({ sent: 1 });
+    expect(await sendPush()).toMatchObject({ sent: 1 });
     const [msg] = seenAt('approvals-alice');
     expect(PushPayload.parse(aliceB.decrypt(msg!.body))).toEqual({
       title: 'AI Company OS',

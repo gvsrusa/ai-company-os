@@ -30,7 +30,7 @@ pub(super) async fn pull(
     }
     if !changed.is_empty() {
         version=sqlx::query_scalar("UPDATE tasks SET title=coalesce($2,title),description=coalesce($3,description) WHERE id=$1::text::uuid RETURNING version").bind(c.key).bind(title).bind(description).fetch_one(&mut **tx).await?;
-        audit(tx,c,"task.updated","TaskUpdated",json!({"changed":changed,"fromVersion":p.version,"toVersion":version,"via":"tracker_sync","linkId":p.link["id"]})).await?;
+        audit_as(tx,c,p.actor,"task.updated","TaskUpdated",json!({"changed":changed,"fromVersion":p.version,"toVersion":version,"via":"tracker_sync","linkId":p.link["id"]})).await?;
     }
     if cancel {
         version = sqlx::query_scalar(
@@ -43,11 +43,12 @@ pub(super) async fn pull(
             "The linked GitHub issue #{} was closed (tracker sync).",
             p.number
         );
-        sqlx::query("INSERT INTO task_transitions (tenant_id,company_id,task_id,from_state,to_state,actor_type,actor_id,reason,correlation_id) VALUES($1::text::uuid,$2::text::uuid,$3::text::uuid,$4,'cancelled','human',$5::text::uuid,$6,$7::text::uuid)").bind(c.tenant).bind(&p.company).bind(c.key).bind(&p.state).bind(c.user).bind(&reason).bind(&c.id.0).execute(&mut **tx).await?;
+        sqlx::query("INSERT INTO task_transitions (tenant_id,company_id,task_id,from_state,to_state,actor_type,actor_id,reason,correlation_id) VALUES($1::text::uuid,$2::text::uuid,$3::text::uuid,$4,'cancelled',$8,$5::text::uuid,$6,$7::text::uuid)").bind(c.tenant).bind(&p.company).bind(c.key).bind(&p.state).bind(c.user).bind(&reason).bind(&c.id.0).bind(p.actor).execute(&mut **tx).await?;
         changed.push("state");
-        audit(
+        audit_as(
             tx,
             c,
+            p.actor,
             "task.cancelled",
             "TaskTransitioned",
             json!({"from":p.state,"to":"cancelled","reason":reason,"linkId":p.link["id"]}),
@@ -109,9 +110,10 @@ pub(super) async fn record_conflict(
         .bind(json!({"title":projection::clip(&i.title,1000),"body":projection::clip(&i.body,10000),"state":i.state,"updatedAt":i.updated_at}).to_string()).bind(c.user).fetch_optional(&mut **tx).await?;
     let conflict_id = match new {
         Some(cid) => {
-            audit(
+            audit_as(
                 tx,
                 c,
+                p.actor,
                 "tracker_link.conflict",
                 "TrackerConflictDetected",
                 json!({"linkId":id,"conflictId":cid,"reason":reason}),

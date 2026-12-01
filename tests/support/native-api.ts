@@ -1,8 +1,41 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { promisify } from 'node:util';
 import { once } from 'node:events';
 import { expect } from 'vitest';
-import type { ApiClient } from './api.js';
+import { client, tokenFor, type TestUser, type ApiClient } from './api.js';
+import type { TestDatabase } from './db.js';
 import { OIDC, TEST_ENVELOPE_KEY } from './env.js';
+
+export function nativeTestEnv(databaseUrl: string, env: Record<string, string> = {}) {
+  return {
+    ...process.env,
+    API_PORT: '0',
+    AICOS_BACKGROUND_JOBS: 'false',
+    WORKER_ENVELOPE_KEY: TEST_ENVELOPE_KEY,
+    MGMT_PORT: '0',
+    DATABASE_POOL_MAX: '4',
+    CORS_ORIGINS: '',
+    DATABASE_URL: databaseUrl,
+    CURSOR_HMAC_KEY: 'test-only-cursor-key-0123456789abcdef',
+    OIDC_ISSUER: OIDC.issuer,
+    OIDC_AUDIENCE: OIDC.audience,
+    OIDC_JWKS_URL: OIDC.jwksUrl,
+    ...env,
+  };
+}
+
+const exec = promisify(execFile);
+export async function runNativeJob(
+  databaseUrl: string,
+  job: string | readonly string[],
+  env: Record<string, string> = {},
+): Promise<Record<string, number>> {
+  const binary = process.env.AICOS_API_BIN;
+  const argv = typeof job === 'string' ? [job] : [...job];
+  const args = binary ? argv : ['run', '--quiet', '--locked', '--bin', 'aicos-api', '--', ...argv];
+  const { stdout } = await exec(binary || 'cargo', args, { env: nativeTestEnv(databaseUrl, env) });
+  return JSON.parse(stdout.trim());
+}
 
 export async function startNative(databaseUrl: string, env: Record<string, string> = {}) {
   const binary = process.env.AICOS_API_BIN;
@@ -11,20 +44,7 @@ export async function startNative(databaseUrl: string, env: Record<string, strin
     binary ? [] : ['run', '--quiet', '--locked', '--bin', 'aicos-api'],
     {
       stdio: ['ignore', 'pipe', 'inherit'],
-      env: {
-        ...process.env,
-        API_PORT: '0',
-        WORKER_ENVELOPE_KEY: TEST_ENVELOPE_KEY,
-        MGMT_PORT: '0',
-        DATABASE_POOL_MAX: '4',
-        CORS_ORIGINS: '',
-        DATABASE_URL: databaseUrl,
-        CURSOR_HMAC_KEY: 'test-only-cursor-key-0123456789abcdef',
-        OIDC_ISSUER: OIDC.issuer,
-        OIDC_AUDIENCE: OIDC.audience,
-        OIDC_JWKS_URL: OIDC.jwksUrl,
-        ...env,
-      },
+      env: nativeTestEnv(databaseUrl, env),
     },
   );
   await once(child, 'spawn');
@@ -64,3 +84,27 @@ export async function compareApiRead(
   expect(actual.headers.etag).toBe(expected.headers.etag);
   return actual.body;
 }
+
+/** HTTP-only test fixture. All requests, including setup, enter the same Rust listener. */
+export async function startRustApi(
+  db: TestDatabase,
+  opts: { tenantCreateLimit?: number; taskQueue?: string; env?: Record<string, string> } = {},
+) {
+  const { child, publicUrl, managementUrl } = await startNative(db.runtimeUrl, {
+    NODE_ENV: 'test',
+    TENANT_CREATE_LIMIT_PER_MIN: String(opts.tenantCreateLimit ?? 100),
+    TEMPORAL_TASK_QUEUE: opts.taskQueue ?? 'agent-runs-unused-in-test',
+    ...opts.env,
+  });
+  return {
+    server: publicUrl,
+    managementUrl,
+    anon: client(publicUrl),
+    async as(user: TestUser) {
+      await tokenFor(user);
+      return client(publicUrl, user);
+    },
+    close: () => stopNative(child),
+  };
+}
+export type RustTestApi = Awaited<ReturnType<typeof startRustApi>>;

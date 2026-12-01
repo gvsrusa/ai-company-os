@@ -1,4 +1,4 @@
-import { startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
 import { createDecipheriv, createECDH, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -14,7 +14,6 @@ import {
 } from '@aicos/contracts';
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { expectQueueParity } from '../support/queue-parity.js';
@@ -88,7 +87,7 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 async function subscribe(who: ApiClient, b: Browser, name: string, kinds: string[]) {
   const r = await who
     .post(
@@ -493,7 +492,7 @@ describe('browser push makes the same decision at send time (ADR-0098)', () => {
 
   it('a suspended initiator’s failed run is pushed to the admin, not to teammates', async () => {
     const id = await failedByDave('Ship the invoices');
-    await whileDave(() => sender().runOnce());
+    await whileDave(() => sendPush());
     expect(await deliveries(subs.carol!, id)).toEqual([
       expect.objectContaining({ status: 'sent' }),
     ]);
@@ -517,7 +516,7 @@ describe('browser push makes the same decision at send time (ADR-0098)', () => {
   it('reinstated before sending: the admin’s fallback is not sent; the initiator’s is', async () => {
     const id = await failedByDave('Rebuild the cache');
     await whileDave(async () => expect(await itemsFor(carol, id)).toHaveLength(1));
-    await sender().runOnce();
+    await sendPush();
     expect(await deliveries(subs.carol!, id)).toEqual([
       expect.objectContaining({ status: 'skipped', reason: 'not actionable by the subscriber' }),
     ]);
@@ -530,7 +529,7 @@ describe('browser push makes the same decision at send time (ADR-0098)', () => {
     const id = await failedByDave('Rotate the logs');
     await whileDave(async () => {
       await move(carol, id, 'ready', 'retry');
-      await sender().runOnce();
+      await sendPush();
     });
     expect(await deliveries(subs.carol!, id)).toEqual([
       expect.objectContaining({ status: 'skipped' }),
@@ -545,7 +544,7 @@ describe('browser push makes the same decision at send time (ADR-0098)', () => {
       await failedRun(id, ids.dave!, 'tests failed again.');
       await failTask(id);
       await drain();
-      await sender().runOnce();
+      await sendPush();
     });
     const rows = await deliveries(subs.carol!, id);
     expect(rows).toHaveLength(2);
@@ -567,7 +566,7 @@ describe('browser push makes the same decision at send time (ADR-0098)', () => {
     await drain();
     await whileDave(async () => {
       await move(alice, resolved.id, 'ready', 'budget approved');
-      await sender().runOnce();
+      await sendPush();
     });
     expect(await deliveries(subs.carol!, pushed.id)).toEqual([
       expect.objectContaining({ status: 'sent' }),

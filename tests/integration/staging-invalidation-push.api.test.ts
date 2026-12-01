@@ -1,4 +1,4 @@
-import { startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
 import { createDecipheriv, createECDH, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -22,7 +22,6 @@ import {
 import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
@@ -272,7 +271,7 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 async function subscribe(
   who: ApiClient,
   b: Browser,
@@ -556,7 +555,7 @@ describe('browser push for a live release whose staging evidence was invalidated
     // Carol has left (suspended) by the time the sender runs.
     await setMembership(ids.carol!, 'suspended');
     try {
-      await sender().runOnce();
+      await sendPush();
     } finally {
       await setMembership(ids.carol!, 'active');
     }
@@ -592,7 +591,7 @@ describe('browser push for a live release whose staging evidence was invalidated
       checked: 'Production healthy after the newer staging observation',
       addressesStagingInvalidation: key.slice(`staging:${ids.prod}:`.length),
     }).expect(201);
-    await sender().runOnce();
+    await sendPush();
     expect(await last(subs.dave!)).toMatchObject({
       status: 'skipped',
       reason: 'not actionable by the subscriber',
@@ -602,7 +601,7 @@ describe('browser push for a live release whose staging evidence was invalidated
     const next = await newerStagingCheck();
     await drain();
     expect(await last(subs.dave!)).toMatchObject({ status: 'pending', episode: next });
-    await sender().runOnce();
+    await sendPush();
     expect(await last(subs.dave!)).toMatchObject({ status: 'sent', episode: next });
     expect(received('dave', dv)).toHaveLength(1);
     expect((await deliveries(subs.dave!)).map((d) => d.episode)).toHaveLength(3);
@@ -613,7 +612,7 @@ describe('browser push for a live release whose staging evidence was invalidated
     await drain();
     await setOnCall(null);
     try {
-      await sender().runOnce();
+      await sendPush();
     } finally {
       await setOnCall(ids.dave!);
     }
@@ -633,7 +632,7 @@ describe('browser push for a live release whose staging evidence was invalidated
     await drain();
     const newer = await newerStagingCheck();
     await drain();
-    await sender().runOnce();
+    await sendPush();
     const ds = await deliveries(subs.dave!);
     expect(ds.find((d) => d.episode === older)).toMatchObject({
       status: 'skipped',
@@ -649,7 +648,7 @@ describe('browser push for a live release whose staging evidence was invalidated
     expect(await last(subs.dave!)).toMatchObject({ status: 'pending', episode: key });
     await deploy('production', R0, dg('0'));
     await drain();
-    await sender().runOnce();
+    await sendPush();
     expect((await deliveries(subs.dave!)).find((d) => d.episode === key)).toMatchObject({
       status: 'skipped',
       reason: 'not actionable by the subscriber',

@@ -1,6 +1,7 @@
 packages:
   - apps/*
   - packages/*
+  - tests/reference-api
 allowBuilds:
   '@swc/core': true
   esbuild: true

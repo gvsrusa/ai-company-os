@@ -1,3 +1,4 @@
+import { atApp, apiOrigin as API } from './origins.js';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
@@ -18,7 +19,6 @@ import { OIDC } from '../support/env.js';
  *   the main flows (add a requirement, create a task, decide an approval) are reached and
  *   completed with Tab, typing and Enter alone.
  */
-const API = 'http://127.0.0.1:4000';
 const run = Date.now().toString(36);
 const inventory: Record<string, unknown> = {};
 
@@ -58,7 +58,7 @@ async function login(browser: Browser, user: string) {
   await page.fill('#username', user);
   await page.fill('#password', OIDC.password);
   await page.click('#kc-login');
-  await expect(page).toHaveURL(/localhost:3000\//);
+  await expect(page).toHaveURL(atApp);
   return { context, page };
 }
 

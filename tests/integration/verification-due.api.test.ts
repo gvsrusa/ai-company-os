@@ -1,4 +1,4 @@
-import { startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
 import { createDecipheriv, createECDH, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -19,7 +19,6 @@ import {
 } from '@aicos/contracts';
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
@@ -96,7 +95,7 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 async function subscribe(who: ApiClient, b: ReturnType<typeof browser>, path: string) {
   const r = await who
     .post(
@@ -394,7 +393,7 @@ describe('verification follow-up (ADR-0072)', () => {
     expect(v.nearbySignals.items.map((s) => s.id)).toContain(nearby.id);
     for (const who of [alice, carol, dave]) expect(await due(who)).toEqual([]);
     await drain();
-    await sender().runOnce();
+    await sendPush();
     expect(await deliveries(ids.daveSub)).toEqual([]);
     expect(push.seen).toEqual([]);
   });
@@ -430,7 +429,7 @@ describe('verification follow-up (ADR-0072)', () => {
     expect(await dueFor(carol, ids.d1!)).toEqual([]);
 
     await drain();
-    expect(await sender().runOnce()).toMatchObject({ sent: 1, skipped: 1 });
+    expect(await sendPush()).toMatchObject({ sent: 1, skipped: 1 });
     const dd = await deliveries(ids.daveSub);
     expect(dd).toEqual([
       {
@@ -460,7 +459,7 @@ describe('verification follow-up (ADR-0072)', () => {
       [p.tenant, ids.d1],
     );
     await drain();
-    expect(await sender().runOnce()).toMatchObject({ claimed: 0 });
+    expect(await sendPush()).toMatchObject({ claimed: 0 });
     expect(await deliveries(ids.daveSub)).toHaveLength(1);
   });
 
@@ -478,7 +477,7 @@ describe('verification follow-up (ADR-0072)', () => {
     expect(item!.detail).toMatch(/relied on a withdrawn link/);
     expect(item!.detail).toMatch(/Record a correction/);
     await drain();
-    expect(await sender().runOnce()).toMatchObject({ sent: 1 });
+    expect(await sendPush()).toMatchObject({ sent: 1 });
     expect((await deliveries(ids.daveSub)).at(-1)).toMatchObject({
       status: 'sent',
       episode: `verification:${ids.d1}:check:${ids.check1}`,
@@ -496,7 +495,7 @@ describe('verification follow-up (ADR-0072)', () => {
     await link(ids.d2, { signalId: s.id });
     await drain();
     await check(ids.d2);
-    expect(await sender().runOnce()).toMatchObject({ sent: 0 });
+    expect(await sendPush()).toMatchObject({ sent: 0 });
     expect((await deliveries(ids.daveSub)).at(-1)).toMatchObject({
       status: 'skipped',
       record_id: ids.d2,
@@ -521,7 +520,7 @@ describe('verification follow-up (ADR-0072)', () => {
       }
       // Push follows the queue: the owner's browser now gets it, the suspended member's not.
       await drain();
-      await sender().runOnce();
+      await sendPush();
       expect((await deliveries(ids.aliceSub)).at(-1)).toMatchObject({
         status: 'sent',
         record_id: ids.d3,

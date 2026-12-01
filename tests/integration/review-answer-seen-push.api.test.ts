@@ -15,8 +15,7 @@ import {
 } from '@aicos/contracts';
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
-import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
@@ -135,7 +134,7 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 let round = 0;
 async function subscribe(
   who: ApiClient,
@@ -282,7 +281,7 @@ describe('Answer ready after Mark seen (ADR-0178)', () => {
     for (const s of [subs.c1, subs.c2])
       expect(await rows(s.id)).toMatchObject([{ kind: 'review_answer', status: 'pending' }]);
     await seen(q.id);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 2, sent: 0, skipped: 2 });
+    expect(await sendPush()).toMatchObject({ claimed: 2, sent: 0, skipped: 2 });
     expect(push.seen).toEqual([]);
     for (const s of [subs.c1, subs.c2]) {
       expect(await rows(s.id)).toMatchObject([{ status: 'skipped', reason: 'already seen' }]);
@@ -319,11 +318,11 @@ describe('Answer ready after Mark seen (ADR-0178)', () => {
       `UPDATE push_deliveries SET not_before = now() + interval '1 hour' WHERE subscription_id = $1`,
       [subs.c2.id],
     );
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, sent: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, sent: 1 });
     expect(hits(subs.c1.name)).toHaveLength(1);
     await seen(q.id);
     await due(subs.c2.id);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, skipped: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, skipped: 1 });
     expect(hits(subs.c2.name)).toEqual([]);
     // The delivery handed to the push service keeps its record.
     expect(await rows(subs.c1.id)).toMatchObject([{ status: 'sent', reason: null }]);
@@ -352,7 +351,7 @@ describe('Answer ready after Mark seen (ADR-0178)', () => {
     await keepReviewer();
     await db.su.query(`DELETE FROM push_deliveries WHERE subscription_id = $1`, [subs.c2.id]);
     push.respond(subs.c1.name, { status: 503, headers: { 'retry-after': '1' } });
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, retried: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, retried: 1 });
     expect(await rows(subs.c1.id)).toMatchObject([{ status: 'pending', record_id: q1.id }]);
     await seen(q1.id);
     // The second answer arrives after the mark: its own delivery is unseen and is sent.
@@ -361,7 +360,7 @@ describe('Answer ready after Mark seen (ADR-0178)', () => {
     await keepReviewer();
     await db.su.query(`DELETE FROM push_deliveries WHERE subscription_id = $1`, [subs.c2.id]);
     await due(subs.c1.id);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 2, sent: 1, skipped: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 2, sent: 1, skipped: 1 });
     const byQuestion = new Map((await rows(subs.c1.id)).map((x) => [x.record_id, x]));
     expect(byQuestion.get(q1.id)).toMatchObject({ status: 'skipped', reason: 'already seen' });
     expect(byQuestion.get(q2.id)).toMatchObject({ status: 'sent' });
@@ -382,7 +381,7 @@ describe('Answer ready after Mark seen (ADR-0178)', () => {
       `UPDATE push_deliveries SET not_before = now() + interval '1 hour' WHERE subscription_id = $1`,
       [subs.c2.id],
     );
-    expect(await sender().runOnce()).toMatchObject({ sent: 1 });
+    expect(await sendPush()).toMatchObject({ sent: 1 });
     const [d] = await rows(subs.c1.id);
     // Opening the alert (its current action, then the task discussion) marks nothing.
     expect(await action(carol, subs.c1.id, must(d).id)).toMatchObject({ state: 'open' });
@@ -396,7 +395,7 @@ describe('Answer ready after Mark seen (ADR-0178)', () => {
         .rows,
     ).toEqual([]);
     await due(subs.c2.id);
-    expect(await sender().runOnce()).toMatchObject({ sent: 1 });
+    expect(await sendPush()).toMatchObject({ sent: 1 });
     expect(hits(subs.c2.name)).toHaveLength(1);
     await accept(r.task);
   });
@@ -410,13 +409,13 @@ describe('Answer ready after Mark seen (ADR-0178)', () => {
       await drain();
       await keepReviewer();
       await db.su.query(`DELETE FROM push_deliveries WHERE subscription_id = $1`, [subs.c2.id]);
-      await Promise.all([sender().runOnce(), seen(q.id)]);
+      await Promise.all([sendPush(), seen(q.id)]);
       const d = (await rows(subs.c1.id)).find((x) => x.record_id === q.id);
       if (hits(subs.c1.name).length === 1)
         expect(d).toMatchObject({ status: 'sent' }); // handed over before the mark: kept
       else expect(d).toMatchObject({ status: 'skipped', reason: 'already seen' });
       // Nothing is sent afterwards either way.
-      await sender().runOnce();
+      await sendPush();
       expect(hits(subs.c1.name).length).toBeLessThanOrEqual(1);
       await accept(r.task);
     }

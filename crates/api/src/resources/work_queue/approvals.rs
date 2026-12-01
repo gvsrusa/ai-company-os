@@ -6,28 +6,22 @@ pub(super) async fn collect(ctx: &mut TenantScope, q: &mut Queue<'_>) -> Result<
     let approvals = approval_center::center::items(ctx, q.filter.record).await?;
     let visible = approvals
         .iter()
-        .filter(|a| a["canDecide"] == true && a["kind"] != "task_review")
+        .filter(|a| a.dto["canDecide"] == true && a.dto["kind"] != "task_review")
         .collect::<Vec<_>>();
     if visible.is_empty() {
         return Ok(());
     }
     let app_ids = visible
         .iter()
-        .filter_map(|a| a["subject"]["applicationId"].as_str())
+        .filter_map(|a| a.dto["subject"]["applicationId"].as_str())
         .collect::<Vec<_>>();
-    let owning=sqlx::query_as::<_,(String,String)>("SELECT id::text,owning_project_id::text FROM applications WHERE id=ANY($1::text[]::uuid[])")
+    let owning=sqlx::query_as::<_,(String,String)>("SELECT id::text,owning_project_id::text FROM applications WHERE id IN (SELECT unnest($1::text[])::uuid)")
         .bind(app_ids).fetch_all(&mut *ctx.tx).await?.into_iter().collect::<HashMap<_,_>>();
-    let gated_ids = visible
-        .iter()
-        .filter(|a| a["kind"] == "gated_action")
-        .filter_map(|a| a["id"].as_str())
-        .collect::<Vec<_>>();
-    let gated=sqlx::query_as::<_,(String,String,Option<String>)>("SELECT a.id::text,a.approver_role,r.project_id::text FROM approval_requests a LEFT JOIN agent_runs r ON r.id=a.run_id WHERE a.id=ANY($1::text[]::uuid[])")
-        .bind(gated_ids).fetch_all(&mut *ctx.tx).await?.into_iter().map(|(id,role,project)|(id,(role,project))).collect::<HashMap<_,_>>();
-    for a in visible {
+    for entry in visible {
+        let a = &entry.dto;
+        let g = entry.gate.as_ref();
         let id = text(a, "id")?;
         let kind = text(a, "kind")?;
-        let g = gated.get(id);
         let (resource, record_type, destination, tab, actor) = match kind {
             "change_proposal" => (
                 "interface",

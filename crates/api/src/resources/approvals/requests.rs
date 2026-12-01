@@ -10,7 +10,22 @@ pub(in crate::resources) async fn load(
     limit: Option<i64>,
     open: bool,
 ) -> Result<Vec<Value>, Problem> {
-    let rows: Vec<String> = sqlx::query_scalar(include_str!("requests.sql"))
+    Ok(load_with_project(ctx, company, id, status, limit, open)
+        .await?
+        .into_iter()
+        .map(|(dto, _)| dto)
+        .collect())
+}
+
+pub(super) async fn load_with_project(
+    ctx: &mut TenantScope,
+    company: Option<&str>,
+    id: Option<&str>,
+    status: Option<&str>,
+    limit: Option<i64>,
+    open: bool,
+) -> Result<Vec<(Value, Option<String>)>, Problem> {
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(include_str!("requests.sql"))
         .bind(company)
         .bind(id)
         .bind(status)
@@ -21,13 +36,13 @@ pub(in crate::resources) async fn load(
         .fetch_all(&mut *ctx.tx)
         .await?;
     rows.into_iter()
-        .map(|s| {
+        .map(|(s, project)| {
             let mut item: Value = serde_json::from_str(&s).map_err(|_| Problem::Internal)?;
             item["title"] = json!(title::title(
                 item["action"].as_str().ok_or(Problem::Internal)?,
                 &item["target"]
             ));
-            Ok(item)
+            Ok((item, project))
         })
         .collect()
 }

@@ -45,8 +45,9 @@ pub(super) async fn findings(
                 kind: "drift_finding",
                 ..run.change
             }
-            .record(
+            .record_as(
                 tx,
+                run.actor(),
                 "drift.no_longer_detected",
                 "DriftNoLongerDetected",
                 json!({"kind":kind,"subjectId":subject}),
@@ -72,10 +73,12 @@ pub(super) async fn findings(
             continue;
         };
         let reason = &d.details["reason"];
-        Change{key:&id,kind:"drift_finding",..run.change}.record(tx,"drift.detected","DriftDetected",
+        Change{key:&id,kind:"drift_finding",..run.change}.record_as(tx,run.actor(),"drift.detected","DriftDetected",
             json!({"kind":kind,"subjectId":subject,"reason":reason}),json!({"findingId":id,"companyId":company,"kind":kind,"subjectId":subject,"reason":reason})).await?;
         counts.new_findings += 1;
-        if kind == "api_spec_drift" {
+        if kind == "api_spec_drift"
+            && (run.actor() != "service" || aicos_authz::can("service", "knowledge.ingest"))
+        {
             let version = d.details["publishedVersionId"]
                 .as_str()
                 .ok_or(Problem::Internal)?;
@@ -110,12 +113,12 @@ async fn mark_stale(
             (SELECT id FROM interface_versions WHERE interface_id=$2::text::uuid) RETURNING id::text")
             .bind(company).bind(interface).fetch_all(&mut **tx).await?;
         if !items.is_empty(){
-            Change{key:interface,kind:"interface",..run.change}.write(tx,"human","knowledge.marked_stale","KnowledgeMarkedStale",
+            Change{key:interface,kind:"interface",..run.change}.write(tx,run.actor(),"knowledge.marked_stale","KnowledgeMarkedStale",
                 json!({"findingId":finding,"reason":reason,"count":items.len(),"items":&items[..items.len().min(100)]}),json!({"interfaceId":interface,"companyId":company})).await?;
         }
         Ok::<_,sqlx::Error>(items.len())
     }.await;
-    crate::resources::knowledge::ingest::finish_stale(
+    crate::resources::knowledge::ingest::finish_stale_as(
         tx,
         &Change {
             key: version,
@@ -123,6 +126,7 @@ async fn mark_stale(
             ..run.change
         },
         company,
+        run.actor(),
         mark,
     )
     .await

@@ -262,7 +262,14 @@ pub(super) async fn complete(
         ("deployment.failed", "DeploymentFailed")
     };
     let revision: &str = row.try_get("revision")?;
-    audit(&mut ctx.tx,&change,service,action,event,json!({"applicationId":row.try_get::<&str,_>("application_id")?,
+    let actor = || {
+        if ctx.role == "service" {
+            AuditActor::Service(service)
+        } else {
+            AuditActor::Human
+        }
+    };
+    audit(&mut ctx.tx,&change,actor(),action,event,json!({"applicationId":row.try_get::<&str,_>("application_id")?,
         "environment":row.try_get::<&str,_>("environment")?,"revision":revision,"source":completion.source,"rolledBack":rolled_back})).await?;
     if let Some(prior) = rolled_back {
         audit(
@@ -272,7 +279,7 @@ pub(super) async fn complete(
                 version: 1,
                 ..change
             },
-            service,
+            actor(),
             "deployment.rolled_back",
             "DeploymentRolledBack",
             json!({"byDeploymentId":key,"revision":revision}),

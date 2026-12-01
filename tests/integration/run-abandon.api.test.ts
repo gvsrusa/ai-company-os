@@ -1,7 +1,13 @@
+import { runNativeJob } from '../support/native-api.js';
+import {
+  checkOutcome,
+  fenceRun,
+  makeOutcomeDue,
+  seedUndispatchedRun,
+} from '../support/run-outcomes.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { pino } from 'pino';
-import { Client, Connection, WorkflowNotFoundError } from '@temporalio/client';
 import {
   InvitationCreated,
   RunAbandonment,
@@ -13,8 +19,6 @@ import { createDb, withTenantTx } from '@aicos/database';
 import { signEnvelope } from '@aicos/agent-runtime';
 import { createActivities } from '../../apps/worker/src/activities.js';
 import { modelRegistry } from '../../apps/worker/src/models.js';
-import { RuntimeService, type Ctx } from '../../apps/api/src/runtime/runtime.service.js';
-import { RunOutcomeReconciler } from '../../apps/api/src/runtime/run-outcome.reconciler.js';
 import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { pgUrl } from '../support/env.js';
@@ -57,40 +61,7 @@ const taskQueue = `test-abandon-${randomUUID()}`;
 let model = new ScriptedModel(() => ({ content: 'done' }));
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const reconciler = () => api.app.get(RunOutcomeReconciler);
-const runtime = () => api.app.get(RuntimeService);
 const wf = (runId: string) => api.deps.temporal.workflow.getHandle(`agent-run-${runId}`);
-const ctx = (): Ctx => ({
-  scope: { tenantId: tenant, userId: ids.alice! },
-  correlationId: randomUUID(),
-});
-/** A reconciler whose execution service has no history of any workflow (retention expired). */
-const expired = () =>
-  new RunOutcomeReconciler(
-    api.deps.db,
-    {
-      workflow: {
-        getHandle: (id: string) => ({
-          describe: () => Promise.reject(new WorkflowNotFoundError('not found', id, undefined)),
-        }),
-      },
-    } as unknown as Pick<Client, 'workflow'>,
-    pino({ level: 'silent' }),
-  );
-/** A reconciler whose execution service cannot be reached. */
-function unreachable() {
-  const r = new RunOutcomeReconciler(
-    api.deps.db,
-    new Client({
-      connection: Connection.lazy({ address: '127.0.0.1:1', connectTimeout: 1000 }),
-      namespace: 'aicos',
-    }),
-    pino({ level: 'silent' }),
-  );
-  r.describeTimeoutMs = 2_000;
-  return r;
-}
-
 async function readyTask(title: string) {
   const t = Task.parse(
     (
@@ -187,10 +158,7 @@ const abandon = (c: ApiClient, runId: string, checkRevision: number, extra: obje
 /** A committed run whose hand-off is settled as started; no workflow was ever started for it. */
 async function settledRun(title: string) {
   const taskId = await readyTask(title);
-  const c = ctx();
-  const r = await withTenantTx(api.deps.db, c.scope, (trx) =>
-    runtime().createRun(trx, c, taskId, agentId),
-  );
+  const r = await seedUndispatchedRun(db, taskId, agentId, ids.alice!);
   await db.su.query(
     `UPDATE run_dispatches SET state = 'started', settled_at = now() - interval '1 hour' WHERE run_id = $1`,
     [r.id],
@@ -200,8 +168,8 @@ async function settledRun(title: string) {
 /** Unknown outcome (missing history), cancellation committed (not delivered): closable. */
 async function closable(title: string) {
   const s = await settledRun(title);
-  expect(await expired().reconcileRun(tenant, s.runId)).toBe('unknown');
-  await runtime().requestCancellation(ctx(), s.runId);
+  expect(await checkOutcome(db, s.runId, 'NOT_FOUND')).toBe('unknown');
+  await fenceRun(db, alice, h, s.runId);
   const rv = await review(alice, s.runId);
   expect(rv.eligible).toBe(true);
   return { ...s, revision: rv.observation!.revision };
@@ -296,7 +264,7 @@ describe('closing a fenced run whose history is missing, with a paid call outsta
       async () => (await holdsOf(runId)).some((x) => x.state === 'held'),
       'a held reservation',
     );
-    expect(await expired().reconcileRun(tenant, runId)).toBe('unknown');
+    expect(await checkOutcome(db, runId, 'NOT_FOUND')).toBe('unknown');
 
     // Not fenced yet: refused, and the review says why.
     let rv = await review(alice, runId);
@@ -305,7 +273,7 @@ describe('closing a fenced run whose history is missing, with a paid call outsta
     expect(r0.body.code).toBe('run_cancellation_required');
 
     // The fence commits (the delivery is not made: the execution service "has no history").
-    await runtime().requestCancellation(ctx(), runId);
+    await fenceRun(db, alice, h, runId);
     rv = await review(alice, runId);
     expect(rv).toMatchObject({
       runState: 'running',
@@ -374,8 +342,8 @@ describe('closing a fenced run whose history is missing, with a paid call outsta
       nextCheckAt: null,
       abandonment: { decidedBy: ids.alice, checkRevision: decision.checkRevision },
     });
-    expect(await expired().reconcileRun(tenant, runId)).toBe('skipped');
-    expect((await reconciler().runOnce({ firstCheckAfterSeconds: 0 })).claimed).toBe(0);
+    expect(await checkOutcome(db, runId, 'NOT_FOUND')).toBe('skipped');
+    expect((await runNativeJob(db.runtimeUrl, ['reconcile-run-outcomes', '0'])).claimed).toBe(0);
     // A second closure is refused.
     expect((await abandon(alice, runId, check.revision).expect(409)).body.code).toBe('conflict');
 
@@ -429,8 +397,8 @@ describe('refusals', () => {
       async () => (await eventsOf(r.id)).some((e) => e.type === 'MODEL_REQUESTED'),
       'the first model call',
     );
-    expect(await reconciler().reconcileRun(tenant, r.id)).toBe('running');
-    await runtime().requestCancellation(ctx(), r.id);
+    expect(await checkOutcome(db, r.id)).toBe('running');
+    await fenceRun(db, alice, h, r.id);
     const rv = await review(alice, r.id);
     expect(rv.blockers).toEqual(['outcome_not_unknown']);
     expect((await abandon(alice, r.id, rv.observation!.revision).expect(409)).body.code).toBe(
@@ -449,12 +417,12 @@ describe('refusals', () => {
 
   it('an unknown run not yet checked or not fenced cannot be closed', async () => {
     const fresh = await settledRun('Not checked');
-    await runtime().requestCancellation(ctx(), fresh.runId);
+    await fenceRun(db, alice, h, fresh.runId);
     expect((await abandon(alice, fresh.runId, 1).expect(409)).body.code).toBe(
       'run_outcome_not_unknown',
     );
     const unfenced = await settledRun('Not fenced');
-    expect(await unreachable().reconcileRun(tenant, unfenced.runId)).toBe('unknown');
+    expect(await checkOutcome(db, unfenced.runId, 'UNREACHABLE')).toBe('unknown');
     const rv = await review(alice, unfenced.runId);
     expect(rv.observation).toMatchObject({ workflowStatus: 'UNREACHABLE' });
     expect(
@@ -468,8 +436,10 @@ describe('refusals', () => {
 
   it('a stale confirmation (a newer check, or another run) is refused', async () => {
     const c = await closable('Stale');
+    await makeOutcomeDue(db, c.runId);
+    c.revision = (await review(alice, c.runId)).observation!.revision;
     // The platform looks again meanwhile: the revision moves.
-    expect(await expired().reconcileRun(tenant, c.runId)).toBe('unknown');
+    expect(await checkOutcome(db, c.runId, 'NOT_FOUND')).toBe('unknown');
     const res = await abandon(alice, c.runId, c.revision).expect(412);
     expect(res.body.code).toBe('precondition_failed');
     const other = await settledRun('Other');
@@ -629,11 +599,11 @@ describe('races and stale runs', () => {
       workflows.push(s.runId);
       await wf(s.runId).terminate('test: ended');
       // Seen as unknown while the service was down, then fenced and reviewed.
-      expect(await unreachable().reconcileRun(tenant, s.runId)).toBe('unknown');
-      await runtime().requestCancellation(ctx(), s.runId);
+      expect(await checkOutcome(db, s.runId, 'UNREACHABLE')).toBe('unknown');
+      await fenceRun(db, alice, h, s.runId);
       const rev = (await review(alice, s.runId)).observation!.revision;
       const close = () => abandon(alice, s.runId, rev).then((r) => r.status);
-      const recover = () => reconciler().reconcileRun(tenant, s.runId);
+      const recover = () => checkOutcome(db, s.runId);
       const [a, b] = await Promise.all(i % 2 ? [close(), recover()] : [recover(), close()]);
       const status = (i % 2 ? a : b) as number;
       const verdict = (i % 2 ? b : a) as string;

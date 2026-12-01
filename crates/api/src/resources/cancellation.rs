@@ -188,7 +188,7 @@ async fn deliver(
 
 #[derive(Default, Serialize)]
 pub(crate) struct Pass {
-    claimed: usize,
+    pub(crate) claimed: usize,
     delivered: usize,
     settled: usize,
     pending: usize,

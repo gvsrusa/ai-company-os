@@ -1,10 +1,8 @@
-import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import type { Server } from 'node:http';
 import type { Logger } from 'pino';
-import { createApp, createLogger, defaultDeps, type AppDeps } from '../../apps/api/src/app.js';
-import { loadEnv } from '../../apps/api/src/config/env.js';
-import type { GitHubClientFactory } from '../../apps/api/src/engineering/engineering.service.js';
+import type { AppDeps, createApp } from '../reference-api/src/app.js';
+import type { GitHubClientFactory } from '../reference-api/src/engineering/engineering.service.js';
 import { OIDC, TEST_ENVELOPE_KEY } from './env.js';
 import type { TestDatabase } from './db.js';
 
@@ -44,7 +42,8 @@ async function requestToken(user: TestUser): Promise<string> {
 }
 
 export interface TestApi {
-  app: INestApplication;
+  nativeEnv: Record<string, string>;
+  app: Awaited<ReturnType<typeof createApp>>;
   server: Server;
   /** The dependencies the app was built with (database pool, request metrics). */
   deps: AppDeps;
@@ -117,6 +116,10 @@ export async function startApi(
     log?: Logger;
   } = {},
 ): Promise<TestApi> {
+  const [{ createApp, createLogger, defaultDeps }, { loadEnv }] = await Promise.all([
+    import('../reference-api/src/app.js'),
+    import('../reference-api/src/config/env.js'),
+  ]);
   const env = loadEnv({
     NODE_ENV: 'test',
     DATABASE_URL: db.runtimeUrl,
@@ -143,6 +146,7 @@ export async function startApi(
     app,
     server,
     deps,
+    nativeEnv: opts.env ?? {},
     anon: client(server),
     as: async (user) => {
       await tokenFor(user);

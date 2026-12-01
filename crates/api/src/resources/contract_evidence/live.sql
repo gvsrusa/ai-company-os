@@ -1,5 +1,5 @@
 WITH eligible AS (
-    SELECT id FROM interfaces WHERE application_id=$1::text::uuid AND source_repository_id=$2::text::uuid AND source_path IS NOT NULL
+    SELECT id,source_path FROM interfaces WHERE application_id=$1::text::uuid AND source_repository_id=$2::text::uuid AND source_path IS NOT NULL
     ORDER BY created_at,id LIMIT 26
 ), versions AS (
     SELECT v.id,v.interface_id,v.contract_digest,
@@ -12,7 +12,7 @@ WITH eligible AS (
     JOIN applications a ON a.id=e.consumer_application_id JOIN eligible i ON i.id=v.interface_id
     WHERE e.retired_at IS NULL AND e.provenance<>'inferred_candidate'
 )
-SELECT json_build_object('interfaceId',i.id,'baselineVersionId',latest.id,'baselineDigest',latest.contract_digest,
+SELECT json_build_object('interfaceId',i.id,'sourcePath',i.source_path,'baselineVersionId',latest.id,'baselineDigest',latest.contract_digest,
     'consumers',coalesce((SELECT json_agg(e.consumer ORDER BY e.consumer COLLATE "C") FROM edges e WHERE e.interface_id=i.id),'[]'),
     'versions',coalesce((SELECT json_agg(json_build_object('versionId',v.id,'digest',v.contract_digest) ORDER BY v.id)
         FROM versions v WHERE v.interface_id=i.id AND (v.recency=1 OR EXISTS (SELECT 1 FROM edges e WHERE e.interface_version_id=v.id))),'[]'))::text

@@ -5,7 +5,7 @@ import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { gitRoot, type GitRoot } from '../support/git.js';
-import { ReconciliationScheduler } from '../../apps/api/src/operations/reconciliation.scheduler.js';
+import { ReconciliationScheduler } from '../reference-api/src/operations/reconciliation.scheduler.js';
 
 /**
  * NFR-014 benchmark: reconciliation finds every intentionally introduced piece of stale metadata

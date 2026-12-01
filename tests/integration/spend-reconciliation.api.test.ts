@@ -21,7 +21,6 @@ import {
 } from '@aicos/contracts';
 import { modelRegistry } from '../../apps/worker/src/models.js';
 import { workflowsPath } from '../../apps/worker/src/worker.js';
-import { SpendLedgerWorkers } from '../../apps/api/src/runtime/ledger-workers.js';
 import { asRuntime, createTestDatabase, type TestDatabase } from '../support/db.js';
 import { pgUrl } from '../support/env.js';
 import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
@@ -420,23 +419,14 @@ describe('worker availability and certain refusals before work starts', () => {
   });
 
   it('a failed Temporal query reads as unknown, not as offline', async () => {
-    const w = api.app.get(SpendLedgerWorkers) as unknown as {
-      temporal: unknown;
-      cached: unknown;
-    };
     const unavailable = await startNative(db.runtimeUrl, { TEMPORAL_ADDRESS: '127.0.0.1:1' });
-    const real = w.temporal;
+    const offline = alice.at(unavailable.publicUrl);
     try {
-      w.temporal = {
-        workflowService: {
-          describeTaskQueue: () => Promise.reject(new Error('14 UNAVAILABLE: no connection')),
-        },
-      };
-      w.cached = null;
       const taskId = await readyTask(pr);
       const runner = await agent('unknown-runner', [R.paid]);
       const pv = RunPreview.parse(
-        (await alice.get(`/v1/tasks/${taskId}/run-preview?agentId=${runner}`, h).expect(200)).body,
+        (await offline.get(`/v1/tasks/${taskId}/run-preview?agentId=${runner}`, h).expect(200))
+          .body,
       );
       expect(pv.reasons).toContainEqual({
         code: 'ledger_worker_unknown',
@@ -445,16 +435,12 @@ describe('worker availability and certain refusals before work starts', () => {
       });
       expect(pv.reasons.some((r) => r.code === 'ledger_worker_offline')).toBe(false);
       const path = `/v1/tenants/${h['X-Tenant-Id']}/ledger-workers`;
-      const expected = await alice.get(path, h).expect(200);
       const result = await client(unavailable.publicUrl, 'alice@alpha.test')
         .get(path, h)
         .expect(200);
-      expect(result.text).toBe(expected.text);
       expect(result.body.state).toBe('unknown');
     } finally {
       await stopNative(unavailable.child);
-      w.temporal = real;
-      w.cached = null;
     }
   });
 

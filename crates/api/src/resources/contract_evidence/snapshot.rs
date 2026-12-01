@@ -4,6 +4,10 @@ use super::*;
 #[serde(rename_all = "camelCase")]
 struct Interface {
     interface_id: String,
+    // The immutable check stores the source path. Compare it with today's registration while
+    // retaining the digest format used by already-issued merge approvals.
+    #[serde(skip_serializing)]
+    source_path: Option<String>,
     baseline_version_id: Option<String>,
     baseline_digest: Option<String>,
     consumers: Vec<String>,
@@ -47,6 +51,7 @@ fn recorded(check: &Value, versions: Option<&[Value]>) -> Result<Vec<Interface>,
         });
         interfaces.push(Interface {
             interface_id: id.to_owned(),
+            source_path: r["sourcePath"].as_str().map(str::to_owned),
             baseline_version_id: optional_string(r, "baselineVersionId")?,
             baseline_digest: optional_string(r, "baselineDigest")?,
             consumers,
@@ -106,8 +111,8 @@ pub(super) async fn stale(
     }
     if before
         .iter()
-        .map(|i| &i.interface_id)
-        .ne(current.iter().map(|i| &i.interface_id))
+        .map(|i| (&i.interface_id, &i.source_path))
+        .ne(current.iter().map(|i| (&i.interface_id, &i.source_path)))
     {
         reasons.push("interfaces_changed");
     }

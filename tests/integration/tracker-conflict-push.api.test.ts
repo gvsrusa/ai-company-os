@@ -19,8 +19,7 @@ import {
 import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
-import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
@@ -121,7 +120,7 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 let n = 0;
 async function subscribe(
   who: ApiClient,
@@ -347,7 +346,7 @@ describe('tracker conflict alerts (ADR-0163)', () => {
     );
     await drain();
     expect(await rows(subs.alice)).toHaveLength(1);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 2, sent: 2 });
+    expect(await sendPush()).toMatchObject({ claimed: 2, sent: 2 });
     const payload = PushPayload.parse(B.alice.decrypt(hits(subs.an)[0]!.body));
     expect(payload).toEqual({
       title: 'AI Company OS',
@@ -370,7 +369,7 @@ describe('tracker conflict alerts (ADR-0163)', () => {
     const a = await conflictOnBothSides('Partial refunds');
     await drain();
     await db.su.query(`DELETE FROM push_deliveries WHERE subscription_id = $1`, [subs.carol]);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, retried: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, retried: 1 });
     const [da] = await rows(subs.alice);
     expect(da).toMatchObject({ status: 'pending', episode: `tracker_conflict:${a.id}` });
     await resolve(a);
@@ -381,7 +380,7 @@ describe('tracker conflict alerts (ADR-0163)', () => {
       `UPDATE push_deliveries SET not_before = now() - interval '1 second' WHERE subscription_id = $1`,
       [subs.alice],
     );
-    expect(await sender().runOnce()).toMatchObject({ claimed: 3, sent: 2, skipped: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 3, sent: 2, skipped: 1 });
     const after = await rows(subs.alice);
     expect(after).toHaveLength(2);
     expect(after[0]).toMatchObject({ id: da!.id, status: 'skipped' });
@@ -407,7 +406,7 @@ describe('tracker conflict alerts (ADR-0163)', () => {
     await db.su.query(`UPDATE push_subscriptions SET kinds = ARRAY['approval'] WHERE id = $1`, [
       subs.alice,
     ]);
-    expect(await sender().runOnce()).toMatchObject({ sent: 0 });
+    expect(await sendPush()).toMatchObject({ sent: 0 });
     // carol's delivery is not sent (skipped, or gone with a subscription her role change removed).
     expect((await rows(subs.carol)).filter((r) => r.status !== 'skipped')).toEqual([]);
     expect((await rows(subs.alice))[0]).toMatchObject({
@@ -432,7 +431,7 @@ describe('tracker conflict alerts (ADR-0163)', () => {
         { 'If-Match': `"${await memberVersion(ids.carol ?? '')}"` },
       )
       .expect(200);
-    await sender().runOnce();
+    await sendPush();
     const cs = await rows(subs.carol);
     expect(
       cs.filter((r) => r.episode === `tracker_conflict:${d.id}` && r.status !== 'skipped'),

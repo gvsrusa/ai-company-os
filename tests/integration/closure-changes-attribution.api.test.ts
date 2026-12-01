@@ -1,12 +1,8 @@
+import { checkOutcome, fenceRun, seedUndispatchedRun } from '../support/run-outcomes.js';
 import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { pino } from 'pino';
-import { WorkflowNotFoundError, type Client } from '@temporalio/client';
 import { ChangesPage, InvitationCreated, RunAbandonmentReview, Task } from '@aicos/contracts';
-import { withTenantTx } from '@aicos/database';
-import { RuntimeService, type Ctx } from '../../apps/api/src/runtime/runtime.service.js';
-import { RunOutcomeReconciler } from '../../apps/api/src/runtime/run-outcome.reconciler.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
@@ -33,24 +29,6 @@ let agentId: string;
 const ids: Record<string, string> = {};
 const since = new Date(Date.now() - 60_000).toISOString();
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
-const runtime = () => api.app.get(RuntimeService);
-const ctx = (): Ctx => ({
-  scope: { tenantId: tenant, userId: ids.alice! },
-  correlationId: randomUUID(),
-});
-const expired = () =>
-  new RunOutcomeReconciler(
-    api.deps.db,
-    {
-      workflow: {
-        getHandle: (id: string) => ({
-          describe: () => Promise.reject(new WorkflowNotFoundError('not found', id, undefined)),
-        }),
-      },
-    } as unknown as Pick<Client, 'workflow'>,
-    pino({ level: 'silent' }),
-  );
-
 type Page = ReturnType<typeof ChangesPage.parse>;
 type Item = Page['items'][number];
 const url = (q: Record<string, string>) =>
@@ -97,16 +75,13 @@ async function readyTask(title: string) {
 /** A committed run whose history is missing and whose cancellation is committed: closable. */
 async function closable(title: string) {
   const taskId = await readyTask(title);
-  const c = ctx();
-  const r = await withTenantTx(api.deps.db, c.scope, (trx) =>
-    runtime().createRun(trx, c, taskId, agentId),
-  );
+  const r = await seedUndispatchedRun(db, taskId, agentId, ids.alice!);
   await db.su.query(
     `UPDATE run_dispatches SET state = 'started', settled_at = now() - interval '1 hour' WHERE run_id = $1`,
     [r.id],
   );
-  expect(await expired().reconcileRun(tenant, r.id)).toBe('unknown');
-  await runtime().requestCancellation(ctx(), r.id);
+  expect(await checkOutcome(db, r.id, 'NOT_FOUND')).toBe('unknown');
+  await fenceRun(db, alice, h, r.id);
   const rv = RunAbandonmentReview.parse(
     (await alice.get(`/v1/agent-runs/${r.id}/abandonment`, h).expect(200)).body,
   );

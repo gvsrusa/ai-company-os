@@ -9,7 +9,7 @@ Linux was verified in containers on this Mac (see [Linux verification](#linux-ve
 - Node 24 LTS (`.nvmrc`), `corepack enable` (pins pnpm from `package.json`)
 - Docker with Compose v2; ports 55432 (Postgres), 8080 (Keycloak), 3000 (web), 4000/4001 (API) free
 
-See the [Rust migration runbook](rust-backend.md) for the standalone API, supported routes and cutover criteria.
+See the [Rust migration runbook](rust-backend.md) for the Rust API, background jobs and remaining worker migration. The API uses PostgreSQL standard TLS negotiation for its application database connection.
 
 ## First run
 
@@ -20,7 +20,7 @@ cp .env.example .env            # DEV-ONLY values
 pnpm infra:up                   # Postgres + Keycloak, waits until healthy
 set -a; . ./.env; set +a; pnpm db:migrate
 pnpm --filter './packages/*' build
-pnpm dev                        # API :4000 (mgmt :4001), web :3000
+pnpm dev                        # Rust API :4000 (mgmt :4001), web :3000
 ```
 
 The tenant secret store (`vault:` references, ADR-0047) is off by default. To switch it on
@@ -43,6 +43,20 @@ pnpm verify
 Runs format, lint and boundary rules, typecheck, unit tests, real-database migration/security/
 integration/contract tests, production builds, browser acceptance with axe, persistence and
 restore drills, dependency audit and secret scan. Any failure stops the run.
+
+### Run the coding journey against local Git
+
+With the test database migrated, the workspace built, Docker running and the Playwright service
+ports free, run `pnpm test:e2e:coding-local`. The command needs Git, OpenSSL and a running Ollama
+with `qwen3:30b-a3b` installed. Set `AICOS_E2E_CODER_MODEL` to select another installed coding
+model. Set `AICOS_E2E_ENV_FILE` to use a dedicated test stack.
+
+Chromium follows the same M4 journey as the opt-in GitHub test. A local HTTPS fixture supplies
+the account and pull request records, serves archives from a temporary Git repository, and
+stores actual commits and branches there. CI check and workflow lists are empty. The worker
+uses its real Docker sandbox and records the model's actual test output. The command requires
+a pull request, verifies that the browser refreshed its published head, checks its Git ancestry
+and prints its local commit SHA.
 
 ## Linux verification
 

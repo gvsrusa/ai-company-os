@@ -1,4 +1,4 @@
-import { startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
 import { createDecipheriv, createECDH, createHmac, randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -16,7 +16,6 @@ import {
 } from '@aicos/contracts';
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
@@ -89,7 +88,7 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 async function subscribe(who: ApiClient, b: Browser, name: string, kinds: string[], headers = h) {
   const r = await who
     .post(
@@ -361,7 +360,7 @@ describe('browser push for a consumer migration ready to close (ADR-0096)', () =
   });
 
   it('sends to whoever may complete it, opening the migration row on the lifecycle tab', async () => {
-    await sender().runOnce();
+    await sendPush();
     expect(await deliveries(subs.dave!, ids.mAnalytics)).toEqual([
       expect.objectContaining({ status: 'sent' }),
     ]);
@@ -408,7 +407,7 @@ describe('browser push for a consumer migration ready to close (ADR-0096)', () =
       ),
       200,
     );
-    await sender().runOnce();
+    await sendPush();
     expect(await deliveries(subs.dave!, m.id)).toEqual([
       expect.objectContaining({ status: 'skipped' }),
     ]);
@@ -421,7 +420,7 @@ describe('browser push for a consumer migration ready to close (ADR-0096)', () =
     await drain();
     await setMembership(ids.dave!, 'role', 'auditor');
     try {
-      await sender().runOnce();
+      await sendPush();
     } finally {
       await setMembership(ids.dave!, 'role', 'member');
     }
@@ -433,7 +432,7 @@ describe('browser push for a consumer migration ready to close (ADR-0096)', () =
     await drain();
     await setMembership(ids.dave!, 'state', 'suspended');
     try {
-      await sender().runOnce();
+      await sendPush();
     } finally {
       await setMembership(ids.dave!, 'state', 'active');
     }

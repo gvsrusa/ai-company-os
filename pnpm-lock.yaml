@@ -247,76 +247,15 @@ importers:
 
   apps/api:
     dependencies:
-      '@aicos/agent-runtime':
-        specifier: workspace:*
-        version: link:../../packages/agent-runtime
       '@aicos/application-catalog':
         specifier: workspace:*
         version: link:../../packages/application-catalog
-      '@aicos/authz':
-        specifier: workspace:*
-        version: link:../../packages/authz
-      '@aicos/backend-native':
-        specifier: workspace:*
-        version: link:../../packages/backend-native
-      '@aicos/contracts':
-        specifier: workspace:*
-        version: link:../../packages/contracts
-      '@aicos/database':
-        specifier: workspace:*
-        version: link:../../packages/database
-      '@aicos/domain':
-        specifier: workspace:*
-        version: link:../../packages/domain
-      '@aicos/integrations':
-        specifier: workspace:*
-        version: link:../../packages/integrations
-      '@nestjs/common':
-        specifier: 12.3.2
-        version: 12.3.2(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1)
-      '@nestjs/core':
-        specifier: 12.3.2
-        version: 12.3.2(@nestjs/common@12.3.2(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/platform-express@12.3.2)(reflect-metadata@0.2.2)(rxjs@7.8.2)
-      '@nestjs/platform-express':
-        specifier: 12.3.2
-        version: 12.3.2(@nestjs/common@12.3.2(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@12.3.2)(supports-color@8.1.1)
-      '@temporalio/client':
-        specifier: 1.25.0
-        version: 1.25.0(long@5.3.2)(protobufjs@8.8.1)
       axe-core:
         specifier: 4.14.0
         version: 4.14.0
-      express:
-        specifier: 5.3.0
-        version: 5.3.0(supports-color@8.1.1)
-      jose:
-        specifier: 6.2.15
-        version: 6.2.15
-      kysely:
-        specifier: 0.29.8
-        version: 0.29.8
-      pino:
-        specifier: 10.4.0
-        version: 10.4.0
-      pino-http:
-        specifier: 11.0.0
-        version: 11.0.0
       playwright-core:
         specifier: 1.64.1
         version: 1.64.1
-      reflect-metadata:
-        specifier: 0.2.2
-        version: 0.2.2
-      rxjs:
-        specifier: 7.8.2
-        version: 7.8.2
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
-    devDependencies:
-      '@types/express':
-        specifier: 5.0.6
-        version: 5.0.6
 
   apps/web:
     dependencies:
@@ -498,6 +437,78 @@ importers:
       '@types/pg':
         specifier: 8.23.1
         version: 8.23.1
+
+  tests/reference-api:
+    devDependencies:
+      '@aicos/agent-runtime':
+        specifier: workspace:*
+        version: link:../../packages/agent-runtime
+      '@aicos/application-catalog':
+        specifier: workspace:*
+        version: link:../../packages/application-catalog
+      '@aicos/authz':
+        specifier: workspace:*
+        version: link:../../packages/authz
+      '@aicos/backend-native':
+        specifier: workspace:*
+        version: link:../../packages/backend-native
+      '@aicos/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@aicos/database':
+        specifier: workspace:*
+        version: link:../../packages/database
+      '@aicos/domain':
+        specifier: workspace:*
+        version: link:../../packages/domain
+      '@aicos/integrations':
+        specifier: workspace:*
+        version: link:../../packages/integrations
+      '@nestjs/common':
+        specifier: 12.3.2
+        version: 12.3.2(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1)
+      '@nestjs/core':
+        specifier: 12.3.2
+        version: 12.3.2(@nestjs/common@12.3.2(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/platform-express@12.3.2)(reflect-metadata@0.2.2)(rxjs@7.8.2)
+      '@nestjs/platform-express':
+        specifier: 12.3.2
+        version: 12.3.2(@nestjs/common@12.3.2(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@12.3.2)(supports-color@8.1.1)
+      '@temporalio/client':
+        specifier: 1.25.0
+        version: 1.25.0(long@5.3.2)(protobufjs@8.8.1)
+      '@types/express':
+        specifier: 5.0.6
+        version: 5.0.6
+      axe-core:
+        specifier: 4.14.0
+        version: 4.14.0
+      express:
+        specifier: 5.3.0
+        version: 5.3.0(supports-color@8.1.1)
+      jose:
+        specifier: 6.2.15
+        version: 6.2.15
+      kysely:
+        specifier: 0.29.8
+        version: 0.29.8
+      pino:
+        specifier: 10.4.0
+        version: 10.4.0
+      pino-http:
+        specifier: 11.0.0
+        version: 11.0.0
+      playwright-core:
+        specifier: 1.64.1
+        version: 1.64.1
+      reflect-metadata:
+        specifier: 0.2.2
+        version: 0.2.2
+      rxjs:
+        specifier: 7.8.2
+        version: 7.8.2
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
 
 packages:
 

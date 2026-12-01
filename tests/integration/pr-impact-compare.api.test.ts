@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createServer, type RequestListener, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import type { RequestListener } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   Build,
@@ -10,12 +9,11 @@ import {
   PullRequestImpactCheck,
   PullRequestImpactCheckLatest,
 } from '@aicos/contracts';
-import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { startNative, stopNative } from '../support/native-api.js';
 import { githubTransport } from '../support/github-transport.js';
 import { gitRoot, type GitRoot } from '../support/git.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -26,7 +24,6 @@ import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
  * contract diff and its registered consumers.
  */
 let db: TestDatabase;
-let api: TestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let transport: Awaited<ReturnType<typeof githubTransport>>;
 let local: GitRoot;
@@ -50,9 +47,8 @@ const breaking = () => {
 
 /** GitHub stand-in for acme/orders: files by revision, and compares by "base...head". */
 const github = {
-  server: undefined as Server | undefined,
-  url: '',
   files: new Map<string, string>(),
+  beforeFile: new Map<string, () => Promise<void>>(),
   compares: new Map<string, { status: number; body?: Record<string, unknown>; total?: number }>(),
 };
 
@@ -60,7 +56,7 @@ const fileAt = (ref: string, json: unknown) =>
   github.files.set(`${ref}:${SPEC}`, JSON.stringify(json));
 
 beforeAll(async () => {
-  const serve: RequestListener = (req, res) => {
+  const serve: RequestListener = async (req, res) => {
     const [path, query = ''] = (req.url ?? '').split('?') as [string, string?];
     const q = new URLSearchParams(query);
     const reply = (status: number, body: unknown) => {
@@ -69,6 +65,7 @@ beforeAll(async () => {
     };
     const base = '/repos/acme/orders';
     if (req.method === 'GET' && path === `${base}/contents/specs/orders.json`) {
+      await github.beforeFile.get(q.get('ref') ?? '')?.();
       const content = github.files.get(`${q.get('ref')}:${SPEC}`);
       if (content === undefined) return reply(404, { message: 'Not Found' });
       return reply(200, {
@@ -101,20 +98,20 @@ beforeAll(async () => {
     }
     return reply(404, { message: 'Not Found' });
   };
-  github.server = createServer(serve);
   transport = await githubTransport(serve);
-  await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
-  github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
   local = gitRoot();
   const gitEnv = { ALLOW_LOCAL_GIT_REPOSITORIES: 'true', LOCAL_GIT_ROOT: local.root };
-  api = await startApi(db, {
-    env: gitEnv,
-    github: (token) => new GitHubRepositoryService(token, fetch, github.url),
+  const ref = 'env:MOCK_GITHUB_TOKEN';
+  native = await startNative(db.runtimeUrl, {
+    ...gitEnv,
+    ...transport.env,
+    SHARED_SECRET_REFS: ref,
+    MOCK_GITHUB_TOKEN: 'test-only-token',
   });
-  alice = await api.as('alice@alpha.test');
-  dave = await api.as('dave@alpha.test');
-  bob = await api.as('bob@beta.test');
+  alice = client(native.publicUrl, 'alice@alpha.test');
+  dave = client(native.publicUrl, 'dave@alpha.test');
+  bob = client(native.publicUrl, 'bob@beta.test');
   const tenant = await createTenant(alice, 'pr-impact-tenant');
   const inv = InvitationCreated.parse(
     (await alice.post(`/v1/tenants/${tenant}/invitations`, { role: 'auditor' }).expect(201)).body,
@@ -135,10 +132,6 @@ beforeAll(async () => {
     )
     .expect(201);
 
-  const ref = `env:${tenantSecretPrefix(tenant)}GH_TOKEN`;
-  process.env[ref.slice(4)] = 'test-only-token';
-  ids.secretVar = ref.slice(4);
-  native = await startNative(db.runtimeUrl, { ...transport.env, ...gitEnv });
   ids.connection = (
     await alice
       .post(
@@ -209,10 +202,7 @@ afterAll(async () => {
   await stopNative(native?.child);
   await transport?.close();
   local?.remove();
-  await api?.close();
   await db?.drop();
-  await new Promise((r) => github.server?.close(r));
-  if (ids.secretVar) Reflect.deleteProperty(process.env, ids.secretVar);
 });
 
 /** A tracked pull request of acme/orders (arranged as the superuser, as an agent run would). */
@@ -246,12 +236,7 @@ describe('pull request impact checks (ADR-0060)', () => {
     as.post(`/v1/pull-requests/${prId}/impact-checks`, { expectedHeadSha: head }, headers);
   const latest = async (prId: string) =>
     PullRequestImpactCheckLatest.parse(
-      await compareApiRead(
-        client(native.publicUrl, 'alice@alpha.test'),
-        alice,
-        `/v1/pull-requests/${prId}/impact-checks/latest`,
-        h,
-      ),
+      (await alice.get(`/v1/pull-requests/${prId}/impact-checks/latest`, h).expect(200)).body,
     );
 
   it('reports compatible with the registered consumers, and nothing before a check', async () => {
@@ -372,9 +357,7 @@ describe('pull request impact checks (ADR-0060)', () => {
 
   it('is not found for another tenant and refused to an auditor', async () => {
     await run(ids.pr!, sha('6'), bob, bh).expect(404);
-    await client(native.publicUrl, 'bob@beta.test')
-      .get(`/v1/pull-requests/${ids.pr}/impact-checks/latest`, bh)
-      .expect(404);
+    await bob.get(`/v1/pull-requests/${ids.pr}/impact-checks/latest`, bh).expect(404);
     await run(ids.pr!, sha('6'), bob).expect(404); // no membership in the tenant
     const forbidden = await run(ids.pr!, sha('6'), dave).expect(403);
     expect(forbidden.body.code).toBe('forbidden');
@@ -391,6 +374,21 @@ describe('pull request impact checks (ADR-0060)', () => {
       [ids.pr],
     );
     expect(rows.rows[0].n).toBeGreaterThan(0);
+  });
+
+  it('refuses to record a check if the head changes while the provider serves the spec', async () => {
+    const head = sha('a');
+    const key = await pullRequest(20, head);
+    fileAt(head, ordersV1());
+    github.beforeFile.set(head, async () => {
+      await db.su.query('UPDATE pull_requests SET head_sha=$2 WHERE id=$1', [key, sha('b')]);
+    });
+    try {
+      await run(key, head).expect(412);
+      expect((await latest(key)).check).toBeNull();
+    } finally {
+      github.beforeFile.delete(head);
+    }
   });
 });
 
@@ -432,12 +430,11 @@ describe("what's in this release (deployment compare)", () => {
   };
   const compare = async (id: string, base?: string) =>
     DeploymentComparison.parse(
-      await compareApiRead(
-        client(native.publicUrl, 'alice@alpha.test'),
-        alice,
-        `/v1/deployments/${id}/compare${base ? `?baseDeploymentId=${base}` : ''}`,
-        h,
-      ),
+      (
+        await alice
+          .get(`/v1/deployments/${id}/compare${base ? `?baseDeploymentId=${base}` : ''}`, h)
+          .expect(200)
+      ).body,
     );
   const ahead = (commits: string[], extra: Record<string, unknown> = {}) => ({
     status: 200,
@@ -578,21 +575,19 @@ describe("what's in this release (deployment compare)", () => {
 
   it('refuses a cross-application comparison and hides other tenants', async () => {
     const other = await deploy(p.analyticsApp, ids.analyticsRepo!, sha('f'), dg('f'));
-    const rust = client(native.publicUrl, 'alice@alpha.test');
-    const outsider = client(native.publicUrl, 'bob@beta.test');
-    const r = await rust
+    const r = await alice
       .get(`/v1/deployments/${ids.candidate}/compare?baseDeploymentId=${other.id}`, h)
       .expect(422);
     expect(r.body.code).toBe('not_comparable');
     await bob.get(`/v1/deployments/${ids.candidate}/compare`, bh).expect(404);
     await bob.get(`/v1/deployments/${ids.candidate}/compare`, h).expect(404);
-    await outsider.get(`/v1/deployments/${ids.candidate}/compare`, bh).expect(404);
-    await outsider.get(`/v1/deployments/${ids.candidate}/compare`, h).expect(404);
-    const theirs = await rust
+    const theirs = await alice
       .get(`/v1/deployments/${ids.candidate}/compare?baseDeploymentId=${randomUUID()}`, h)
       .expect(404);
     expect(theirs.body.code).toBe('not_found');
-    await rust.get(`/v1/deployments/${ids.candidate}/compare?baseDeploymentId=nope`, h).expect(400);
+    await alice
+      .get(`/v1/deployments/${ids.candidate}/compare?baseDeploymentId=nope`, h)
+      .expect(400);
     expect(bp.company).toBeTruthy();
   });
 });

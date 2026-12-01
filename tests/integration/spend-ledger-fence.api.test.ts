@@ -15,16 +15,15 @@ import {
   Project,
   ProjectSpendLimit,
 } from '@aicos/contracts';
-import { createDb, withTenantTx } from '@aicos/database';
+import { createDb } from '@aicos/database';
 import { verifyEnvelope } from '@aicos/agent-runtime';
 import { spendLedgerTaskQueue } from '@aicos/domain';
 import { createActivities } from '../../apps/worker/src/activities.js';
 import { createPlanningActivities } from '../../apps/worker/src/planning.js';
 import { workflowsPath } from '../../apps/worker/src/worker.js';
 import { modelRegistry } from '../../apps/worker/src/models.js';
-import { RuntimeService, type Ctx } from '../../apps/api/src/runtime/runtime.service.js';
-import { runNativeDispatchReconcile } from '../../apps/api/src/operations/native-reconcile.js';
-import { planWorkflowId } from '../../apps/api/src/planning/planning.service.js';
+import { interruptAdmission } from '../support/temporal-rpc.js';
+import { runNativeJob } from '../support/native-api.js';
 import { asRuntime, createTestDatabase, type TestDatabase } from '../support/db.js';
 import { startNative, stopNative } from '../support/native-api.js';
 import { pgUrl } from '../support/env.js';
@@ -61,7 +60,6 @@ let p: Portfolio;
 let h: Record<string, string>;
 let bh: Record<string, string>;
 let standIn: Server;
-let ids: { alice: string };
 let ledger: TestWorker | null = null;
 const calls: Record<string, number> = {};
 const hanging: (() => void)[] = [];
@@ -70,7 +68,6 @@ const ledgerQueue = spendLedgerTaskQueue(taskQueue);
 const registry = modelRegistry('http://127.0.0.1:9');
 const R = { paid: 'openai-compatible:paid:m', paid2: 'openai-compatible:paid2:m' };
 const ifm = (v: number, base = h) => ({ ...base, 'If-Match': `"${v}"` });
-const runtime = () => api.app.get(RuntimeService);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // ------------------------------------------------------------------ the pre-ledger worker
@@ -214,17 +211,17 @@ async function setLimit(projectId: string, limitMicros: number | null) {
     ).body,
   );
 }
-const ctx = (): Ctx => ({
-  scope: { tenantId: h['X-Tenant-Id']!, userId: ids.alice },
-  correlationId: randomUUID(),
-});
-/** The run-creation transaction commits; the process dies before the after-commit dispatch. */
-const crashAfterCommit = async (taskId: string, agentId: string) => {
-  const r = await withTenantTx(api.deps.db, ctx().scope, (trx) =>
-    runtime().createRun(trx, ctx(), taskId, agentId),
+async function crashAfterCommit(taskId: string, agentId: string) {
+  const workflow_id = await interruptAdmission(
+    db,
+    alice,
+    '/v1/tasks/' + taskId + '/runs',
+    { agentId },
+    h,
+    { ...api.nativeEnv, TEMPORAL_TASK_QUEUE: taskQueue },
   );
-  return { id: r.id, workflow_id: `agent-run-${r.id}` };
-};
+  return { id: workflow_id.slice('agent-run-'.length), workflow_id };
+}
 const queueOf = async (workflowId: string) =>
   (await api.deps.temporal.workflow.getHandle(workflowId).describe()).taskQueue;
 const route = async (table: 'agent_runs' | 'plan_drafts', id: string) =>
@@ -311,7 +308,6 @@ beforeAll(async () => {
   await dave.post('/v1/invitations/redeem', { code: inv.code }).expect(200);
   p = await seedPortfolio(alice, tenant);
   h = { 'X-Tenant-Id': tenant };
-  ids = { alice: (await alice.get('/v1/me').expect(200)).body.id as string };
   const bobTenant = await createTenant(bob, 'fence-other');
   bh = { 'X-Tenant-Id': bobTenant };
 
@@ -419,7 +415,7 @@ describe('new work goes only to spend-ledger workers', () => {
     );
     expect(rec.rows[0]?.execution_route).toBe('ledger');
     expect(await queueOf(run.workflowId)).toBe(ledgerQueue);
-    expect(await queueOf(planWorkflowId(draft.planningRunId))).toBe(ledgerQueue);
+    expect(await queueOf('plan-draft-' + draft.planningRunId)).toBe(ledgerQueue);
 
     // A zero cap set while the work waits: nothing earlier can send outside the ledger, so it
     // is active at once.
@@ -464,7 +460,10 @@ describe('new work goes only to spend-ledger workers', () => {
       c.query(`SELECT run_id FROM auth.claim_pending_run_dispatches(100, 10)`),
     );
     expect(legacyClaim.rows).toEqual([]);
-    const pass = await runNativeDispatchReconcile(api.deps.env);
+    const pass = await runNativeJob(db.runtimeUrl, 'reconcile-dispatches', {
+      ...api.nativeEnv,
+      TEMPORAL_TASK_QUEUE: taskQueue,
+    });
     expect(pass).toMatchObject({ claimed: 1, started: 1 });
     expect(await queueOf(recovered.workflow_id)).toBe(ledgerQueue);
     await sleep(1_000);
@@ -565,7 +564,12 @@ describe('activation accounts for work outside the ledger', () => {
       "UPDATE run_dispatches SET due_at = now() - interval '1 second' WHERE run_id = $1",
       [created.id],
     );
-    expect(await runNativeDispatchReconcile(api.deps.env)).toMatchObject({
+    expect(
+      await runNativeJob(db.runtimeUrl, 'reconcile-dispatches', {
+        ...api.nativeEnv,
+        TEMPORAL_TASK_QUEUE: taskQueue,
+      }),
+    ).toMatchObject({
       claimed: 1,
       started: 1,
     });

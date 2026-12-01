@@ -10,25 +10,26 @@ import {
 } from '@aicos/contracts';
 import { contractDigest } from '@aicos/application-catalog';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 let db: TestDatabase;
-let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let alice: ApiClient;
 let p: Portfolio;
 let h: Record<string, string>;
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db);
-  alice = await api.as('alice@alpha.test');
+  native = await startNative(db.runtimeUrl);
+  alice = client(native.publicUrl, 'alice@alpha.test');
   const tenant = await createTenant(alice, 'catalog-tenant');
   p = await seedPortfolio(alice, tenant);
   h = { 'X-Tenant-Id': tenant };
 });
 afterAll(async () => {
-  await api.close();
+  await stopNative(native?.child);
   await db.drop();
 });
 

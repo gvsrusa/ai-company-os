@@ -3,6 +3,7 @@ mod auth;
 mod http;
 mod idempotency;
 mod identity;
+mod jobs;
 mod management;
 mod request;
 mod resources;
@@ -28,6 +29,7 @@ struct App {
     loopback_integrations: bool,
     loopback_models: bool,
     push_public_key: Option<Arc<str>>,
+    push_vapid: Option<Arc<aicos_push::Vapid>>,
     pools: Arc<resources::pool::Access>,
     keyring: Option<Arc<aicos_vault::Keyring>>,
     local_git_root: Option<Arc<str>>,
@@ -88,14 +90,31 @@ async fn main() -> Result<()> {
             opts.application_name("aicos-api")
                 .options([("statement_timeout", "10000")]),
         );
-    if let Some(command) = env::args().nth(1) {
+    if env::args().nth(1).as_deref() == Some("reconcile-run-outcomes") {
         ensure!(
-            matches!(
-                command.as_str(),
-                "reconcile-cancellations" | "reconcile-dispatches" | "reconcile-plan-dispatches"
-            ) && env::args().len() == 2,
-            "usage: aicos-api [reconcile-cancellations|reconcile-dispatches|reconcile-plan-dispatches]"
+            env::args().len() <= 3,
+            "usage: aicos-api reconcile-run-outcomes [first-check-after-seconds]"
         );
+        let after = env::args()
+            .nth(2)
+            .map(|s| s.parse::<i32>())
+            .transpose()?
+            .unwrap_or(300);
+        ensure!(after >= 0, "first-check-after-seconds must be nonnegative");
+        let execution = aicos_temporal::ExecutionService::from_env()?;
+        let report = resources::outcomes::schedule::reconcile(&db, &execution, after)
+            .await
+            .map_err(|e| anyhow::anyhow!("{}", e.description().2))?;
+        println!("{}", serde_json::to_string(&report)?);
+        return Ok(());
+    }
+    if let Some(command) = env::args().nth(1)
+        && matches!(
+            command.as_str(),
+            "reconcile-cancellations" | "reconcile-dispatches" | "reconcile-plan-dispatches"
+        )
+    {
+        ensure!(env::args().len() == 2, "unexpected arguments for {command}");
         let execution = aicos_temporal::ExecutionService::from_env()?;
         if command != "reconcile-cancellations" {
             let signing_key = work_key()?.context("WORKER_ENVELOPE_KEY is required")?;
@@ -202,7 +221,8 @@ async fn main() -> Result<()> {
         external_db: Arc::new(aicos_integrations::Connector::with_trust(&trust)?),
         loopback_integrations,
         loopback_models,
-        push_public_key: push.map(|key| Arc::from(key.public_key)),
+        push_public_key: push.as_ref().map(|key| Arc::from(key.public_key.as_str())),
+        push_vapid: push.map(Arc::new),
         pools: Arc::new(resources::pool::Access::from_env()?),
         keyring,
         local_git_root: root.filter(|_| local_git_enabled).map(Arc::from),
@@ -222,6 +242,10 @@ async fn main() -> Result<()> {
             env::var("OIDC_JWKS_URL")?,
         )?),
     };
+    let arguments: Vec<_> = env::args().skip(1).collect();
+    if !arguments.is_empty() {
+        return jobs::command(&state, &arguments).await;
+    }
     use resources::catalog::{
         self, View,
         entries::{self, Entry},
@@ -457,6 +481,7 @@ async fn main() -> Result<()> {
         .merge(resources::design_systems::router())
         .merge(resources::briefs::router())
         .merge(resources::blueprints::router())
+        .merge(resources::impact::router())
         .merge(resources::reconciliation::router())
         .merge(resources::merge_mode::router())
         .merge(resources::pool::router())
@@ -533,13 +558,14 @@ async fn main() -> Result<()> {
         .parse()?;
     let mgmt = TcpListener::bind(("127.0.0.1", mgmt_port)).await?;
     let renderer = state.renderer.clone();
+    let jobs = jobs::Jobs::start(&state)?;
     let ops = Router::new().fallback(management::serve).with_state(state);
     println!(
         "listening on {}\nmanagement on {}",
         listener.local_addr()?,
         mgmt.local_addr()?
     );
-    tokio::try_join!(
+    let served = tokio::try_join!(
         async {
             axum::serve(
                 listener,
@@ -553,8 +579,10 @@ async fn main() -> Result<()> {
                 .with_graceful_shutdown(shutdown())
                 .await
         }
-    )?;
+    );
+    jobs.stop().await;
     renderer.close().await;
     db.close().await;
+    served?;
     Ok(())
 }

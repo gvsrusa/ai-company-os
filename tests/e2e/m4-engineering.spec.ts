@@ -1,3 +1,4 @@
+import { atApp, appOrigin } from './origins.js';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
@@ -35,73 +36,15 @@ async function login(browser: Browser, user: string) {
   await page.fill('#username', user);
   await page.fill('#password', 'dev-only-Password1!');
   await page.click('#kc-login');
-  await expect(page).toHaveURL(/localhost:3000\//);
+  await expect(page).toHaveURL(atApp);
   return { context, page };
 }
 
 const concept = (name: string, accent: string) =>
   `<!doctype html><html lang="en"><head><title>${name}</title><style>body{font-family:system-ui,sans-serif;margin:0;color:#14202c;background:#fff}header{background:${accent};color:#fff;padding:1.5rem 2rem}main{padding:2rem;max-width:60rem}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #cfd6de;padding:.5rem;text-align:left}</style></head><body><header><h1>Order insights</h1></header><main><h2>${name}</h2><table><thead><tr><th scope="col">Week</th><th scope="col">Orders</th><th scope="col">Revenue</th></tr></thead><tbody><tr><td>45</td><td>1,204</td><td>$48,210</td></tr><tr><td>46</td><td>1,311</td><td>$51,077</td></tr></tbody></table></main></body></html>`;
 
-test('M4: design approved by a second person, then a sandboxed coding run with a real model', async ({
-  browser,
-}) => {
-  test.setTimeout(1_200_000);
-  const ollamaUp = await fetch(`${OLLAMA}/api/version`).then(
-    (r) => r.ok,
-    () => false,
-  );
-  test.skip(!ollamaUp || !DEMO || !TOKEN, 'needs Ollama, GITHUB_TOKEN and AICOS_DEMO_REPO');
-  const [owner] = DEMO!.split('/') as [string, string];
-
-  const { context: aliceCtx, page } = await login(browser, 'alice@alpha.test');
-  const more = page.getByText('Create another organization');
-  if (await more.isVisible()) await more.click();
-  await page.getByLabel('Organization name').fill(`Engineering ${run}`);
-  await page.getByLabel('URL name').fill(`eng-${run}`);
-  await page.getByRole('button', { name: 'Create organization' }).click();
-  await expect(page).toHaveURL(/\/t\/[0-9a-f-]{36}$/);
-  const tenantUrl = page.url();
-
-  // Invite Carol as a member through the product.
-  // The form is a dialog; the link is shown once, in a read-only field, while it stays open.
-  await page.getByRole('button', { name: 'Invite a person' }).click();
-  const invite = page.getByRole('dialog', { name: 'Invite a person' });
-  await invite.getByLabel('Note for yourself').fill('Carol, design reviewer');
-  await invite.getByRole('button', { name: 'Create invitation link' }).click();
-  await expect(invite.getByLabel('Invitation link')).toHaveValue(/\/join\?code=/);
-  const inviteText = await invite.getByLabel('Invitation link').inputValue();
-  const link = /http:\/\/localhost:3000\/join\?code=[A-Za-z0-9_%-]+/.exec(inviteText)?.[0];
-  expect(link, 'invitation link shown once').toBeTruthy();
-
-  // DES-002: Alice designs (product designer); Carol will approve as creative director.
-  const setRoles = async (who: string, role: 'Product designer' | 'Creative director') => {
-    await page.goto(tenantUrl);
-    await page.getByRole('button', { name: 'Change design roles' }).click();
-    const roles = page.getByRole('dialog', { name: 'Change design roles' });
-    await roles.getByLabel('Person').selectOption({ label: who });
-    await roles.getByLabel(role).check();
-    await roles.getByRole('button', { name: 'Save design roles' }).click();
-    // The dialog closes on success; the message is a toast.
-    await expect(page.getByText(`${who} now holds: ${role.toLowerCase()}`)).toBeVisible();
-    await expect(roles).toHaveCount(0);
-  };
-  await setRoles('Alice Alpha', 'Product designer');
-
-  // The company form opens in a dialog (docs/design/enterprise-ui.md).
-  await page.getByRole('button', { name: /^(Create the first company|New company)$/ }).click();
-  await page.getByLabel('Company name').fill('Acme');
-  await page.getByLabel('URL name', { exact: true }).fill('acme');
-  await page.getByRole('button', { name: 'Create company' }).click();
-  await expect(page).toHaveURL(/\/c\/[0-9a-f-]{36}$/);
-  const companyUrl = page.url();
-  // The project form opens in a dialog (docs/design/enterprise-ui.md).
-  await page.getByRole('button', { name: /^(Create the first project|New project)$/ }).click();
-  await page.getByLabel('Project name').fill('Commerce');
-  await page.locator('#project-slug').fill('commerce');
-  await page.getByRole('button', { name: 'Create project' }).click();
-  await expect(page).toHaveURL(/\/p\/[0-9a-f-]{36}$/);
-  const projectUrl = page.url();
-
+async function registerRepository(page: Page, companyUrl: string, demo: string) {
+  const [owner] = demo.split('/');
   // Integration: connection by secret reference, verified against GitHub.
   await page.goto(companyUrl);
   if ((await page.locator('details.rail-more[open]').count()) === 0)
@@ -146,7 +89,7 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
   await page.goto(`${page.url()}?tab=repositories`);
   await page.getByRole('button', { name: 'Register repository' }).click();
   const repoForm = page.getByRole('dialog', { name: 'Register repository' });
-  await repoForm.getByLabel('GitHub repository URL').fill(`https://github.com/${DEMO}`);
+  await repoForm.getByLabel('GitHub repository URL').fill(`https://github.com/${demo}`);
   await repoForm.getByRole('button', { name: 'Register repository' }).click();
   await expect(repoForm).toHaveCount(0);
   await page.getByRole('button', { name: /^Verify on GitHub/ }).click();
@@ -155,6 +98,61 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
     .getByRole('button', { name: 'Verify on GitHub' })
     .click();
   await expect(page.getByText('Verified against the source')).toBeVisible({ timeout: 30_000 });
+}
+
+async function approveDesign(browser: Browser, label: string, demo?: string) {
+  const { context: aliceCtx, page } = await login(browser, 'alice@alpha.test');
+  const more = page.getByText('Create another organization');
+  if (await more.isVisible()) await more.click();
+  await page.getByLabel('Organization name').fill(`${label} ${run}`);
+  await page.getByLabel('URL name').fill(`${label.toLowerCase()}-${run}`);
+  await page.getByRole('button', { name: 'Create organization' }).click();
+  await expect(page).toHaveURL(/\/t\/[0-9a-f-]{36}$/);
+  const tenantUrl = page.url();
+
+  // Invite Carol as a member through the product.
+  // The form is a dialog; the link is shown once, in a read-only field, while it stays open.
+  await page.getByRole('button', { name: 'Invite a person' }).click();
+  const invite = page.getByRole('dialog', { name: 'Invite a person' });
+  await invite.getByLabel('Note for yourself').fill('Carol, design reviewer');
+  await invite.getByRole('button', { name: 'Create invitation link' }).click();
+  await expect(invite.getByLabel('Invitation link')).toHaveValue(/\/join\?code=/);
+  const link = await invite.getByLabel('Invitation link').inputValue();
+  const invitation = new URL(link);
+  expect(invitation.origin).toBe(appOrigin);
+  expect(invitation.pathname).toBe('/join');
+  expect(invitation.searchParams.get('code')).toMatch(/^[A-Za-z0-9_-]+$/);
+
+  // DES-002: Alice designs (product designer); Carol will approve as creative director.
+  const setRoles = async (who: string, role: 'Product designer' | 'Creative director') => {
+    await page.goto(tenantUrl);
+    await page.getByRole('button', { name: 'Change design roles' }).click();
+    const roles = page.getByRole('dialog', { name: 'Change design roles' });
+    await roles.getByLabel('Person').selectOption({ label: who });
+    await roles.getByLabel(role).check();
+    await roles.getByRole('button', { name: 'Save design roles' }).click();
+    // The dialog closes on success; the message is a toast.
+    await expect(page.getByText(`${who} now holds: ${role.toLowerCase()}`)).toBeVisible();
+    await expect(roles).toHaveCount(0);
+  };
+  await setRoles('Alice Alpha', 'Product designer');
+
+  // The company form opens in a dialog (docs/design/enterprise-ui.md).
+  await page.getByRole('button', { name: /^(Create the first company|New company)$/ }).click();
+  await page.getByLabel('Company name').fill('Acme');
+  await page.getByLabel('URL name', { exact: true }).fill('acme');
+  await page.getByRole('button', { name: 'Create company' }).click();
+  await expect(page).toHaveURL(/\/c\/[0-9a-f-]{36}$/);
+  const companyUrl = page.url();
+  // The project form opens in a dialog (docs/design/enterprise-ui.md).
+  await page.getByRole('button', { name: /^(Create the first project|New project)$/ }).click();
+  await page.getByLabel('Project name').fill('Commerce');
+  await page.locator('#project-slug').fill('commerce');
+  await page.getByRole('button', { name: 'Create project' }).click();
+  await expect(page).toHaveURL(/\/p\/[0-9a-f-]{36}$/);
+  const projectUrl = page.url();
+
+  if (demo) await registerRepository(page, companyUrl, demo);
 
   // Design: brief and two rendered concepts; self-approval refused.
   await page.goto(projectUrl);
@@ -207,7 +205,7 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
 
   // Carol joins with the invitation and approves.
   const { context: carolCtx, page: carol } = await login(browser, 'carol@alpha.test');
-  await carol.goto(link!);
+  await carol.goto(link);
   await carol.getByRole('button', { name: 'Join organization' }).click();
   await expect(carol).toHaveURL(`${tenantUrl}?joined`);
   await expect(carol.getByRole('status').filter({ hasText: /^You joined / })).toBeVisible();
@@ -219,6 +217,32 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
   await carol.getByRole('button', { name: 'Record review' }).click();
   await expect(carol.getByText('Approved design: Workbench')).toBeVisible();
   await carolCtx.close();
+  return { aliceCtx, page, companyUrl, projectUrl };
+}
+
+test('M4: two rendered concepts and approval by an invited creative director', async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const { aliceCtx } = await approveDesign(browser, 'Design');
+  await aliceCtx.close();
+});
+
+test('M4: design approved by a second person, then a sandboxed coding run with a real model', async ({
+  browser,
+}) => {
+  test.setTimeout(1_200_000);
+  const ollamaUp = await fetch(`${OLLAMA}/api/version`).then(
+    (r) => r.ok,
+    () => false,
+  );
+  test.skip(!ollamaUp || !DEMO || !TOKEN, 'needs Ollama, GITHUB_TOKEN and AICOS_DEMO_REPO');
+
+  const { aliceCtx, page, companyUrl, projectUrl } = await approveDesign(
+    browser,
+    'Engineering',
+    DEMO,
+  );
 
   // Policy and an AI employee with sandboxed coding tools on a real local model.
   await page.goto(companyUrl);
@@ -327,10 +351,13 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
     await expect(ev.getByRole('link', { name: /Pull request #\d+/ })).toBeVisible();
     await expect(ev).toContainText('provider test');
     const refresh = ev.locator('form', {
-      has: page.getByRole('button', { name: 'Refresh from GitHub' }),
+      has: page.getByRole('button', { name: /^(Refresh from GitHub|Reading GitHub…)$/ }),
     });
     await refresh.getByRole('button', { name: 'Refresh from GitHub' }).click();
-    await expect(refresh.getByRole('status')).toContainText('Read from GitHub');
+    // This action reads the PR, its check runs and the PR head again before returning.
+    await expect(refresh.getByRole('status')).toContainText('Read from GitHub', {
+      timeout: 90_000,
+    });
   } else {
     test.info().annotations.push({
       type: 'outcome',

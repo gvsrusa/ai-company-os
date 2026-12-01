@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { Connection, DesignBriefDetail, DesignConcept } from '@aicos/contracts';
 import { signGitHubPayload, tenantSecretPrefix } from '@aicos/integrations';
-import { closeRenderer } from '../../apps/api/src/design/renderer.js';
+import { closeRenderer } from '../reference-api/src/design/renderer.js';
 import { startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';

@@ -1,4 +1,4 @@
-import { startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
 import { createDecipheriv, createECDH, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -19,7 +19,6 @@ import {
 } from '@aicos/contracts';
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
@@ -99,7 +98,7 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 async function subscribe(who: ApiClient, b: ReturnType<typeof browser>, path: string) {
   const r = await who
     .post(
@@ -338,7 +337,7 @@ describe('failed handoffs in the work queue', () => {
       { status: 'pending', reason: null, kind: 'failed_run', episode: `run_intent:${x.intent}` },
     ]);
     push.seen.length = 0;
-    expect(await sender().runOnce()).toMatchObject({ sent: 1, skipped: 1, failed: 0 });
+    expect(await sendPush()).toMatchObject({ sent: 1, skipped: 1, failed: 0 });
     expect(await deliveries(daveSub)).toMatchObject([{ status: 'sent' }]);
     expect(await deliveries(aliceSub)).toMatchObject([
       { status: 'skipped', reason: 'not actionable by the subscriber' },
@@ -361,7 +360,7 @@ describe('failed handoffs in the work queue', () => {
     );
     await drain();
     expect(await deliveries(daveSub)).toHaveLength(1);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 0, sent: 0 });
+    expect(await sendPush()).toMatchObject({ claimed: 0, sent: 0 });
 
     // Someone starts the run: the handoff is resolved.
     await startRun(x.w, dave);

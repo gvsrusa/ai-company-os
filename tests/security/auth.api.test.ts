@@ -1,14 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startApi, tokenFor, type TestApi } from '../support/api.js';
+import { tokenFor } from '../support/api.js';
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 import { OIDC } from '../support/env.js';
 
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db);
+  api = await startRustApi(db);
 });
 afterAll(async () => {
   await api.close();

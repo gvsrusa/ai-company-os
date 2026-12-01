@@ -11,9 +11,8 @@ import {
 } from '@aicos/contracts';
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
 import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import {
   browser,
@@ -55,7 +54,7 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 
 /** One of Dave's browsers, subscribed through the API, its endpoint pointed at the receiver. */
 async function subscribe(name: string, label?: string | null) {
@@ -192,7 +191,7 @@ describe('the last notification per browser', () => {
       nextRetryAt: null,
       httpStatus: null,
     });
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, retried: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, retried: 1 });
     const [row] = await deliveries(sub);
     const retrying = (await device(sub))!.lastDelivery!;
     expect(retrying).toMatchObject({
@@ -209,7 +208,7 @@ describe('the last notification per browser', () => {
     );
     // Due now: the same row is claimed again and accepted.
     await db.su.query(`UPDATE push_deliveries SET not_before = now() - interval '1 second'`);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, sent: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, sent: 1 });
     const done = (await device(sub))!.lastDelivery!;
     expect(done).toMatchObject({
       state: 'accepted',
@@ -235,7 +234,7 @@ describe('the last notification per browser', () => {
     // The review is handed to Alice before the sender runs (same tenant, same row change the
     // reassignment endpoint makes; the queue no longer shows it to Dave).
     await db.su.query(`UPDATE tasks SET reviewer_user_id = $2 WHERE id = $1`, [task, aliceId]);
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, skipped: 1, sent: 0 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, skipped: 1, sent: 0 });
     expect(hits('moved')).toHaveLength(0);
     const d = (await device(sub))!.lastDelivery!;
     expect(d).toMatchObject({
@@ -253,7 +252,7 @@ describe('the last notification per browser', () => {
     const sub = await subscribe('drop');
     push.respond('drop', 'drop');
     await reviewForDave('Archive the logs');
-    expect(await sender().runOnce()).toMatchObject({ claimed: 1, failed: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 1, failed: 1 });
     expect(hits('drop')).toHaveLength(1);
     const d = (await device(sub))!.lastDelivery!;
     expect(d).toMatchObject({
@@ -273,13 +272,13 @@ describe('the last notification per browser', () => {
     const sub = await subscribe('latest');
     push.respond('latest', { status: 400 });
     await reviewForDave('First review');
-    expect(await sender().runOnce()).toMatchObject({ failed: 1 });
+    expect(await sendPush()).toMatchObject({ failed: 1 });
     expect((await device(sub))!.lastDelivery).toMatchObject({
       state: 'rejected',
       httpStatus: 400,
     });
     await reviewForDave('Second review');
-    expect(await sender().runOnce()).toMatchObject({ sent: 1 });
+    expect(await sendPush()).toMatchObject({ sent: 1 });
     expect((await device(sub))!.lastDelivery).toMatchObject({ state: 'accepted' });
     expect(await deliveries(sub)).toHaveLength(2);
   });
@@ -289,7 +288,7 @@ describe('the last notification per browser', () => {
     const sub = await subscribe('gone410');
     push.respond('gone410', { status: 410 });
     await reviewForDave('Close the quarter');
-    expect(await sender().runOnce()).toMatchObject({ claimed: 2, gone: 1, sent: 1 });
+    expect(await sendPush()).toMatchObject({ claimed: 2, gone: 1, sent: 1 });
     expect(await deliveries(sub)).toEqual([]);
     const l = await list();
     expect(l.items.map((s) => s.id)).toEqual([keep]);
@@ -299,7 +298,7 @@ describe('the last notification per browser', () => {
   it('revoking a browser takes its delivery history with it', async () => {
     const sub = await subscribe('revoked');
     await reviewForDave('Review the budget');
-    await sender().runOnce();
+    await sendPush();
     expect((await device(sub))!.lastDelivery).toMatchObject({ state: 'accepted' });
     await dave.delete(`/v1/me/push-subscriptions/${sub}`, h).expect(204);
     expect(await deliveries(sub)).toEqual([]);
@@ -311,7 +310,7 @@ describe('isolation', () => {
   it('a teammate, another tenant and a suspended member learn nothing', async () => {
     const sub = await subscribe('private', 'Work laptop');
     await reviewForDave('Private review');
-    await sender().runOnce();
+    await sendPush();
     expect((await device(sub))!.lastDelivery).toMatchObject({ state: 'accepted' });
     // A teammate (an owner) in the same tenant: their own list only.
     const al = JSON.stringify((await alice.get('/v1/me/push-subscriptions', h).expect(200)).body);
@@ -343,7 +342,7 @@ describe('isolation', () => {
   it('RLS below the API: a teammate’s or other tenant’s context reads no delivery', async () => {
     const sub = await subscribe('rls');
     await reviewForDave('RLS review');
-    await sender().runOnce();
+    await sendPush();
     expect(await deliveries(sub)).toHaveLength(1);
     const bobId = (await bob.get('/v1/me').expect(200)).body.id as string;
     const c = new pg.Client({ connectionString: db.runtimeUrl });

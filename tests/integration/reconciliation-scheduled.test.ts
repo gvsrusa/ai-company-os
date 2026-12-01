@@ -14,11 +14,10 @@ import {
 } from '@aicos/contracts';
 import { ACTIONS, can, SERVICE_ACTIONS } from '@aicos/authz';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { gitRoot, type GitRoot } from '../support/git.js';
-import { ReconciliationScheduler } from '../../apps/api/src/operations/reconciliation.scheduler.js';
 
 /**
  * Scheduled reconciliation and drift detection (INT-011, LIF-010; ADR-0037), end to end over
@@ -36,8 +35,7 @@ import { ReconciliationScheduler } from '../../apps/api/src/operations/reconcili
  * - every new route is tenant-isolated (404) and role-checked (403).
  */
 let db: TestDatabase;
-let api: TestApi;
-let off: TestApi;
+let off: Awaited<ReturnType<typeof startNative>>;
 let native: Awaited<ReturnType<typeof startNative>>;
 let rustAlice: ApiClient;
 let rustDave: ApiClient;
@@ -54,7 +52,11 @@ let repo: ReturnType<typeof Repository.parse>;
 let servicePrincipal: string;
 const SPEC = 'specs/orders.openapi.json';
 const ifm = (v: number | string, headers = h) => ({ ...headers, 'If-Match': `"${v}"` });
-const scheduler = () => api.app.get(ReconciliationScheduler);
+const schedulerPass = () =>
+  runNativeJob(db.runtimeUrl, ['run-job', 'reconciliation'], {
+    LOCAL_GIT_ROOT: repos.root,
+    ALLOW_LOCAL_GIT_REPOSITORIES: 'true',
+  });
 const due = (company: string) =>
   db.su.query(
     `UPDATE reconciliation_schedules SET next_run_at = now() - interval '1 second' WHERE company_id = $1`,
@@ -81,13 +83,13 @@ beforeAll(async () => {
   rustDave = client(native.publicUrl, 'dave@alpha.test');
   rustBob = client(native.publicUrl, 'bob@beta.test');
   repos.create('acme', 'orders', { [SPEC]: JSON.stringify(ordersV1(), null, 2) });
-  api = await startApi(db, { env: { LOCAL_GIT_ROOT: repos.root } });
-  off = await startApi(db, {
-    env: { LOCAL_GIT_ROOT: repos.root, ALLOW_LOCAL_GIT_REPOSITORIES: 'false' },
+  off = await startNative(db.runtimeUrl, {
+    LOCAL_GIT_ROOT: repos.root,
+    ALLOW_LOCAL_GIT_REPOSITORIES: 'false',
   });
-  alice = await api.as('alice@alpha.test');
-  dave = await api.as('dave@alpha.test');
-  bob = await api.as('bob@beta.test');
+  alice = rustAlice;
+  dave = rustDave;
+  bob = rustBob;
   const tenant = await createTenant(alice, 'recon-sched');
   const inv = InvitationCreated.parse(
     (await alice.post(`/v1/tenants/${tenant}/invitations`, { role: 'member' }).expect(201)).body,
@@ -101,15 +103,14 @@ beforeAll(async () => {
 }, 90_000);
 afterAll(async () => {
   await stopNative(native?.child);
-  await off?.close();
-  await api?.close();
+  await stopNative(off?.child);
   await db?.drop();
   repos?.remove();
 });
 
 describe('local git repositories (ADR-0037)', () => {
   it('registers only file://<LOCAL_GIT_ROOT>/<owner>/<name>, and only where the deployment allows it', async () => {
-    const offAlice = await off.as('alice@alpha.test');
+    const offAlice = client(off.publicUrl, 'alice@alpha.test');
     const r = await offAlice
       .post(
         `/v1/applications/${p.commerceApp}/repositories`,
@@ -241,7 +242,7 @@ describe('reconciliation schedule', () => {
 
   it('runs as the tenant service principal, audited as service, never twice concurrently', async () => {
     // Two concurrent passes: the lease lets exactly one of them run the schedule.
-    const [a, b] = await Promise.all([scheduler().runOnce(), scheduler().runOnce()]);
+    const [a, b] = await Promise.all([schedulerPass(), schedulerPass()]);
     expect(a.claimed + b.claimed).toBe(1);
     expect(a.ran + b.ran).toBe(1);
     const runs = ReconciliationRunList.parse(
@@ -277,7 +278,7 @@ describe('reconciliation schedule', () => {
     );
     expect(s.rows[0]).toEqual({ claim_token: null, later: true, ran: true });
     // Not due: nothing is claimed.
-    expect((await scheduler().runOnce()).claimed).toBe(0);
+    expect((await schedulerPass()).claimed).toBe(0);
   });
 });
 
@@ -304,7 +305,7 @@ describe('drift detection', () => {
     );
     repos.commit('acme', 'orders', { [SPEC]: changedSpec('Orders (edited in source)') });
     await due(p.company);
-    expect((await scheduler().runOnce()).ran).toBe(1);
+    expect((await schedulerPass()).ran).toBe(1);
     const lastRun = ReconciliationRunList.parse(
       (await alice.get(`/v1/companies/${p.company}/reconciliation-runs`, h).expect(200)).body,
     ).items[0]!;

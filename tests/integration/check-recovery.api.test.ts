@@ -1,4 +1,4 @@
-import { startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
 import { compareVerification } from '../support/deployment-verification.js';
 import { createDecipheriv, createECDH, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
@@ -19,7 +19,6 @@ import {
 } from '@aicos/contracts';
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
@@ -95,7 +94,7 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 async function subscribe(who: ApiClient, b: ReturnType<typeof browser>, path: string) {
   const r = await who
     .post(
@@ -384,7 +383,7 @@ describe('recovery from a failed production check (ADR-0076)', () => {
     expect(await dueFor(carol, ids.d1)).toEqual([]);
 
     await drain();
-    expect(await sender().runOnce()).toMatchObject({ sent: 1, skipped: 1 });
+    expect(await sendPush()).toMatchObject({ sent: 1, skipped: 1 });
     expect(await deliveries(ids.daveSub)).toEqual([
       {
         status: 'sent',
@@ -409,7 +408,7 @@ describe('recovery from a failed production check (ADR-0076)', () => {
       [p.tenant, ids.d1],
     );
     await drain();
-    expect(await sender().runOnce()).toMatchObject({ claimed: 0 });
+    expect(await sendPush()).toMatchObject({ claimed: 0 });
     expect(await deliveries(ids.daveSub)).toHaveLength(1);
   });
 
@@ -420,7 +419,7 @@ describe('recovery from a failed production check (ADR-0076)', () => {
     expect(v.recovery).toBeNull();
     expect(await dueFor(dave, ids.d1!)).toEqual([]);
     await drain();
-    expect(await sender().runOnce()).toMatchObject({ claimed: 0 });
+    expect(await sendPush()).toMatchObject({ claimed: 0 });
 
     // A later failed check, planned; then corrected by another failed check before sending:
     // the first delivery is stale, the correction's own episode is sent.
@@ -430,7 +429,7 @@ describe('recovery from a failed production check (ADR-0076)', () => {
     ids.c4 = v4.checks.find((c) => c.correctsId === ids.c3)!.id;
     expect(v4.recovery?.checkId).toBe(ids.c4);
     await drain();
-    expect(await sender().runOnce()).toMatchObject({ sent: 1 });
+    expect(await sendPush()).toMatchObject({ sent: 1 });
     const dd = (await deliveries(ids.daveSub)).slice(1);
     expect(dd.map((d) => [d.episode, d.status, d.reason])).toEqual([
       [

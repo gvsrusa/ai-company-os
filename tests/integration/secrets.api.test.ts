@@ -24,8 +24,8 @@ import {
 } from '@aicos/integrations';
 import { createDb, withTenantTx, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { createMgmtServer } from '../../apps/api/src/health/mgmt-server.js';
-import { SecretStore } from '../../apps/api/src/secrets/secret-store.js';
+import { createMgmtServer } from '../reference-api/src/health/mgmt-server.js';
+import { SecretStore } from '../reference-api/src/secrets/secret-store.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { startNative, stopNative } from '../support/native-api.js';
 import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';

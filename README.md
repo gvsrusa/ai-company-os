@@ -22,7 +22,7 @@ agent activity in this milestone, and the UI does not pretend otherwise.
 | Path                     | Purpose                                                                       |
 | ------------------------ | ----------------------------------------------------------------------------- |
 | `crates/`                | Rust backend libraries, database migration, key rotation and sandbox binaries |
-| `apps/api`               | NestJS control-plane API (`/v1`), management port for readiness               |
+| `apps/api`               | Build and launch scripts for the Rust control-plane API in `crates/api`       |
 | `apps/web`               | Next.js App Router BFF + workspace UI                                         |
 | `packages/domain`        | Framework-free rules: slugs, roles, statuses, error codes                     |
 | `packages/contracts`     | Zod DTOs shared by API/web; OpenAPI 3.1 document                              |

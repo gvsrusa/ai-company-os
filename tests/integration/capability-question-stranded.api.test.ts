@@ -1,4 +1,4 @@
-import { startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
 import { createECDH } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { pino } from 'pino';
@@ -16,8 +16,7 @@ import {
 } from '@aicos/contracts';
 import { createDb, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
-import { WorkQueueService } from '../../apps/api/src/operations/work-queue.service.js';
+import { WorkQueueService } from '../reference-api/src/operations/work-queue.service.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
@@ -60,7 +59,7 @@ async function drain() {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
-const sender = () => api.app.get(PushSender);
+const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
 const queueSvc = () => api.app.get(WorkQueueService);
 
 async function subscribe(who: ApiClient, b: ReturnType<typeof browser>, name: string) {
@@ -284,7 +283,7 @@ describe('a stranded provider question is an owner’s item (ADR-0130)', () => {
   it('suspended requester: owners only, queue and lookup agree, one push per owner, a replay sends nothing, a later suspension alerts again', async () => {
     const id = await request('Stranded by suspension');
     const q = await ask(id);
-    await sender().runOnce(); // the requester's own question alert
+    await sendPush(); // the requester's own question alert
     expect(await strandedFor(alice, id)).toEqual([]);
 
     await suspension(ids.dave, true);
@@ -344,7 +343,7 @@ describe('a stranded provider question is an owner’s item (ADR-0130)', () => {
       ]);
       expect(await stranded(subs.carol)).toEqual([]);
       expect(await stranded(subs.dave)).toEqual([]);
-      expect(await sender().runOnce()).toMatchObject({ claimed: 2, sent: 2 });
+      expect(await sendPush()).toMatchObject({ claimed: 2, sent: 2 });
       const payload = PushPayload.parse(browsers.alice.decrypt(hits(names.alice)[0]!.body));
       expect(payload).toEqual({
         title: 'AI Company OS',
@@ -363,7 +362,7 @@ describe('a stranded provider question is an owner’s item (ADR-0130)', () => {
       );
       await drain();
       expect(await stranded(subs.alice)).toHaveLength(1);
-      expect(await sender().runOnce()).toMatchObject({ claimed: 0 });
+      expect(await sendPush()).toMatchObject({ claimed: 0 });
 
       // Reinstated: the same holder can answer again, so the item is gone for every owner.
       await suspension(ids.dave, false);
@@ -381,7 +380,7 @@ describe('a stranded provider question is an owner’s item (ADR-0130)', () => {
         episode,
         `stranded:${q}:requester:${s2}`,
       ]);
-      expect(await sender().runOnce()).toMatchObject({ claimed: 2, sent: 2 });
+      expect(await sendPush()).toMatchObject({ claimed: 2, sent: 2 });
       expect(hits(names.alice)).toHaveLength(2);
     } finally {
       await suspension(ids.dave, false);
@@ -395,7 +394,7 @@ describe('a stranded provider question is an owner’s item (ADR-0130)', () => {
     expect(res.status).toBe(200);
     const a = CapabilityQuestion.parse(res.body).assignments.at(-1)!.id;
     await drain();
-    await sender().runOnce(); // the delegate's own question alert
+    await sendPush(); // the delegate's own question alert
     expect(hits(names.carol)).toHaveLength(1);
     await setRole(ids.carol, 'auditor');
     try {
@@ -427,7 +426,7 @@ describe('a stranded provider question is an owner’s item (ADR-0130)', () => {
     }
     expect(await strandedFor(alice, id)).toEqual([]);
     // The planned alert is not sent: the holder can answer again.
-    expect(await sender().runOnce()).toMatchObject({ sent: 0 });
+    expect(await sendPush()).toMatchObject({ sent: 0 });
     expect(await stranded(subs.alice)).toMatchObject([
       { status: 'skipped', reason: 'not actionable by the subscriber', attempts: 0 },
     ]);
@@ -506,18 +505,18 @@ describe('during a retry’s backoff the owner gets zero further sends', () => {
   async function backedOff(title: string) {
     const id = await request(title);
     const q = await ask(id);
-    await sender().runOnce(); // the requester's own alert
+    await sendPush(); // the requester's own alert
     await suspension(ids.dave, true);
     push.respond(names.alice, { status: 429 });
     push.respond(names.bob, { status: 503 });
-    expect(await sender().runOnce()).toMatchObject({ claimed: 2, retried: 2 });
+    expect(await sendPush()).toMatchObject({ claimed: 2, retried: 2 });
     expect(hits(names.alice)).toHaveLength(1);
     expect(hits(names.bob)).toHaveLength(1);
     return { id, q };
   }
   async function noFurtherSends() {
     await due();
-    await sender().runOnce();
+    await sendPush();
     for (const sub of [subs.alice, subs.bob])
       expect(await stranded(sub)).toMatchObject([
         { status: 'skipped', reason: 'not actionable by the subscriber', attempts: 1 },

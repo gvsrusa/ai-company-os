@@ -3,13 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AgentRun } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import {
-  createTenant,
-  startApi,
-  TEST_ENVELOPE_KEY,
-  type ApiClient,
-  type TestApi,
-} from '../support/api.js';
+import { createTenant, TEST_ENVELOPE_KEY, type ApiClient } from '../support/api.js';
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { events, waitForRun } from '../support/runtime.js';
 import { pgUrl } from '../support/env.js';
@@ -26,7 +21,7 @@ const ollamaUp = await fetch(`${OLLAMA}/api/version`).then(
 );
 
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let alice: ApiClient;
 let p: Portfolio;
 let h: Record<string, string>;
@@ -55,7 +50,7 @@ function spawnWorker(): ChildProcess {
 describe.skipIf(!ollamaUp)('durable run recovery with a real local model', () => {
   beforeAll(async () => {
     db = await createTestDatabase();
-    api = await startApi(db, { taskQueue });
+    api = await startRustApi(db, { taskQueue });
     alice = await api.as('alice@alpha.test');
     const tenant = await createTenant(alice, 'recovery-tenant');
     p = await seedPortfolio(alice, tenant);

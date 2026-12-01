@@ -2,30 +2,39 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { validate } from '@readme/openapi-parser';
 import { API_ROUTES, buildOpenApi } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startApi, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
 
 let db: TestDatabase;
-let api: TestApi;
+let api: Awaited<ReturnType<typeof startNative>>;
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db);
+  api = await startNative(db.runtimeUrl);
 });
 afterAll(async () => {
-  await api.close();
+  await stopNative(api?.child);
   await db.drop();
 });
 
-/** Every route Express actually registered (method + path). */
-function registeredRoutes(): string[] {
-  const router = (
-    api.app.getHttpAdapter().getInstance() as {
-      router: { stack: Array<{ route?: { path: string; methods: Record<string, boolean> } }> };
-    }
-  ).router;
-  return router.stack
-    .filter((l) => l.route)
-    .flatMap((l) => Object.keys(l.route!.methods).map((m) => `${m} ${l.route!.path}`))
-    .sort();
+/** The router records the matched method and template even when a guard refuses the request.
+ * A missing path or method is labeled unmatched. No credentials or existing record IDs are used. */
+async function dispatchedRoutes() {
+  for (const [method, template] of API_ROUTES) {
+    const path = template.replace(/:\w+/g, '00000000-0000-4000-8000-000000000000');
+    const response = await fetch(api.publicUrl + path, { method: method.toUpperCase() });
+    await response.arrayBuffer();
+  }
+  const metrics = await fetch(api.managementUrl + '/metrics');
+  expect(metrics.status).toBe(200);
+  const labels = [
+    ...(await metrics.text()).matchAll(/^http_requests_total\{route="([^"]+)",method="([^"]+)"/gm),
+  ];
+  return [
+    ...new Set(
+      labels
+        .filter(([, path]) => path !== 'unmatched')
+        .map(([, path, method]) => method!.toLowerCase() + ' ' + path),
+    ),
+  ].sort();
 }
 
 describe('OpenAPI contract (M1-15)', () => {
@@ -38,9 +47,9 @@ describe('OpenAPI contract (M1-15)', () => {
     expect(doc.openapi).toBe('3.1.0');
   });
 
-  it('documents exactly the routes the API serves', () => {
+  it('dispatches every documented method and path through the Rust listener', async () => {
     const declared = API_ROUTES.map(([m, p]) => `${m} ${p}`).sort();
-    expect(registeredRoutes()).toEqual(declared);
+    expect(await dispatchedRoutes()).toEqual(declared);
     const documented = Object.entries(doc.paths ?? {})
       .flatMap(([p, item]) =>
         Object.keys(item as object)

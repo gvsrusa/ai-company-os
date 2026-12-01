@@ -30,10 +30,15 @@ pub(in crate::resources) async fn count(ctx: &mut TenantScope) -> Result<i64, Pr
     Ok(source_query(ctx, None, SQL).fetch_one(&mut *ctx.tx).await?)
 }
 
+pub(in crate::resources) struct CenterItem {
+    pub dto: Value,
+    pub gate: Option<(String, Option<String>)>,
+}
+
 pub(in crate::resources) async fn items(
     ctx: &mut TenantScope,
     key: Option<&str>,
-) -> Result<Vec<Value>, Problem> {
+) -> Result<Vec<CenterItem>, Problem> {
     let rows: Vec<String> = source_query(
         ctx,
         key,
@@ -41,35 +46,49 @@ pub(in crate::resources) async fn items(
     )
     .fetch_all(&mut *ctx.tx)
     .await?;
-    let mut items: Vec<Value> = rows
+    let mut items: Vec<CenterItem> = rows
         .iter()
-        .map(|s| serde_json::from_str(s).map_err(|_| Problem::Internal))
+        .map(|s| {
+            Ok::<_, Problem>(CenterItem {
+                dto: serde_json::from_str(s).map_err(|_| Problem::Internal)?,
+                gate: None,
+            })
+        })
         .collect::<Result<_, _>>()?;
-    for r in requests::load(ctx, None, key, None, None, true).await? {
+    for (r, project) in requests::load_with_project(ctx, None, key, None, None, true).await? {
+        let role = r["policy"]["approverRole"]
+            .as_str()
+            .ok_or(Problem::Internal)?;
         let approved = r["status"] == "approved";
         let human = r["requestedBy"]["type"] == "human";
         let detail = if approved {
             "Approved; waiting for a person to execute it.".to_owned()
         } else {
-            let role = r["policy"]["approverRole"]
-                .as_str()
-                .ok_or(Problem::Internal)?;
             let by = if human { "a person" } else { "an AI employee" };
             format!(
                 "{} of {} approvals ({role} or higher); requested by {by}.",
                 r["approvals"], r["policy"]["requiredApprovals"]
             )
         };
-        items.push(json!({"kind":"gated_action","id":r["id"],"companyId":r["companyId"],"title":r["title"],"detail":detail,"state":r["status"],
-            "requestedBy":if human{&r["requestedBy"]["id"]}else{&Value::Null},"requestedAt":r["createdAt"],"canDecide":if approved{&r["canExecute"]}else{&r["canDecide"]},
-            "subject":{"interfaceId":null,"applicationId":null,"taskId":null}}));
+        let dto = json!({
+            "kind": "gated_action", "id": r["id"], "companyId": r["companyId"],
+            "title": r["title"], "detail": detail, "state": r["status"],
+            "requestedBy": if human { &r["requestedBy"]["id"] } else { &Value::Null },
+            "requestedAt": r["createdAt"],
+            "canDecide": if approved { &r["canExecute"] } else { &r["canDecide"] },
+            "subject": {"interfaceId": null, "applicationId": null, "taskId": null}
+        });
+        items.push(CenterItem {
+            dto,
+            gate: Some((role.to_owned(), project)),
+        });
     }
     // The wire timestamps have millisecond precision. The id orders simultaneous requests.
     items.sort_by(|a, b| {
-        b["requestedAt"]
+        b.dto["requestedAt"]
             .as_str()
-            .cmp(&a["requestedAt"].as_str())
-            .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
+            .cmp(&a.dto["requestedAt"].as_str())
+            .then_with(|| a.dto["id"].as_str().cmp(&b.dto["id"].as_str()))
     });
     Ok(items)
 }
@@ -82,7 +101,11 @@ pub(super) async fn get(
 ) -> Response {
     let result = async {
         let mut ctx = scope(&app, &headers, Some(&tenant), "tenant.read").await?;
-        let values = items(&mut ctx, None).await?;
+        let values = items(&mut ctx, None)
+            .await?
+            .into_iter()
+            .map(|item| item.dto)
+            .collect::<Vec<_>>();
         ctx.tx.commit().await?;
         Ok::<_, Problem>(Entity(json!({"items":values})).into_response())
     }

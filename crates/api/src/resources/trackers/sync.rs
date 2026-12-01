@@ -9,6 +9,7 @@ mod projection;
 mod writes;
 
 struct Prepared {
+    actor: &'static str,
     task: String,
     company: String,
     number: i32,
@@ -21,7 +22,7 @@ struct Prepared {
     repository: provider::Repository,
 }
 impl Prepared {
-    async fn read(tx: &mut Tx, id: &str) -> Result<Self, Problem> {
+    async fn read(tx: &mut Tx, id: &str, actor: &'static str) -> Result<Self, Problem> {
         let r=sqlx::query("SELECT l.company_id::text AS company,t.id::text AS task,l.repository_id::text AS repository,l.issue_number,t.title,t.description,t.state,t.source,t.version
             FROM tracker_links l JOIN tasks t ON t.id=l.task_id WHERE l.id=$1::text::uuid")
             .bind(id).fetch_optional(&mut **tx).await?.ok_or(Problem::Missing)?;
@@ -30,6 +31,7 @@ impl Prepared {
         let company: String = r.try_get("company")?;
         let repository = provider::repository(tx, r.try_get("repository")?, &company).await?;
         Ok(Self {
+            actor,
             task,
             company,
             number: r.try_get("issue_number")?,
@@ -78,9 +80,10 @@ async fn failed(
     let mut tx = change.transaction(&app.db).await?;
     sqlx::query("UPDATE tracker_links SET last_synced_at=date_trunc('milliseconds',clock_timestamp()),last_sync_status='failed',last_sync_error=$2 WHERE id=$1::text::uuid")
         .bind(p.link["id"].as_str()).bind(&error).execute(&mut *tx).await?;
-    audit(
+    audit_as(
         &mut tx,
         change,
+        p.actor,
         "tracker_link.sync_failed",
         "TrackerSyncFailed",
         json!({"linkId":p.link["id"],"error":error,"transient":transient}),
@@ -88,7 +91,7 @@ async fn failed(
     .await?;
     let dto = link(&mut tx, &p.task).await?;
     tx.commit().await?;
-    if transient {
+    if transient && p.actor == "human" {
         return Err(Problem::NotReadyDetail(
             "GitHub is unavailable right now; the failure was recorded.".into(),
         ));
@@ -96,9 +99,22 @@ async fn failed(
     Ok(outcome("failed", dto, None, &[], Some(&error)))
 }
 async fn sync(app: &App, id: &RequestId, headers: &HeaderMap, key: &str) -> Result<Value, Problem> {
-    let mut ctx = scope(app, headers, None, "task.write").await?;
+    let ctx = scope(app, headers, None, "task.write").await?;
     let key = uuid_param("linkId", key)?;
-    let p = Prepared::read(&mut ctx.tx, &key).await?;
+    sync_with(app, id, ctx, &key).await
+}
+pub(super) async fn sync_with(
+    app: &App,
+    id: &RequestId,
+    mut ctx: TenantScope,
+    key: &str,
+) -> Result<Value, Problem> {
+    let actor = if ctx.role == "service" {
+        "service"
+    } else {
+        "human"
+    };
+    let p = Prepared::read(&mut ctx.tx, key, actor).await?;
     if let Some(open) = p.link["openConflictId"].as_str() {
         let conflict = writes::conflict(&mut ctx.tx, open).await?;
         ctx.tx.commit().await?;
@@ -163,9 +179,10 @@ async fn sync(app: &App, id: &RequestId, headers: &HeaderMap, key: &str) -> Resu
         if status != "in_sync" {
             meta["changed"] = json!(changed);
         }
-        audit(
+        audit_as(
             &mut tx,
             &change,
+            p.actor,
             "tracker_link.synced",
             "TrackerSynced",
             meta,
@@ -223,7 +240,7 @@ async fn resolve_inner(
         ));
     }
     let link_id = conflict["linkId"].as_str().ok_or(Problem::Internal)?;
-    let p = Prepared::read(&mut ctx.tx, link_id).await?;
+    let p = Prepared::read(&mut ctx.tx, link_id, "human").await?;
     let tracker = p.repository.tracker(app, &mut ctx, &p.company).await?;
     ctx.tx.commit().await?;
     let mut issue = tracker

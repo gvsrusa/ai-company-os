@@ -1,3 +1,4 @@
+import { atApp } from './origins.js';
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
@@ -34,7 +35,7 @@ test('M2: register two products, publish a contract, record a consumer, discover
   await page.fill('#username', 'alice@alpha.test');
   await page.fill('#password', 'dev-only-Password1!');
   await page.click('#kc-login');
-  await expect(page).toHaveURL(/localhost:3000\//);
+  await expect(page).toHaveURL(atApp);
 
   // Organization → company → two owning projects.
   const more = page.getByText('Create another organization');
@@ -151,6 +152,31 @@ test('M2: register two products, publish a contract, record a consumer, discover
   await expect(
     page.getByText(/Recorded Analytics Service as a declared consumer of 1\.0\.0/),
   ).toBeVisible();
+
+  // Removing a published operation affects the pinned consumer. Simulating is read-only;
+  // recording the same candidate persists a reviewable migration plan.
+  const candidate = JSON.parse(contract) as { paths: Record<string, unknown> };
+  delete candidate.paths['/orders/{orderId}'];
+  const candidateJson = JSON.stringify(candidate);
+  await page.getByRole('link', { name: 'Change proposals' }).click();
+  const simulation = page.getByRole('region', { name: 'Simulate a change' });
+  await simulation.getByLabel('Candidate contract (JSON)').fill(candidateJson);
+  await simulation.getByRole('button', { name: 'Simulate impact' }).click();
+  await expect(simulation).toContainText('breaking versus 1.0.0');
+  await expect(simulation).toContainText('1 known consumer(s) (staging: 1)');
+  const proposals = page.getByRole('region', { name: /^Proposed contract changes/ });
+  await expect(proposals.getByRole('article')).toHaveCount(0);
+  const assessment = await fill(page, 'Assess a new contract', {
+    'Candidate version': '2.0.0',
+    'Candidate contract (JSON)': candidateJson,
+  });
+  await assessment.getByRole('button', { name: 'Assess impact' }).click();
+  await expect(assessment).toHaveCount(0);
+  await page.reload();
+  const proposal = proposals.getByRole('article');
+  await expect(proposal).toContainText('1.0.0 → 2.0.0: Breaking');
+  await expect(proposal).toContainText('Analytics Service');
+  await expect(proposal.getByRole('link', { name: /Migration plan/ })).toBeVisible();
 
   // Discovery from the consumer side.
   await page.goto(`${analyticsUrl}?tab=dependencies`);
