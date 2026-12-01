@@ -25,6 +25,7 @@ pub fn router() -> Router<App> {
         .route("/v1/tasks/{task_id}/mandates", post(create))
         .route("/v1/mandates/{mandate_id}", get(read))
         .route("/v1/mandates/{mandate_id}/revoke", post(revoke))
+        .route("/v1/mandates/{mandate_id}/renew", post(renew))
 }
 
 const OPERATIONS: [&str; 2] = ["implement", "request_review"];
@@ -249,6 +250,14 @@ async fn view(tx: &mut Tx, mandate: &str) -> Result<Value, Problem> {
             "state":h.try_get::<&str,_>("state")?,"childRunId":h.try_get::<Option<&str>,_>("child_run_id")?,"refusedReason":h.try_get::<Option<&str>,_>("refused_reason")?,
             "createdAt":h.try_get::<&str,_>("created_at")?})))
         .collect::<Result<Vec<_>, Problem>>()?;
+    let renewals = sqlx::query(r#"SELECT to_char(previous_expires_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS previous,
+            to_char(expires_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS until, renewed_by::text,
+            to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS at
+          FROM run_mandate_renewals WHERE mandate_id=$1::text::uuid ORDER BY created_at"#)
+        .bind(mandate).fetch_all(&mut **tx).await?
+        .iter().map(|r| Ok(json!({"previousExpiresAt":r.try_get::<&str,_>("previous")?,"expiresAt":r.try_get::<&str,_>("until")?,
+            "renewedBy":r.try_get::<&str,_>("renewed_by")?,"renewedAt":r.try_get::<&str,_>("at")?})))
+        .collect::<Result<Vec<_>, Problem>>()?;
     let status = if m.try_get::<&str, _>("status")? == "revoked" {
         "revoked"
     } else if m.try_get::<bool, _>("expired")? {
@@ -262,7 +271,7 @@ async fn view(tx: &mut Tx, mandate: &str) -> Result<Value, Problem> {
         "permittedOperations":m.try_get::<Vec<String>,_>("permitted_operations")?,"budgetMicros":m.try_get::<i64,_>("budget_micros")?,
         "reviewShareMicros":m.try_get::<i64,_>("review_share_micros")?,"status":status,"revokedReason":m.try_get::<Option<&str>,_>("revoked_reason")?,
         "revokedAt":m.try_get::<Option<&str>,_>("revoked_at")?,"expiresAt":m.try_get::<&str,_>("expires_at")?,"createdAt":m.try_get::<&str,_>("created_at")?,
-        "version":m.try_get::<i32,_>("version")?,"runs":runs,"handoffs":handoffs}),
+        "version":m.try_get::<i32,_>("version")?,"runs":runs,"handoffs":handoffs,"renewals":renewals}),
     )
 }
 
@@ -453,6 +462,144 @@ async fn revoke_inner(
         .into_response())
 }
 
+async fn renew(
+    State(app): State<App>,
+    Extension(id): Extension<RequestId>,
+    Path(mandate): Path<String>,
+    req: Request,
+) -> Response {
+    renew_inner(&app, &id, mandate, req)
+        .await
+        .unwrap_or_else(|e| e.response(&id))
+}
+
+/// ADR-0205: more time under the same terms. Any broader term needs a new mandate (new consent).
+async fn renew_inner(
+    app: &App,
+    id: &RequestId,
+    mandate: String,
+    req: Request,
+) -> Result<Response, Problem> {
+    let mut ctx = scope(app, req.headers(), None, "run.start").await?;
+    let mandate = uuid_param("mandateId", &mandate)?;
+    let expected = write::expected(req.headers())?;
+    let obj = input::object(&req)?;
+    let mut errors = vec![];
+    let expires = obj
+        .get("expiresAt")
+        .and_then(Value::as_str)
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|d| d.with_timezone(&chrono::Utc));
+    if !expires.is_some_and(|d| d < chrono::Utc::now() + chrono::Duration::days(31)) {
+        errors.push(issue(
+            "expiresAt",
+            "Expected a time within 31 days from now",
+        ));
+    }
+    let broader: Vec<&str> = [
+        "agentId",
+        "reviewerAgentId",
+        "permittedOperations",
+        "budgetMicros",
+        "reviewShareMicros",
+    ]
+    .into_iter()
+    .filter(|k| obj.contains_key(*k))
+    .collect();
+    let mut keys = vec!["expiresAt"];
+    keys.extend(broader.iter().copied());
+    input::check_keys(obj, &keys, &mut errors);
+    if !errors.is_empty() {
+        return Err(input::invalid(errors));
+    }
+    let current = view(&mut ctx.tx, &mandate).await?;
+    let changed: Vec<&str> = broader
+        .into_iter()
+        .filter(|k| {
+            let mut a = obj[*k].clone();
+            let mut b = current[*k].clone();
+            for v in [&mut a, &mut b] {
+                if let Value::Array(x) = v {
+                    x.sort_by_key(|e| e.to_string());
+                }
+            }
+            a != b
+        })
+        .collect();
+    if !changed.is_empty() {
+        return Err(Problem::CodedConflict(
+            "mandate_change_requires_consent",
+            format!(
+                "A renewal only extends the time. Changing {} needs a new mandate that the sponsor approves; nothing was recorded.",
+                changed.join(", ")
+            ),
+            None,
+        ));
+    }
+    if i64::from(current["version"].as_i64().unwrap_or(0) as i32) != expected {
+        return Err(Problem::PreconditionFailed(
+            "The mandate changed since you read it; nothing was recorded.",
+            None,
+        ));
+    }
+    if current["status"] == "revoked" {
+        return Err(Problem::CodedConflict(
+            "mandate_unavailable",
+            "A revoked mandate cannot be renewed; approve a new one. Nothing was recorded.".into(),
+            None,
+        ));
+    }
+    let until = expires.ok_or(Problem::Internal)?;
+    let previous: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "SELECT expires_at FROM run_mandates WHERE id=$1::text::uuid FOR UPDATE",
+    )
+    .bind(&mandate)
+    .fetch_one(&mut *ctx.tx)
+    .await?;
+    if until <= previous {
+        return Err(input::invalid(vec![issue(
+            "expiresAt",
+            "A renewal must end later than the current expiry",
+        )]));
+    }
+    sqlx::query("INSERT INTO run_mandate_renewals (tenant_id,company_id,mandate_id,previous_expires_at,expires_at,renewed_by)
+        VALUES ($1::text::uuid,$2::text::uuid,$3::text::uuid,$4,$5,$6::text::uuid)")
+        .bind(&ctx.tenant).bind(current["companyId"].as_str()).bind(&mandate).bind(previous).bind(until).bind(&ctx.user)
+        .execute(&mut *ctx.tx).await?;
+    let changed = sqlx::query("UPDATE run_mandates SET expires_at=$2 WHERE id=$1::text::uuid")
+        .bind(&mandate)
+        .bind(until)
+        .execute(&mut *ctx.tx)
+        .await?;
+    if changed.rows_affected() != 1 {
+        return Err(Problem::Forbidden);
+    }
+    let version = current["version"].as_i64().unwrap_or(0) as i32 + 1;
+    Change {
+        tenant: &ctx.tenant,
+        user: &ctx.user,
+        id,
+        key: &mandate,
+        kind: "run_mandate",
+        version,
+    }
+    .record(
+        &mut ctx.tx,
+        "run_mandate.renewed",
+        "RunMandateRenewed",
+        json!({"previousExpiresAt":previous.to_rfc3339(),"expiresAt":until.to_rfc3339()}),
+        json!({"mandateId":mandate}),
+    )
+    .await?;
+    let dto = view(&mut ctx.tx, &mandate).await?;
+    ctx.tx.commit().await?;
+    Ok((
+        [(header::ETAG, format!("\"{}\"", dto["version"]))],
+        Entity(dto),
+    )
+        .into_response())
+}
+
 /// Run start under a mandate: the terms must still hold, and the run's cost limit becomes the
 /// implementer's part of the budget. Returns that limit.
 pub(in crate::resources) async fn for_start(
@@ -525,7 +672,8 @@ async fn one(app: &App, tenant: String, handoff: &str, claim: &str) -> Result<()
     let mut ctx = service_scope(app.db.begin().await?, tenant).await?;
     let h = sqlx::query("SELECT h.parent_run_id::text, h.recipient_agent_id::text, h.request_id::text, m.id::text AS mandate, m.status,
             m.expires_at <= now() AS expired, m.review_share_micros, m.sponsor_id::text, m.company_id::text,
-            EXISTS (SELECT 1 FROM memberships s WHERE s.tenant_id=m.tenant_id AND s.user_id=m.sponsor_id AND s.state='active' AND s.role IN ('owner','admin','member')) AS sponsor_ok
+            EXISTS (SELECT 1 FROM memberships s WHERE s.tenant_id=m.tenant_id AND s.user_id=m.sponsor_id AND s.state='active' AND s.role IN ('owner','admin','member')) AS sponsor_ok,
+            EXISTS (SELECT 1 FROM agents a WHERE a.tenant_id=m.tenant_id AND a.id=m.reviewer_agent_id AND a.status='active') AS reviewer_ok
           FROM run_handoffs h JOIN run_mandates m ON m.id=h.mandate_id
          WHERE h.id=$1::text::uuid AND h.claim_token=$2::text::uuid AND h.state='requested' FOR UPDATE OF h")
         .bind(handoff).bind(claim).fetch_optional(&mut *ctx.tx).await?;
@@ -536,6 +684,8 @@ async fn one(app: &App, tenant: String, handoff: &str, claim: &str) -> Result<()
         Some("the mandate expired before the review could start".to_owned())
     } else if !h.try_get::<bool, _>("sponsor_ok")? {
         Some("the sponsor can no longer start runs in this organization".to_owned())
+    } else if !h.try_get::<bool, _>("reviewer_ok")? {
+        Some("the named reviewer is no longer an active AI employee".to_owned())
     } else {
         None
     };

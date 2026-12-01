@@ -387,6 +387,79 @@ describe('mandates and the reviewer handoff (ADR-0201)', () => {
     expect(await q(`SELECT 1 FROM run_review_findings WHERE run_id = $1`, [child])).toEqual([]);
   }, 120_000);
 
+  it('renews for more time without new consent; anything broader needs a new mandate; a suspended sponsor or retired reviewer authorizes no child', async () => {
+    const t = await task('Renewal');
+    const m = await approve(t);
+    const until = later(7 * 86_400_000);
+    const renewed = RunMandate.parse(
+      (
+        await alice
+          .post(
+            `/v1/mandates/${m.id}/renew`,
+            { expiresAt: until, budgetMicros: 900_000 },
+            { ...h, 'If-Match': `"${m.version}"` },
+          )
+          .expect(200)
+      ).body,
+    );
+    expect(renewed).toMatchObject({
+      version: m.version + 1,
+      budgetMicros: 900_000,
+      reviewShareMicros: 300_000,
+      status: 'active',
+    });
+    expect(renewed.renewals).toHaveLength(1);
+    expect(new Date(renewed.expiresAt).getTime()).toBe(new Date(until).getTime());
+    const broader = await alice.post(
+      `/v1/mandates/${m.id}/renew`,
+      { expiresAt: later(8 * 86_400_000), budgetMicros: 2_000_000 },
+      { ...h, 'If-Match': `"${renewed.version}"` },
+    );
+    expect([broader.status, broader.body.code]).toEqual([409, 'mandate_change_requires_consent']);
+    const ops = await alice.post(
+      `/v1/mandates/${m.id}/renew`,
+      { expiresAt: later(8 * 86_400_000), permittedOperations: ['implement'] },
+      { ...h, 'If-Match': `"${renewed.version}"` },
+    );
+    expect([ops.status, ops.body.code]).toEqual([409, 'mandate_change_requires_consent']);
+    await alice
+      .post(
+        `/v1/mandates/${m.id}/renew`,
+        { expiresAt: later(3_600_000) },
+        { ...h, 'If-Match': `"${renewed.version}"` },
+      )
+      .expect(400);
+    await alice
+      .post(
+        `/v1/mandates/${m.id}/renew`,
+        { expiresAt: later(40 * 86_400_000) },
+        { ...h, 'If-Match': `"${renewed.version}"` },
+      )
+      .expect(400);
+    await alice
+      .post(
+        `/v1/mandates/${m.id}/renew`,
+        { expiresAt: later(9 * 86_400_000) },
+        { ...h, 'If-Match': '"1"' },
+      )
+      .expect(412);
+    // Direct term edits stay impossible.
+    await expect(
+      db.su.query(`UPDATE run_mandates SET review_share_micros = 1 WHERE id = $1`, [m.id]),
+    ).rejects.toThrow();
+
+    // A retired reviewer authorizes no child.
+    const t2 = await task('Retired reviewer');
+    const retiring = await agent('retiring-reviewer');
+    const m2 = await approve(t2, { reviewerAgentId: retiring });
+    const p2 = AgentRun.parse((await startUnder(t2, m2.id).expect(202)).body);
+    await q(`UPDATE agents SET status = 'retired' WHERE id = $1`, [retiring]);
+    await published(p2.id, t2);
+    const settled = await handoffSettled(m2.id);
+    expect(settled.handoffs[0]).toMatchObject({ state: 'refused', childRunId: null });
+    expect(settled.handoffs[0]!.refusedReason).toMatch(/no longer an active AI employee/);
+  }, 120_000);
+
   it('refuses expired, mismatched and foreign use; only the sponsor or an owner/admin revokes, with a fresh version', async () => {
     const t = await task('Refusals');
     const m = await approve(t);

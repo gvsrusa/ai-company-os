@@ -71,6 +71,17 @@ export const RunMandate = z
         .strict(),
     ),
     handoffs: z.array(RunHandoff),
+    /** ADR-0205: expiry-only renewals, oldest first. */
+    renewals: z.array(
+      z
+        .object({
+          previousExpiresAt: Timestamp,
+          expiresAt: Timestamp,
+          renewedBy: Uuid,
+          renewedAt: Timestamp,
+        })
+        .strict(),
+    ),
   })
   .strict()
   .meta({ id: 'RunMandate' });
@@ -79,3 +90,19 @@ export const RunMandateRevoke = z
   .object({ reason: z.string().trim().min(1).max(500) })
   .strict()
   .meta({ id: 'RunMandateRevoke' });
+
+/**
+ * ADR-0205: `POST /v1/mandates/{mandateId}/renew` (If-Match). More time under the same terms;
+ * sending any other term with a different value is refused (`mandate_change_requires_consent`).
+ */
+export const RunMandateRenew = z
+  .object({
+    expiresAt: Timestamp,
+    agentId: Uuid.optional(),
+    reviewerAgentId: Uuid.optional(),
+    permittedOperations: z.array(z.enum(['implement', 'request_review'])).optional(),
+    budgetMicros: z.number().int().optional(),
+    reviewShareMicros: z.number().int().optional(),
+  })
+  .strict()
+  .meta({ id: 'RunMandateRenew' });

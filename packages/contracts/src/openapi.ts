@@ -15,6 +15,7 @@ import { RunReviewCreate, RunReviewList } from './run-reviews.js';
 import {
   RunMandate,
   RunMandatePreview,
+  RunMandateRenew,
   RunMandateRevoke,
   RunMandateTerms,
 } from './run-mandates.js';
@@ -783,6 +784,7 @@ export const API_ROUTES = [
   ['post', '/v1/tasks/:taskId/mandates'],
   ['get', '/v1/mandates/:mandateId'],
   ['post', '/v1/mandates/:mandateId/revoke'],
+  ['post', '/v1/mandates/:mandateId/renew'],
   ['get', '/v1/tenants/:tenantId/reviewer-candidates'],
   ['get', '/v1/tasks/:taskId/reviewer-assignment'],
   ['get', '/v1/tasks/:taskId/review-questions'],
@@ -2039,6 +2041,24 @@ export function buildOpenApi(): OpenApiDocument {
         }),
       },
       '/v1/mandates/{mandateId}': { get: tenantGet({ mandateId: Uuid }, RunMandate) },
+      '/v1/mandates/{mandateId}/renew': {
+        post: op({
+          requestParams: {
+            path: z.object({ mandateId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(RunMandateRenew),
+          responses: {
+            '200': { description: 'Renewed', headers: etag, ...json(RunMandate) },
+            ...errors,
+            '409': problem(
+              'A broader term needs a new mandate (`mandate_change_requires_consent`), or it is revoked (`mandate_unavailable`)',
+            ),
+            '412': problem('Stale version'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
       '/v1/mandates/{mandateId}/revoke': {
         post: op({
           requestParams: {

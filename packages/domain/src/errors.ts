@@ -98,6 +98,8 @@ export const ERROR_CODES = {
   review_in_progress: 409,
   /** ADR-0201: the mandate does not allow this now (revoked, expired, used, other task/employee). */
   mandate_unavailable: 409,
+  /** ADR-0205: a renewal only extends time; a broader term needs a new mandate. */
+  mandate_change_requires_consent: 409,
   /** ADR-0199: the knowledge version is already quarantined, or a proposal cites quarantined knowledge. */
   knowledge_quarantined: 409,
   /** ADR-0199: a reflection can be proposed only from a finished run. */
