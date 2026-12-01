@@ -246,6 +246,8 @@ BEGIN
       USING ERRCODE = 'object_not_in_prerequisite_state';
   END IF;
   PERFORM public.company_admission_fence(p_tenant, p_run);
+  -- ADR-0199 (migration 0182): quarantined knowledge stops exposed runs.
+  PERFORM public.knowledge_quarantine_fence(p_tenant, p_run);
   PERFORM public.mandate_fence(p_tenant, p_run);
   RETURN v_deadline;
 END $$;
