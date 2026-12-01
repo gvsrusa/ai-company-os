@@ -72,7 +72,11 @@ export async function InstallationsSection({
                   </p>
                 </div>
                 {list.changePermitted && (
-                  <div role="group" aria-label={`Access for ${pool.name}`} className="flex gap-2">
+                  <div
+                    role="group"
+                    aria-label={`Access for ${pool.name}`}
+                    className="flex flex-wrap gap-2"
+                  >
                     <ActionForm
                       id={`shared-token-${pool.id}`}
                       action={setPoolAccessAction.bind(
@@ -129,7 +133,7 @@ export async function InstallationsSection({
                       <TableHead>Status</TableHead>
                       <TableHead className="max-sm:hidden">Last seen</TableHead>
                       <TableHead className="max-sm:hidden">Credential expires</TableHead>
-                      <TableHead className={list.changePermitted ? '' : 'pr-4'}>
+                      <TableHead className={`max-sm:hidden ${list.changePermitted ? '' : 'pr-4'}`}>
                         Leases held
                       </TableHead>
                       {list.changePermitted && (
@@ -144,10 +148,10 @@ export async function InstallationsSection({
                       <TableRow key={i.id}>
                         <TableCell className="pl-4 whitespace-normal">
                           <Mono>{shortId(i.id)}</Mono>
-                          <span className="block text-muted-foreground">
+                          <span className="block text-muted-foreground max-sm:hidden">
                             <Mono>{i.keyFingerprint}</Mono>
                           </span>
-                          <span className="block text-muted-foreground">
+                          <span className="block text-muted-foreground max-sm:hidden">
                             <Mono>{i.lastVersion ?? i.enrolledVersion}</Mono>
                           </span>
                         </TableCell>
@@ -176,14 +180,16 @@ export async function InstallationsSection({
                           )}
                         </TableCell>
                         <TableCell className="max-sm:hidden">
-                          {i.credentialExpiresAt ? (
+                          {i.status !== 'active' ? (
+                            <span className="text-muted-foreground">Stopped by revocation</span>
+                          ) : i.credentialExpiresAt ? (
                             <span className="tabular-nums">{when(i.credentialExpiresAt)}</span>
                           ) : (
                             <span className="text-muted-foreground">None</span>
                           )}
                         </TableCell>
                         <TableCell
-                          className={`whitespace-normal ${list.changePermitted ? '' : 'pr-4'}`}
+                          className={`whitespace-normal max-sm:hidden ${list.changePermitted ? '' : 'pr-4'}`}
                         >
                           {i.heldLeases.length === 0 ? (
                             <span className="text-muted-foreground">None</span>
@@ -216,7 +222,12 @@ export async function InstallationsSection({
                                     shortId(i.id),
                                     i.version,
                                   )}
-                                  submit="Revoke this installation"
+                                  submit={
+                                    <>
+                                      Revoke
+                                      <span className="max-sm:sr-only"> this installation</span>
+                                    </>
+                                  }
                                   confirmSubmit="Revoke this installation"
                                   pending="Revoking…"
                                   destructive

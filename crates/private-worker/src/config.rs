@@ -35,6 +35,30 @@ fn integer(key: &str, default: u64, min: u64, max: u64) -> Result<u64> {
     );
     Ok(n)
 }
+/// One identity per control plane, pool token and state directory: two installations on one host
+/// with their own state directories never share a key.
+fn default_identity(state: &std::path::Path, api: &Url, token: &str) -> PathBuf {
+    let scope = ring::digest::digest(
+        &ring::digest::SHA256,
+        format!("{}\n{token}", api.origin().ascii_serialization()).as_bytes(),
+    );
+    let name: String = scope.as_ref()[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    state.join(format!("installation-{name}.json"))
+}
+
+#[cfg(test)]
+#[test]
+fn sibling_state_directories_get_their_own_identity() {
+    let api: Url = "http://127.0.0.1:4000".parse().unwrap();
+    let a = default_identity(std::path::Path::new("/srv/w/a"), &api, "aicos_pool_x");
+    let b = default_identity(std::path::Path::new("/srv/w/b"), &api, "aicos_pool_x");
+    assert_ne!(a, b);
+    assert!(a.starts_with("/srv/w/a"));
+}
+
 impl Config {
     pub fn load() -> Result<Self> {
         for key in [
@@ -125,22 +149,7 @@ impl Config {
             "installation" => Some(match env::var_os("PRIVATE_POOL_INSTALLATION_FILE") {
                 Some(path) if !path.is_empty() => PathBuf::from(path),
                 Some(_) => anyhow::bail!("PRIVATE_POOL_INSTALLATION_FILE must not be empty"),
-                None => {
-                    // One identity per control plane and pool token, beside the stop reports.
-                    let scope = ring::digest::digest(
-                        &ring::digest::SHA256,
-                        format!("{}\n{token}", api.origin().ascii_serialization()).as_bytes(),
-                    );
-                    let name: String = scope.as_ref()[..8]
-                        .iter()
-                        .map(|b| format!("{b:02x}"))
-                        .collect();
-                    state
-                        .parent()
-                        .filter(|p| !p.as_os_str().is_empty())
-                        .unwrap_or(std::path::Path::new("."))
-                        .join(format!("installation-{name}.json"))
-                }
+                None => default_identity(&state, &api, &token),
             }),
             _ => anyhow::bail!("PRIVATE_POOL_IDENTITY must be installation or shared"),
         };

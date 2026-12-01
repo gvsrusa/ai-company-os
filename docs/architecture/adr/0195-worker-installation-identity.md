@@ -64,7 +64,7 @@ claim any id.
    are never assigned to an installation retroactively. Revoking the pool still ends everything
    at once.
 8. **Worker.** `aicos-private-worker` enrolls by default (`PRIVATE_POOL_IDENTITY=installation`).
-   It keeps its PKCS#8 key and installation id in a 0600 file next to the stop-report directory
+   It keeps its PKCS#8 key and installation id in a 0600 file inside its state directory (so two installations with their own state directories never share an identity)
    (`PRIVATE_POOL_INSTALLATION_FILE` overrides the path). It falls back to the shared token only
    when the control plane has no enrollment route (404/405) or when `PRIVATE_POOL_IDENTITY=shared`.
 9. **Read model and UI.** `GET /v1/worker-pools/{poolId}/installations` (`run.read`) lists
