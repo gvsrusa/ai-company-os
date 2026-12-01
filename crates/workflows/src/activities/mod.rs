@@ -46,6 +46,8 @@ pub struct RunActivities {
     loopback_integrations: bool,
     model_timeout: Duration,
     secrets: Option<Arc<aicos_vault::Keyring>>,
+    /// ADR-0207: the API's credential broker; scoped REST reads go through it when set.
+    broker: Option<reqwest::Url>,
     pub(crate) pools_enabled: bool,
     pub(crate) pickup_seconds: u64,
 }
@@ -112,8 +114,20 @@ impl RunActivities {
         } else {
             120
         };
+        let broker = match std::env::var("CREDENTIAL_BROKER_URL").as_deref() {
+            Ok("") | Err(_) => None,
+            Ok(url) => {
+                let url: reqwest::Url = url.parse().context("CREDENTIAL_BROKER_URL is invalid")?;
+                ensure!(
+                    matches!(url.scheme(), "http" | "https"),
+                    "CREDENTIAL_BROKER_URL must be an http(s) URL"
+                );
+                Some(url)
+            }
+        };
         Ok(Self {
             db,
+            broker,
             pools_enabled,
             http: aicos_worker_execution::http_client()?,
             outbound: Arc::new(aicos_outbound::Transport::with_trust(

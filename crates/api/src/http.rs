@@ -207,6 +207,8 @@ pub enum Problem {
     QuestionAssignee(&'static str),
     ConflictFields(String, serde_json::Value),
     CodedConflict(&'static str, String, Option<serde_json::Value>),
+    /// ADR-0207: a refusal with its own status and stable code (credential broker denials).
+    Refused(StatusCode, &'static str, String),
     RunTerm {
         code: &'static str,
         detail: String,
@@ -379,6 +381,7 @@ impl Problem {
             ),
             Self::ConflictFields(detail, _) => (StatusCode::CONFLICT, "conflict", detail.as_str()),
             Self::CodedConflict(code, detail, _) => (StatusCode::CONFLICT, code, detail),
+            Self::Refused(status, code, detail) => (*status, code, detail.as_str()),
             Self::FirstProjectExists => (
                 StatusCode::CONFLICT,
                 "first_project_exists",

@@ -7,6 +7,11 @@ export const ERROR_CODES = {
   invalid_cursor: 400,
   tenant_context_required: 400,
   unauthenticated: 401,
+  /** ADR-0207: the credential broker brokers only allowed reads of a connection's scope. Listed
+   * before forbidden so that a generic 403 still maps to forbidden. */
+  broker_destination_denied: 403,
+  /** ADR-0207: a brokered call names no authorized tool call of the run. */
+  broker_call_unauthorized: 403,
   forbidden: 403,
   not_found: 404,
   /** A gated action has no approved request yet (ADR-0033). Listed before conflict so that a
@@ -102,6 +107,28 @@ export const ERROR_CODES = {
   mandate_unavailable: 409,
   /** ADR-0205: a renewal only extends time; a broader term needs a new mandate. */
   mandate_change_requires_consent: 409,
+  /** ADR-0207: the run's mandate was revoked or expired; the broker made no call. */
+  mandate_inactive: 409,
+  /** ADR-0207: the run's effect fence refused (cancelled, ended or past its deadline). */
+  run_effect_refused: 409,
+  /** ADR-0207: the integration grant is no longer active (connection revoked, tool removed). */
+  integration_grant_inactive: 409,
+  /** ADR-0207: the connection requires the sponsor's own delegated credential; none exists. */
+  delegation_required: 409,
+  /** ADR-0207: the person a run acts for is no longer an active member. */
+  sponsor_inactive: 409,
+  /** ADR-0207: the accountable owner of a service-owned AI employee is no longer active. */
+  service_owner_inactive: 409,
+  /** ADR-0207: the AI employee is paused or retired. */
+  agent_inactive: 409,
+  /** ADR-0207: the selected credential cannot be resolved by the broker. */
+  credential_unavailable: 409,
+  /** ADR-0207: the caller already has an active delegation on the connection. */
+  delegation_exists: 409,
+  /** ADR-0207: the reference is a shared connection credential or someone else's delegation. */
+  delegation_credential_conflict: 409,
+  /** ADR-0207: the delegation is already revoked. */
+  delegation_unavailable: 409,
   /** ADR-0199: the knowledge version is already quarantined, or a proposal cites quarantined knowledge. */
   knowledge_quarantined: 409,
   /** ADR-0199: a reflection can be proposed only from a finished run. */
@@ -214,6 +241,8 @@ export const ERROR_CODES = {
   precondition_required: 428,
   rate_limited: 429,
   internal_error: 500,
+  /** ADR-0207: the brokered call could not reach the service; the failure is recorded. */
+  broker_upstream_failed: 502,
   /** The agent's private worker pool has not been seen recently (RUN-012). Listed before
    * not_ready so that a generic 503 still maps to not_ready. */
   pool_offline: 503,

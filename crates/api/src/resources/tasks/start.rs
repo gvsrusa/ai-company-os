@@ -153,6 +153,19 @@ async fn create(
     if let Some(p) = assessment.start_refusal {
         return Err(p);
     }
+    // ADR-0207: a service-owned employee's runs are attributed to its accountable owner, who must
+    // still be an active member for any new run to start.
+    let service_owner: Option<String> = a.try_get("service_owner_id")?;
+    if let Some(owner) = &service_owner {
+        let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memberships WHERE user_id=$1::text::uuid AND state='active' AND role<>'service')")
+            .bind(owner).fetch_one(&mut *ctx.tx).await?;
+        if !active {
+            return Err(term(
+                "service_owner_inactive",
+                "The accountable owner of this service-owned AI employee is no longer an active member. Assign another owner first.",
+            ));
+        }
+    }
     let mut capped = assessment.preview.clone();
     if let Some(mandate) = data["mandateId"].as_str() {
         let cap = crate::resources::run_mandates::for_start(
@@ -267,6 +280,7 @@ async fn create(
         feedback: feedback.as_ref().map(|f| f.0.as_str()),
         baseline: baseline.as_deref(),
         files: files.as_ref(),
+        service_owner: service_owner.as_deref(),
     }
     .save(&mut ctx.tx, &c)
     .await?;

@@ -98,6 +98,8 @@ export async function startTestWorker(
     poolWriteLimitBytes?: number;
     /** Native workflows only: environment of a GitHub stand-in (githubRepositoryTransport). */
     transportEnv?: Record<string, string>;
+    /** Extra environment of the native workflow worker (ADR-0207: CREDENTIAL_BROKER_URL). */
+    workerEnv?: Record<string, string>;
   } = {},
 ): Promise<TestWorker> {
   const wdb = createDb(pgUrl('aicos_worker', db.name), { max: 4 });
@@ -134,7 +136,9 @@ export async function startTestWorker(
         scriptedPlanning,
         scriptedRepository: Boolean(opts.repoFor),
         workerDatabaseUrl: pgUrl('aicos_worker', db.name),
-        ...(opts.transportEnv ? { transportEnv: opts.transportEnv } : {}),
+        ...(opts.transportEnv || opts.workerEnv
+          ? { transportEnv: { ...opts.transportEnv, ...opts.workerEnv } }
+          : {}),
         ...(opts.poolPickupSeconds ? { poolPickupSeconds: opts.poolPickupSeconds } : {}),
         envelopeKey: TEST_ENVELOPE_KEY,
         ...(modelFor.transport ? { modelTransport: modelFor.transport } : {}),

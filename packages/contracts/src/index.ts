@@ -54,4 +54,5 @@ export * from './company-admission.js';
 export * from './monitor.js';
 export * from './run-reviews.js';
 export * from './run-mandates.js';
+export * from './credential-broker.js';
 export * from './knowledge-quarantine.js';

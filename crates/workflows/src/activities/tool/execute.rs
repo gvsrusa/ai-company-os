@@ -109,7 +109,8 @@ impl Call<'_> {
             return self.workspace(host, ctx, tx).await;
         }
         let result = if let Some(integ) = entry {
-            integrations::execute(host, tx, self.scope, self.run, integ, self.args).await?
+            integrations::execute(host, tx, self.scope, self.run, integ, self.args, self.seq)
+                .await?
         } else {
             match self.name {
                 "knowledge_search" => {

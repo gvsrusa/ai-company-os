@@ -16,6 +16,8 @@ pub(super) struct Run<'a> {
     pub feedback: Option<&'a str>,
     pub baseline: Option<&'a str>,
     pub files: Option<&'a (&'a str, file_starts::PinnedSource)>,
+    /// ADR-0207: the accountable owner of a service-owned employee, recorded as the initiator.
+    pub service_owner: Option<&'a str>,
 }
 
 impl Run<'_> {
@@ -32,7 +34,9 @@ impl Run<'_> {
 
     pub(super) async fn save(&self, tx: &mut Tx, c: &Change<'_>) -> Result<(), Problem> {
         let authz = self.authz(tx).await?;
-        let author = self.authorization.map_or(c.user, |a| a.author);
+        let author = self
+            .service_owner
+            .unwrap_or_else(|| self.authorization.map_or(c.user, |a| a.author));
         let intent = self.authorization.map(|a| a.id);
         let reason = if intent.is_some() {
             format!("started run with {}, authorized in advance", self.name)
@@ -101,6 +105,10 @@ impl Run<'_> {
         }
         if let Some(m) = self.data["mandateId"].as_str() {
             common["mandateId"] = json!(m);
+        }
+        if let Some(owner) = self.service_owner {
+            common["serviceOwnerId"] = json!(owner);
+            common["startedBy"] = json!(c.user);
         }
         if change {
             common["repositoryChangeRequired"] = json!(true);

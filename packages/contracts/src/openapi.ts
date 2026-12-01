@@ -21,6 +21,19 @@ import {
   RunMandateTerms,
 } from './run-mandates.js';
 import {
+  AgentServiceOwner,
+  AgentServiceOwnerUpdate,
+  BrokeredCallRequest,
+  BrokeredCallResult,
+  BrokerReceiptList,
+  ConnectionDelegation,
+  ConnectionDelegationCreate,
+  ConnectionDelegationList,
+  ConnectionDelegationPolicy,
+  ConnectionDelegationPolicyUpdate,
+  CredentialCoverage,
+} from './credential-broker.js';
+import {
   KnowledgeQuarantineCreate,
   KnowledgeQuarantineList,
   KnowledgeQuarantineView,
@@ -790,6 +803,16 @@ export const API_ROUTES = [
   ['get', '/v1/mandates/:mandateId'],
   ['post', '/v1/mandates/:mandateId/revoke'],
   ['post', '/v1/mandates/:mandateId/renew'],
+  // ADR-0207: credential broker, delegated connector credentials and service-owned employees.
+  ['post', '/v1/agent-runs/:runId/brokered-calls'],
+  ['get', '/v1/companies/:companyId/brokered-calls'],
+  ['get', '/v1/companies/:companyId/credential-coverage'],
+  ['put', '/v1/connections/:connectionId/delegation-policy'],
+  ['get', '/v1/connections/:connectionId/delegations'],
+  ['post', '/v1/connections/:connectionId/delegations'],
+  ['post', '/v1/connection-delegations/:delegationId/revoke'],
+  ['get', '/v1/agents/:agentId/service-owner'],
+  ['put', '/v1/agents/:agentId/service-owner'],
   ['get', '/v1/tenants/:tenantId/reviewer-candidates'],
   ['get', '/v1/tasks/:taskId/reviewer-assignment'],
   ['get', '/v1/tasks/:taskId/review-questions'],
@@ -2228,6 +2251,81 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/connections/{connectionId}/tool-policy': {
         put: tenantIfMatch({ connectionId: Uuid }, ConnectionToolPolicy, Connection),
+      },
+      // ADR-0207: the credential broker (run envelope as bearer), its receipts and coverage.
+      '/v1/agent-runs/{runId}/brokered-calls': {
+        post: {
+          // The hosted worker's signed run envelope only; the credential never reaches the caller.
+          security: [{ bearer: [] }],
+          requestParams: { path: z.object({ runId: Uuid }) },
+          requestBody: json(BrokeredCallRequest),
+          responses: {
+            '200': {
+              description: 'Performed; the receipt is recorded',
+              ...json(BrokeredCallResult),
+            },
+            '400': errors['400'],
+            '401': problem('No valid run envelope for this run'),
+            '403': problem(
+              'Destination or method not allowed (`broker_destination_denied`), or no authorized tool call (`broker_call_unauthorized`)',
+            ),
+            '404': errors['404'],
+            '409': problem(
+              'Denied and recorded: `integration_grant_inactive`, `delegation_required`, `sponsor_inactive`, `service_owner_inactive`, `agent_inactive`, `credential_unavailable`, `company_paused`, `fleet_stopped`, `mandate_inactive`, `knowledge_quarantined`, `run_effect_refused`',
+            ),
+            '502': problem('The service could not be reached (`broker_upstream_failed`)'),
+          },
+        },
+      },
+      '/v1/companies/{companyId}/brokered-calls': {
+        get: tenantGet(
+          { companyId: Uuid },
+          BrokerReceiptList,
+          z.object({ runId: Uuid.optional() }),
+        ),
+      },
+      '/v1/companies/{companyId}/credential-coverage': {
+        get: tenantGet({ companyId: Uuid }, CredentialCoverage),
+      },
+      '/v1/connections/{connectionId}/delegation-policy': {
+        put: tenantIfMatch(
+          { connectionId: Uuid },
+          ConnectionDelegationPolicyUpdate,
+          ConnectionDelegationPolicy,
+        ),
+      },
+      '/v1/connections/{connectionId}/delegations': {
+        get: tenantGet({ connectionId: Uuid }, ConnectionDelegationList),
+        post: op({
+          requestParams: { path: z.object({ connectionId: Uuid }), header: tenantHeader },
+          requestBody: json(ConnectionDelegationCreate),
+          responses: {
+            '201': { description: 'Attached', headers: etag, ...json(ConnectionDelegation) },
+            ...errors,
+            '409': problem(
+              'Already delegated (`delegation_exists`), a shared or taken reference (`delegation_credential_conflict`), or not a REST connection',
+            ),
+          },
+        }),
+      },
+      '/v1/connection-delegations/{delegationId}/revoke': {
+        post: op({
+          requestParams: {
+            path: z.object({ delegationId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          responses: {
+            '200': { description: 'Revoked', headers: etag, ...json(ConnectionDelegation) },
+            ...errors,
+            '409': problem('Already revoked (`delegation_unavailable`)'),
+            '412': problem('Stale version'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/agents/{agentId}/service-owner': {
+        get: tenantGet({ agentId: Uuid }, AgentServiceOwner),
+        put: tenantIfMatch({ agentId: Uuid }, AgentServiceOwnerUpdate, AgentServiceOwner),
       },
       '/v1/connections/{connectionId}/query': {
         post: tenantPost({ connectionId: Uuid }, ConnectionQuery, ConnectionQueryResult),

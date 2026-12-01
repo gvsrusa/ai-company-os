@@ -18,6 +18,7 @@ struct Connection<'a> {
     run: &'a Value,
     data: &'a Value,
     policy: Policy,
+    seq: i32,
 }
 
 impl Connection<'_> {
@@ -100,6 +101,9 @@ impl Connection<'_> {
                 "Nothing was sent. People decide and execute this request; continue with your task.",
             ).await;
         }
+        if let Some(broker) = &self.host.broker {
+            return self.brokered(broker, &method, path, &query).await;
+        }
         let credential = self.credential(tx).await?;
         let reply = call
             .send(
@@ -126,6 +130,74 @@ impl Connection<'_> {
                    "body":clipped(&reply.body,64 * 1024)}),
             json!({"connectionId":self.data["id"],"method":method,"path":path,
                    "status":reply.status,"responseSha256":reply.sha256}),
+        ))
+    }
+
+    /// ADR-0207: the API's credential broker performs the read with a credential this worker
+    /// never holds; the reply carries only the response and the receipt.
+    async fn brokered(
+        &self,
+        broker: &reqwest::Url,
+        method: &str,
+        path: &str,
+        query: &[(String, String)],
+    ) -> ToolResult<Output> {
+        let envelope = aicos_api_core::envelope::sign(
+            &json!({"runId":self.scope.run_id,"tenantId":self.scope.tenant_id,"exp":self.scope.exp})
+                .to_string(),
+            &self.host.key,
+        );
+        let mut body =
+            json!({"connectionId":self.data["id"],"method":method,"path":path,"toolSeq":self.seq});
+        if !query.is_empty() {
+            body["query"] = Value::Object(
+                query
+                    .iter()
+                    .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+                    .collect(),
+            );
+        }
+        let url = broker
+            .join(&format!(
+                "v1/agent-runs/{}/brokered-calls",
+                self.scope.run_id
+            ))
+            .map_err(|_| ToolError::input("the credential broker URL is invalid"))?;
+        let response = self
+            .host
+            .http
+            .post(url)
+            .header("authorization", format!("Bearer {envelope}"))
+            .header("content-type", "application/json")
+            .timeout(std::time::Duration::from_secs(30))
+            .body(body.to_string())
+            .send()
+            .await
+            .map_err(|_| {
+                ToolError::input("the credential broker is unavailable; nothing was sent")
+            })?;
+        let status = response.status();
+        let text = response
+            .text()
+            .await
+            .map_err(|_| ToolError::input("the credential broker reply was cut off"))?;
+        let reply: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if !status.is_success() {
+            let code = reply["code"].as_str().unwrap_or("broker_refused");
+            let detail = reply["detail"].as_str().unwrap_or("the call was refused");
+            return Err(safe_error(
+                &format!("the credential broker refused the call ({code}): {detail}"),
+                None,
+            ));
+        }
+        Ok(Output::event(
+            json!({"status":reply["status"],"contentType":reply["contentType"],"truncated":reply["truncated"],
+                   "body":clipped(reply["body"].as_str().unwrap_or(""),64 * 1024)}),
+            json!({"connectionId":self.data["id"],"method":method,"path":path,
+                   "status":reply["status"],"responseSha256":reply["responseSha256"],
+                   "brokerReceiptId":reply["receiptId"],"credentialPath":"broker",
+                   "credentialSource":reply["credentialSource"],"sponsorId":reply["sponsorId"],
+                   "downstreamIdentity":reply["downstreamIdentity"]}),
         ))
     }
 
@@ -211,6 +283,7 @@ pub(super) async fn execute(
     run: &Value,
     entry: &Value,
     args: &Value,
+    seq: i32,
 ) -> ToolResult<Output> {
     let data = &entry["connection"];
     if data["status"] != "active" {
@@ -230,6 +303,7 @@ pub(super) async fn execute(
             allow_loopback: allow,
             allow_private: allow,
         },
+        seq,
     };
     if data["provider"] == "http" {
         connection.http(tx, args).await
