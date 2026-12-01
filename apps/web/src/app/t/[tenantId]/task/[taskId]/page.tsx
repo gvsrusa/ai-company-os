@@ -40,6 +40,7 @@ import { ActionForm, type FieldSpec } from '@/components/action-form';
 import { RailPlace } from '@/components/rail';
 import { personFields, personLabel } from '@/components/person';
 import { StartRunForm } from './start-run';
+import { MandateStart } from './mandate-start';
 import { DependencyPicker } from '@/components/dependency-picker';
 import { AcceptanceReceiptSection } from '@/components/acceptance-receipt';
 import { KnowledgeOriginSection } from '@/components/knowledge-origin';
@@ -977,6 +978,10 @@ export default async function TaskRecord({
           The start authorized in advance for {intent.agentName} did not happen:{' '}
           {intent.failureReason}
         </p>
+      )}
+
+      {write && d.task.state === 'ready' && !live && (
+        <MandateStart tenantId={tenantId} taskId={taskId} agents={agents} />
       )}
 
       {write && moves.length > 0 && (

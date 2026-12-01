@@ -94,6 +94,8 @@ export const ERROR_CODES = {
   reviewer_not_independent: 409,
   /** ADR-0197: a review of this run is already queued or running. */
   review_in_progress: 409,
+  /** ADR-0201: the mandate does not allow this now (revoked, expired, used, other task/employee). */
+  mandate_unavailable: 409,
   /** ADR-0195: another installation of the pool holds the lease (or the shared token presented
    * an installation's lease, or the reverse); nothing changed. */
   installation_mismatch: 409,

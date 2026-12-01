@@ -12,6 +12,12 @@ import {
 import { TaskCoordinator, TaskCoordinatorUpdate } from './task-coordinator.js';
 import { CompanyAdmission, CompanyAdmissionUpdate } from './company-admission.js';
 import { RunReviewCreate, RunReviewList } from './run-reviews.js';
+import {
+  RunMandate,
+  RunMandatePreview,
+  RunMandateRevoke,
+  RunMandateTerms,
+} from './run-mandates.js';
 import { RunnableBlockers, RunnableBlockersQuery } from './runnable-blockers.js';
 import { RunFileStart } from './file-start.js';
 import { FileStartAttempts, FileStartAttemptsQuery } from './file-start-attempts.js';
@@ -758,6 +764,11 @@ export const API_ROUTES = [
   // ADR-0197: independent read-only review of a finished run.
   ['get', '/v1/agent-runs/:runId/reviews'],
   ['post', '/v1/agent-runs/:runId/reviews'],
+  // ADR-0201: a sponsor's mandate for one task and its reviewer handoff.
+  ['post', '/v1/tasks/:taskId/mandates/preview'],
+  ['post', '/v1/tasks/:taskId/mandates'],
+  ['get', '/v1/mandates/:mandateId'],
+  ['post', '/v1/mandates/:mandateId/revoke'],
   ['get', '/v1/tenants/:tenantId/reviewer-candidates'],
   ['get', '/v1/tasks/:taskId/reviewer-assignment'],
   ['get', '/v1/tasks/:taskId/review-questions'],
@@ -1910,6 +1921,50 @@ export function buildOpenApi(): OpenApiDocument {
         }),
       },
       '/v1/agent-runs/{runId}': { get: tenantGet({ runId: Uuid }, AgentRun) },
+      // ADR-0201: approve a mandate (preview the exact terms first), read it, revoke it.
+      '/v1/tasks/{taskId}/mandates/preview': {
+        post: op({
+          requestParams: { path: z.object({ taskId: Uuid }), header: tenantHeader },
+          requestBody: json(RunMandateTerms),
+          responses: {
+            '200': { description: 'Terms as they would be approved', ...json(RunMandatePreview) },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/tasks/{taskId}/mandates': {
+        post: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid }),
+            header: tenantHeader.extend(idempotencyHeader.shape),
+          },
+          requestBody: json(RunMandateTerms),
+          responses: {
+            '201': { description: 'Approved', headers: etag, ...json(RunMandate) },
+            ...errors,
+            '409': problem(
+              'An employee is inactive or the company is paused (`mandate_unavailable`, `company_paused`)',
+            ),
+          },
+        }),
+      },
+      '/v1/mandates/{mandateId}': { get: tenantGet({ mandateId: Uuid }, RunMandate) },
+      '/v1/mandates/{mandateId}/revoke': {
+        post: op({
+          requestParams: {
+            path: z.object({ mandateId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(RunMandateRevoke),
+          responses: {
+            '200': { description: 'Revoked', headers: etag, ...json(RunMandate) },
+            ...errors,
+            '409': problem('Already revoked (`mandate_unavailable`)'),
+            '412': problem('Stale version'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
       // ADR-0197: an independent, read-only review of a finished run's published change.
       '/v1/agent-runs/{runId}/reviews': {
         get: tenantGet({ runId: Uuid }, RunReviewList),

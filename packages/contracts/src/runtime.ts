@@ -571,6 +571,8 @@ export const AgentRun = z
 export const RunStart = z
   .object({
     agentId: Uuid,
+    /** ADR-0201: start the implementing run under this approved mandate (its terms are rechecked). */
+    mandateId: Uuid.optional(),
     /**
      * ADR-0114: the repository the person saw the task with (null: none). When given, a start of
      * a task whose repository is now another is refused (412) instead of running on it unseen.

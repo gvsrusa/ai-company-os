@@ -63,6 +63,7 @@ impl Run<'_> {
             .bind(green)
             .bind(change)
             .bind(self.data["baselineCheckId"].as_str())
+            .bind(self.data["mandateId"].as_str())
             .execute(&mut **tx)
             .await
             .map_err(|e| {
@@ -97,6 +98,9 @@ impl Run<'_> {
         }
         if green {
             common["publishOnlyIfGreen"] = json!(true);
+        }
+        if let Some(m) = self.data["mandateId"].as_str() {
+            common["mandateId"] = json!(m);
         }
         if change {
             common["repositoryChangeRequired"] = json!(true);

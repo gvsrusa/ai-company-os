@@ -115,10 +115,14 @@ pub(in crate::resources::tasks) fn run_start(req: &Request) -> Result<Value, Pro
     if let Some(v) = obj.get("startFrom") {
         source(v, &mut errors);
     }
+    if let Some(v) = obj.get("mandateId") {
+        uuid(Some(v), "mandateId", &mut errors);
+    }
     input::check_keys(
         obj,
         &[
             "agentId",
+            "mandateId",
             "expectedRepositoryId",
             "testRepair",
             "publishOnlyIfGreen",

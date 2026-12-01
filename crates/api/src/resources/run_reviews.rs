@@ -135,14 +135,22 @@ fn digest(v: &Value) -> String {
     )
 }
 
-async fn create(
+/// A review started for a mandate's handoff (ADR-0201): bound to the mandate, limited to the
+/// reviewer's reserved share and initiated on behalf of the sponsor.
+pub(in crate::resources) struct Child {
+    pub mandate: String,
+    pub cost_cap: i64,
+    pub initiated_by: String,
+}
+
+pub(in crate::resources) async fn start_child(
     app: &App,
     ctx: &mut super::TenantScope,
     id: &RequestId,
     reviewed: &str,
-    data: &Value,
+    agent: &str,
+    mandate: Option<&Child>,
 ) -> Result<Value, Problem> {
-    let agent = data["agentId"].as_str().ok_or(Problem::Internal)?;
     let r = sqlx::query("SELECT task_id::text, company_id::text, agent_id::text, state, outcome, review_of_run_id IS NOT NULL AS is_review
         FROM agent_runs WHERE id=$1::text::uuid FOR SHARE")
         .bind(reviewed).fetch_optional(&mut *ctx.tx).await?.ok_or(Problem::Missing)?;
@@ -169,7 +177,14 @@ async fn create(
             "The agent was not found in this company.",
         ))?;
     let assessed = readiness::assess(ctx, &task, &t, agent, &a, app.pools.enabled).await?;
-    let preview = assessed.preview;
+    let mut preview = assessed.preview;
+    if let Some(m) = mandate {
+        let cap = preview["limits"]["maxCostMicros"]
+            .as_i64()
+            .unwrap_or(i64::MAX)
+            .min(m.cost_cap);
+        preview["limits"]["maxCostMicros"] = json!(cap);
+    }
     if let Some(reason) = preview["reasons"].as_array().into_iter().flatten().find(|v| {
         v["blocking"] == true
             // The reviewed task is in review and the reviewer never touches the repository.
@@ -211,15 +226,15 @@ async fn create(
             id, tenant_id, company_id, project_id, task_id, agent_id, agent_version, instructions_digest,
             agent_name_snapshot, role_title_snapshot, instructions_snapshot, brief_snapshot,
             model_provider, model_id, adapter_id, workflow_id, limits, effective_tools, model_routes,
-            routing, authz_ctx, worker_pool_id, initiated_by, correlation_id, execution_route, review_of_run_id)
+            routing, authz_ctx, worker_pool_id, initiated_by, correlation_id, execution_route, review_of_run_id, mandate_id)
         SELECT $1::text::uuid,t.tenant_id,t.company_id,t.project_id,t.id,a.id,a.version,a.instructions_digest,
                a.name,a.role_title,a.instructions,agent_run_brief(t.id),$4,$5,'pending','agent-run-'||$1,
                $6::text::jsonb,$7::text[],$8::text[],$9,$10::text::jsonb,a.worker_pool_id,$11::text::uuid,
-               $12::text::uuid,'ledger',$13::text::uuid
+               $12::text::uuid,'ledger',$13::text::uuid,$14::text::uuid
           FROM tasks t JOIN agents a ON a.company_id=t.company_id AND a.id=$3::text::uuid WHERE t.id=$2::text::uuid")
         .bind(&key).bind(&task).bind(agent).bind(provider).bind(model).bind(preview["limits"].to_string())
         .bind(&tools).bind(&routes).bind(preview["routing"].as_str().ok_or(Problem::Internal)?).bind(authz.to_string())
-        .bind(&ctx.user).bind(&id.0).bind(reviewed)
+        .bind(mandate.map_or(ctx.user.as_str(), |m| m.initiated_by.as_str())).bind(&id.0).bind(reviewed).bind(mandate.map(|m| m.mandate.as_str()))
         .execute(&mut *ctx.tx).await
         .map_err(|e| match e.as_database_error() {
             Some(d) if d.is_unique_violation() => Problem::CodedConflict("review_in_progress", "A review of this run is already in progress; nothing was started.".into(), None),
@@ -245,8 +260,11 @@ async fn create(
         VALUES($1::text::uuid,$2::text::uuid,$3::text::uuid,$4::text::uuid,'agent-run-'||$4,$6::text::jsonb,'ledger',$5::text::uuid)")
         .bind(&ctx.tenant).bind(&company).bind(&task).bind(&key).bind(&ctx.user).bind(json!({"reviewOf":reviewed}).to_string())
         .execute(&mut *ctx.tx).await?;
-    c.record(
+    // A handoff review is started by the tenant's service principal (ADR-0201).
+    let actor = if ctx.role == "service" { "service" } else { "human" };
+    c.record_as(
         &mut ctx.tx,
+        actor,
         "agent_run.review_queued",
         "AgentRunQueued",
         json!({"reviewOf":reviewed,"headSha":head,"bundleDigest":d,"agentId":agent,"taskId":task}),
@@ -314,7 +332,10 @@ async fn reviews(app: &App, id: &RequestId, run: &str, req: Request) -> Result<R
     let (status, dto) = if let Some(stored) = idem.replay(&mut ctx.tx).await? {
         stored
     } else {
-        let dto = create(app, &mut ctx, id, &run, &data).await?;
+        let dto = {
+            let agent = data["agentId"].as_str().ok_or(Problem::Internal)?;
+            start_child(app, &mut ctx, id, &run, agent, None).await?
+        };
         idem.store_status(&mut ctx.tx, StatusCode::ACCEPTED, &dto)
             .await?;
         (StatusCode::ACCEPTED, dto)

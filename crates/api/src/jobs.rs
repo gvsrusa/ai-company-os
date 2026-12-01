@@ -16,6 +16,7 @@ enum Job {
     RunDispatch,
     PlanDispatch,
     RunCancellation,
+    MandateHandoffs,
 }
 
 impl Job {
@@ -39,6 +40,10 @@ impl Job {
             Self::RunOutcomes | Self::PlanDrafts => Some((Duration::from_secs(60), Some(20))),
             Self::RunDispatch | Self::PlanDispatch => Some((Duration::from_secs(30), Some(20))),
             Self::RunCancellation => Some((Duration::from_secs(15), Some(20))),
+            Self::MandateHandoffs => Some((
+                period("MANDATE_HANDOFF_POLL_MS", 5_000, 200, 600_000)?,
+                Some(20),
+            )),
         };
         Ok(schedule)
     }
@@ -72,6 +77,7 @@ impl Job {
                     .await?
                     .claimed)
             }
+            Self::MandateHandoffs => resources::run_mandates::pass(app).await.map_err(job_error),
             Self::RunDispatch | Self::PlanDispatch => {
                 let key = app
                     .work_key
@@ -134,6 +140,15 @@ pub(crate) async fn command(app: &App, args: &[String]) -> Result<()> {
                 .map_err(job_error)?;
             println!("{}", serde_json::to_string(&pass)?);
         }
+        [name] if name == "settle-mandate-handoffs" => {
+            let (claimed, failed) = resources::run_mandates::report(app)
+                .await
+                .map_err(job_error)?;
+            println!(
+                "{}",
+                serde_json::json!({ "claimed": claimed, "failed": failed })
+            );
+        }
         [command, name] if command == "run-job" => {
             let report = match name.as_str() {
                 "tracker-sync" => resources::trackers::schedule::run(app).await,
@@ -171,6 +186,7 @@ impl Jobs {
             Job::RunDispatch,
             Job::PlanDispatch,
             Job::RunCancellation,
+            Job::MandateHandoffs,
         ] {
             if let Some((period, drain_at)) = job.schedule()? {
                 schedules.push((job, period, drain_at));

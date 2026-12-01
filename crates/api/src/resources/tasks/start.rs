@@ -140,7 +140,16 @@ async fn create(
     if let Some(p) = assessment.start_refusal {
         return Err(p);
     }
-    let preview = &assessment.preview;
+    let mut capped = assessment.preview.clone();
+    if let Some(mandate) = data["mandateId"].as_str() {
+        let cap =
+            crate::resources::run_mandates::for_start(&mut ctx.tx, mandate, task, agent).await?;
+        let policy = capped["limits"]["maxCostMicros"]
+            .as_i64()
+            .unwrap_or(i64::MAX);
+        capped["limits"]["maxCostMicros"] = json!(policy.min(cap));
+    }
+    let preview = &capped;
     let tools: Vec<String> =
         serde_json::from_value(preview["effectiveTools"].clone()).map_err(|_| Problem::Internal)?;
     let workspace = repo.is_some() && tools.iter().any(|t| readiness::workspace_tool(t));
