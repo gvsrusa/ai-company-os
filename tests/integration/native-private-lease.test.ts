@@ -122,6 +122,8 @@ it('honors the server lease deadline, renewal refusal and extension, and redeliv
           WORKER_HEALTH_PORT: String(20000 + Math.floor(Math.random() * 20000)),
           POOL_CONCURRENCY: '3',
           PRIVATE_POOL_TOKEN: token,
+          // This fake control plane predates installation identity (ADR-0195): shared token.
+          PRIVATE_POOL_IDENTITY: 'shared',
           AICOS_API_URL: apiUrl,
           OLLAMA_URL: ollama,
         },

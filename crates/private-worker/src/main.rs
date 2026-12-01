@@ -1,5 +1,6 @@
 mod client;
 mod config;
+mod installation;
 mod logger;
 mod reports;
 mod worker;
@@ -34,10 +35,21 @@ async fn main() -> Result<()> {
     let config = Arc::new(Config::load()?);
     logger::init(&config.log);
     let http = http_client()?;
+    let installation = match &config.identity {
+        Some(path) => installation::Installation::load_or_enroll(&config, &http, path)
+            .await?
+            .map(Arc::new),
+        None => None,
+    };
+    match &installation {
+        Some(i) => log::info!("authenticating as installation {}", i.id),
+        None => log::warn!("authenticating every call with the shared pool token"),
+    }
     let api = Platform {
         config: config.clone(),
         http: http.clone(),
         revoked: CancellationToken::new(),
+        installation,
     };
     let identity = api.heartbeat().await?;
     let leasing = CancellationToken::new();
@@ -104,7 +116,13 @@ async fn main() -> Result<()> {
     tokio::select! {_=api.revoked.cancelled()=>{},_=term.recv()=>{},_=interrupt.recv()=>{}}
     leasing.cancel();
     if api.revoked.is_cancelled() {
-        log::error!("pool token rejected; stopping");
+        if api.installation.is_some() {
+            log::error!(
+                "installation credential rejected (installation or pool revoked); stopping"
+            );
+        } else {
+            log::error!("pool token rejected; stopping");
+        }
         stop.cancel();
     }
     let drain = async { while loops.join_next().await.is_some() {} };

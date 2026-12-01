@@ -392,6 +392,14 @@ import {
   WorkerPoolCreate,
   WorkerPoolHeartbeat,
   WorkerPoolHeartbeatResult,
+  WorkerInstallation,
+  WorkerInstallationChallenge,
+  WorkerInstallationCredential,
+  WorkerInstallationCredentialRequest,
+  WorkerInstallationEnroll,
+  WorkerInstallationEnrolled,
+  WorkerInstallationList,
+  WorkerPoolAccessUpdate,
   WorkerPoolIssued,
   WorkerPoolJob,
   WorkerPoolJobFailure,
@@ -550,6 +558,13 @@ export const API_ROUTES = [
   ['get', '/v1/companies/:companyId/worker-pools'],
   ['get', '/v1/worker-pools/:poolId'],
   ['post', '/v1/worker-pools/:poolId/revoke'],
+  // ADR-0195: per-installation identity, revocation and the shared token's job access.
+  ['get', '/v1/worker-pools/:poolId/installations'],
+  ['post', '/v1/worker-pools/:poolId/installations/:installationId/revoke'],
+  ['put', '/v1/worker-pools/:poolId/access'],
+  ['post', '/v1/worker-pools/installations'],
+  ['post', '/v1/worker-pools/installations/:installationId/challenge'],
+  ['post', '/v1/worker-pools/installations/:installationId/credentials'],
   ['post', '/v1/worker-pools/heartbeat'],
   ['post', '/v1/worker-pools/jobs/lease'],
   ['post', '/v1/worker-pools/jobs/:jobId/renew'],
@@ -1595,6 +1610,84 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/worker-pools/{poolId}': { get: tenantGet({ poolId: Uuid }, WorkerPool) },
       '/v1/worker-pools/{poolId}/revoke': {
         post: tenantPost({ poolId: Uuid }, null, WorkerPool),
+      },
+      // ADR-0195: installations, their revocation and the shared token's job access.
+      '/v1/worker-pools/{poolId}/installations': {
+        get: tenantGet({ poolId: Uuid }, WorkerInstallationList),
+      },
+      '/v1/worker-pools/{poolId}/installations/{installationId}/revoke': {
+        post: op({
+          requestParams: {
+            path: z.object({ poolId: Uuid, installationId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          responses: {
+            '200': { description: 'Revoked', headers: etag, ...json(WorkerInstallation) },
+            ...errors,
+            '409': problem('The installation is already revoked'),
+            '412': problem('Someone changed the installation since it was read'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/worker-pools/{poolId}/access': {
+        put: op({
+          requestParams: {
+            path: z.object({ poolId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(WorkerPoolAccessUpdate),
+          responses: {
+            '200': { description: 'Saved', headers: etag, ...json(WorkerPool) },
+            ...errors,
+            '409': problem('The pool is revoked'),
+            '412': problem("Someone changed the pool's access since it was read"),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/worker-pools/installations': {
+        post: {
+          // Bootstrap: the pool token (Authorization: Bearer <pool token>) and the new key.
+          security: [{ bearer: [] }],
+          requestBody: json(WorkerInstallationEnroll),
+          responses: {
+            '200': { description: 'Enrolled', ...json(WorkerInstallationEnrolled) },
+            '400': errors['400'],
+            '401': errors['401'],
+            '409': problem(
+              'Enrollment closed (`installation_enrollment_closed`) or the key was already enrolled elsewhere or revoked (`installation_key_retired`)',
+            ),
+            '429': problem('Rate limited'),
+          },
+        },
+      },
+      '/v1/worker-pools/installations/{installationId}/challenge': {
+        post: {
+          // No bearer token: a nonce that only the installation's enrolled key can answer.
+          security: [],
+          requestParams: { path: z.object({ installationId: Uuid }) },
+          responses: {
+            '200': { description: 'Challenge issued', ...json(WorkerInstallationChallenge) },
+            '400': errors['400'],
+            '401': errors['401'],
+            '429': problem('Rate limited'),
+          },
+        },
+      },
+      '/v1/worker-pools/installations/{installationId}/credentials': {
+        post: {
+          // Proof of possession of the enrolled key (the signed challenge); no bearer token.
+          security: [],
+          requestParams: { path: z.object({ installationId: Uuid }) },
+          requestBody: json(WorkerInstallationCredentialRequest),
+          responses: {
+            '200': { description: 'Credential issued', ...json(WorkerInstallationCredential) },
+            '400': errors['400'],
+            '401': errors['401'],
+            '429': problem('Rate limited'),
+          },
+        },
       },
       '/v1/worker-pools/heartbeat': {
         post: {

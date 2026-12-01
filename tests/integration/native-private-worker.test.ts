@@ -94,6 +94,8 @@ it('executes every native private job, rebuilds a lost working copy and recovers
         POOL_CONCURRENCY: '1',
         WORKER_HEALTH_PORT: String(20000 + Math.floor(Math.random() * 20000)),
         PRIVATE_POOL_TOKEN: token,
+        // This fake control plane predates installation identity (ADR-0195): shared token.
+        PRIVATE_POOL_IDENTITY: 'shared',
         AICOS_API_URL: 'http://127.0.0.1:' + address.port,
         AICOS_PRIVATE_POOL_TEST_MODEL: 'scripted:native pool answer',
         ...git.env,

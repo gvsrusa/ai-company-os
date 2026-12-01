@@ -83,12 +83,14 @@ async fn harness(renew: Renew) -> Harness {
         runners: vec![],
         output_cap: None,
         state: dir.path().into(),
+        identity: None,
     });
     let http = reqwest::Client::new();
     let api = Platform {
         config,
         http: http.clone(),
         revoked: CancellationToken::new(),
+        installation: None,
     };
     let stop = CancellationToken::new();
     let worker = Worker {

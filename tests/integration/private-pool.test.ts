@@ -755,7 +755,9 @@ describe('runs on a private pool', () => {
     await lease(ids.processToken!).expect(401);
     // The running private worker sees its token rejected at the next heartbeat and stops.
     expect(await processWorker!.exited).toBe(0);
-    expect(processWorker!.output()).toMatch(/pool token rejected; stopping/);
+    expect(processWorker!.output()).toMatch(
+      /(pool token|installation credential) rejected.*; stopping/,
+    );
     const taskId = await readyTask('Revoked pool task');
     const r = await alice
       .post(`/v1/tasks/${taskId}/runs`, { agentId: ids.poolAgent }, h)

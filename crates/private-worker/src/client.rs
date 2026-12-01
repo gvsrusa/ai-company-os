@@ -1,4 +1,7 @@
-use crate::config::{Config, VERSION};
+use crate::{
+    config::{Config, VERSION},
+    installation::{Installation, Rejected},
+};
 use anyhow::{Context, Result, ensure};
 use chrono::DateTime;
 use reqwest::{Client, Response, StatusCode};
@@ -13,6 +16,8 @@ pub struct Platform {
     pub config: Arc<Config>,
     pub http: Client,
     pub revoked: CancellationToken,
+    /// ADR-0195: this installation's identity; `None` keeps using the shared pool token.
+    pub installation: Option<Arc<Installation>>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -63,21 +68,41 @@ pub fn deadline_header(sent: Instant, expiry: &str, server_date: Option<&str>) -
     sent.checked_add(Duration::from_millis((span - 2000).max(0) as u64))
 }
 impl Platform {
-    pub async fn post(&self, path: &str, body: &Value, seconds: u64) -> Result<Response> {
-        let res = self
-            .http
-            .post(self.config.api.join(path)?)
-            .bearer_auth(&self.config.token)
-            .json(body)
-            .timeout(Duration::from_secs(seconds))
-            .send()
-            .await
-            .context("control plane request failed")?;
-        if res.status() == StatusCode::UNAUTHORIZED {
-            self.revoked.cancel();
-            anyhow::bail!("the pool token was rejected (revoked?)");
+    pub(crate) async fn bearer(&self) -> Result<String> {
+        let Some(installation) = &self.installation else {
+            return Ok(self.config.token.clone());
+        };
+        match installation.bearer(&self.http, &self.config.api).await {
+            Err(e) if e.is::<Rejected>() => {
+                self.revoked.cancel();
+                Err(e)
+            }
+            other => other,
         }
-        Ok(res)
+    }
+    pub async fn post(&self, path: &str, body: &Value, seconds: u64) -> Result<Response> {
+        // An installation credential refused once is replaced and the call tried again: only a
+        // refused fresh credential (or a refused pool token) means this worker lost access.
+        for retry in [true, false] {
+            let res = self
+                .http
+                .post(self.config.api.join(path)?)
+                .bearer_auth(self.bearer().await?)
+                .json(body)
+                .timeout(Duration::from_secs(seconds))
+                .send()
+                .await
+                .context("control plane request failed")?;
+            if res.status() != StatusCode::UNAUTHORIZED {
+                return Ok(res);
+            }
+            match &self.installation {
+                Some(installation) if retry => installation.forget().await,
+                _ => break,
+            }
+        }
+        self.revoked.cancel();
+        anyhow::bail!("the worker's credential was rejected (revoked?)");
     }
     pub async fn heartbeat(&self) -> Result<Identity> {
         let res = self

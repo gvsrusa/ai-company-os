@@ -94,6 +94,13 @@ export const ERROR_CODES = {
   reviewer_not_independent: 409,
   /** ADR-0197: a review of this run is already queued or running. */
   review_in_progress: 409,
+  /** ADR-0195: another installation of the pool holds the lease (or the shared token presented
+   * an installation's lease, or the reverse); nothing changed. */
+  installation_mismatch: 409,
+  /** ADR-0195: the pool's owner closed enrollment of new installations. */
+  installation_enrollment_closed: 409,
+  /** ADR-0195: the key was already enrolled and is revoked or belongs to another pool. */
+  installation_key_retired: 409,
   /** "Repository change required" was asked for a run that cannot change a repository: its task
    * has no repository or the employee holds no workspace write tool (ADR-0179). */
   repository_change_unavailable: 409,

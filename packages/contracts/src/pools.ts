@@ -75,6 +75,16 @@ export const WorkerPool = z
     waitingJobs: z.array(PoolWaitingJob).default([]),
     createdAt: Timestamp,
     revokedAt: Timestamp.nullable(),
+    /**
+     * ADR-0195: whether the shared pool token still heartbeats, leases and answers jobs (true for
+     * every pool until its owner turns it off once each installation enrolled). Off, the token
+     * only enrolls installations.
+     */
+    sharedTokenJobs: z.boolean(),
+    /** ADR-0195: whether new installations may enroll with the pool token. */
+    enrollmentOpen: z.boolean(),
+    /** ADR-0195: If-Match token of `sharedTokenJobs` and `enrollmentOpen`. */
+    accessVersion: z.number().int().positive(),
   })
   .strict()
   .meta({ id: 'WorkerPool' });
@@ -166,3 +176,115 @@ export const WorkerPoolJobFailure = z
   })
   .strict()
   .meta({ id: 'WorkerPoolJobFailure' });
+
+/** ADR-0195: the owner's switches for the shared pool token (If-Match: `accessVersion`). */
+export const WorkerPoolAccessUpdate = z
+  .object({ sharedTokenJobs: z.boolean(), enrollmentOpen: z.boolean() })
+  .strict()
+  .meta({ id: 'WorkerPoolAccessUpdate' });
+
+/** ADR-0195: a lease an installation still holds; it runs out at `leaseExpiresAt`. */
+export const WorkerInstallationHeldLease = z
+  .object({
+    jobId: Uuid,
+    attempt: z.number().int().min(1).max(3),
+    leaseExpiresAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'WorkerInstallationHeldLease' });
+
+/** ADR-0195: one enrolled installation (machine) of a private worker pool. */
+export const WorkerInstallation = z
+  .object({
+    id: Uuid,
+    poolId: Uuid,
+    status: z.enum(['active', 'revoked']),
+    /** If-Match token of the revocation. */
+    version: z.number().int().positive(),
+    /** First 16 hex digits of the SHA-256 of its Ed25519 public key (`SHA256:…`). */
+    keyFingerprint: z.string(),
+    enrolledVersion: z.string(),
+    lastVersion: z.string().nullable(),
+    /** Seen within the last 120 seconds (never for a revoked installation). */
+    online: z.boolean(),
+    lastSeenAt: Timestamp.nullable(),
+    /** When its latest unexpired credential expires; null when it holds none. */
+    credentialExpiresAt: Timestamp.nullable(),
+    createdAt: Timestamp,
+    revokedAt: Timestamp.nullable(),
+    /** Leases it still holds; after a revocation they are not renewed and run out as shown. */
+    heldLeases: z.array(WorkerInstallationHeldLease),
+  })
+  .strict()
+  .meta({ id: 'WorkerInstallation' });
+
+/**
+ * ADR-0195: who held one recent lease: an installation, the shared pool token, or `unavailable`
+ * for leases from before installation identity (never inferred afterwards).
+ */
+export const WorkerPoolLeaseHolder = z
+  .object({
+    jobId: Uuid,
+    attempt: z.number().int().min(1).max(3),
+    leasedAt: Timestamp,
+    endedAs: z.enum(['completed', 'failed', 'cancelled', 'lease_ran_out']).nullable(),
+    holder: z.enum(['installation', 'shared_token', 'unavailable']),
+    installationId: Uuid.nullable(),
+  })
+  .strict()
+  .meta({ id: 'WorkerPoolLeaseHolder' });
+
+export const WorkerInstallationList = z
+  .object({
+    poolId: Uuid,
+    poolStatus: z.enum(['active', 'revoked']),
+    sharedTokenJobs: z.boolean(),
+    enrollmentOpen: z.boolean(),
+    accessVersion: z.number().int().positive(),
+    items: z.array(WorkerInstallation),
+    /** The 20 most recent leases of the pool's jobs, newest first. */
+    recentLeases: z.array(WorkerPoolLeaseHolder),
+    /** Whether the reader may revoke installations and change the pool's access. */
+    changePermitted: z.boolean(),
+  })
+  .strict()
+  .meta({ id: 'WorkerInstallationList' });
+
+const Key32 = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+const Signature64 = z.string().regex(/^[A-Za-z0-9_-]{86}$/);
+
+/** ADR-0195: enrollment (Authorization: Bearer <pool token>) with the installation's own key. */
+export const WorkerInstallationEnroll = z
+  .object({
+    /** The raw 32-byte Ed25519 public key, base64url without padding. */
+    publicKey: Key32,
+    version: PoolVersion,
+  })
+  .strict()
+  .meta({ id: 'WorkerInstallationEnroll' });
+export const WorkerInstallationEnrolled = z
+  .object({ installationId: Uuid, poolId: Uuid, tenantId: Uuid })
+  .strict()
+  .meta({ id: 'WorkerInstallationEnrolled' });
+/** A single-use server nonce; sign it within `expiresInSeconds`. */
+export const WorkerInstallationChallenge = z
+  .object({ challenge: Key32, expiresInSeconds: z.number().int().positive() })
+  .strict()
+  .meta({ id: 'WorkerInstallationChallenge' });
+/**
+ * Proof of possession: the Ed25519 signature (base64url, 64 bytes) over the UTF-8 bytes of
+ * `aicos-installation-credential/v1\n<installationId>\n<challenge>`.
+ */
+export const WorkerInstallationCredentialRequest = z
+  .object({ challenge: Key32, signature: Signature64 })
+  .strict()
+  .meta({ id: 'WorkerInstallationCredentialRequest' });
+/** A bearer credential (`aicos_inst_…`) for the pool endpoints, valid until `expiresAt`. */
+export const WorkerInstallationCredential = z
+  .object({
+    token: z.string().regex(/^aicos_inst_[A-Za-z0-9_-]{43}$/),
+    expiresAt: Timestamp,
+    expiresInSeconds: z.number().int().positive(),
+  })
+  .strict()
+  .meta({ id: 'WorkerInstallationCredential' });

@@ -1,5 +1,6 @@
 //! Private worker transport. Pool credentials are checked by the database's pool-scoped functions.
 pub(super) mod admin;
+mod installations;
 use super::{input, uuid_param, valid_dto_uuid};
 use crate::{
     App,
@@ -60,21 +61,33 @@ impl Access {
         ))
     }
 
-    fn credential(&self, h: &HeaderMap) -> Result<String, Problem> {
+    /// The digest of the bearer credential, and whether it is the pool token (`aicos_pool_`)
+    /// rather than an installation credential (`aicos_inst_`, ADR-0195). The database decides
+    /// what either may do.
+    fn credential(&self, h: &HeaderMap) -> Result<(String, bool), Problem> {
         self.ensure_enabled()?;
         let token = h
             .get("authorization")
             .and_then(|h| h.to_str().ok())
             .and_then(|s| s.strip_prefix("Bearer "))
             .ok_or(Problem::PoolUnauthorized)?;
-        if !token.strip_prefix("aicos_pool_").is_some_and(|s| {
-            s.len() == 43
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-        }) {
+        let (rest, pool) = match token.strip_prefix("aicos_pool_") {
+            Some(rest) => (rest, true),
+            None => (
+                token
+                    .strip_prefix("aicos_inst_")
+                    .ok_or(Problem::PoolUnauthorized)?,
+                false,
+            ),
+        };
+        if !(rest.len() == 43
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+        {
             return Err(Problem::PoolUnauthorized);
         }
-        Ok(digest(token))
+        Ok((digest(token), pool))
     }
 }
 
@@ -123,6 +136,30 @@ pub fn router() -> Router<App> {
         )
         .route("/v1/worker-pools/{pool_id}", axum::routing::get(admin::get))
         .route("/v1/worker-pools/{pool_id}/revoke", post(admin::revoke))
+        .route(
+            "/v1/worker-pools/{pool_id}/installations",
+            axum::routing::get(installations::list),
+        )
+        .route(
+            "/v1/worker-pools/{pool_id}/installations/{installation_id}/revoke",
+            post(installations::revoke),
+        )
+        .route(
+            "/v1/worker-pools/{pool_id}/access",
+            axum::routing::put(installations::set_access),
+        )
+        .route(
+            "/v1/worker-pools/installations",
+            post(installations::enroll),
+        )
+        .route(
+            "/v1/worker-pools/installations/{installation_id}/challenge",
+            post(installations::challenge),
+        )
+        .route(
+            "/v1/worker-pools/installations/{installation_id}/credentials",
+            post(installations::credentials),
+        )
         .route("/v1/worker-pools/jobs/{job_id}/stopped", post(stopped))
         .route(
             "/v1/worker-pools/heartbeat",
@@ -160,6 +197,12 @@ fn string<'a>(
         ));
     }
     s
+}
+
+fn valid_version(v: &str) -> bool {
+    (1..=100).contains(&v.len())
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._@/+-".contains(&b))
 }
 
 static RELEASE: LazyLock<Regex> = LazyLock::new(|| {
@@ -304,16 +347,11 @@ async fn poll_job(
     req: Request,
 ) -> Result<Response, Problem> {
     consume(&app.pools.addresses, &peer.ip().to_string())?;
-    let digest = app.pools.credential(req.headers())?;
+    let (digest, _) = app.pools.credential(req.headers())?;
     let obj = input::object(&req)?;
     let mut errors = Vec::new();
     let version = string(obj, "version", &mut errors);
-    if version.is_some_and(|v| {
-        !(1..=100).contains(&v.len())
-            || !v
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._@/+-".contains(&b))
-    }) {
+    if version.is_some_and(|v| !valid_version(v)) {
         errors.push(issue("version", "letters, digits and . _ @ / + - (1-100)"));
     }
     let wait = if kind == Poll::Lease {
@@ -407,7 +445,7 @@ async fn report_job(
 ) -> Result<Response, Problem> {
     consume(&app.pools.addresses, &peer.ip().to_string())?;
     let job = uuid_param("jobId", job)?;
-    let digest = app.pools.credential(req.headers())?;
+    let (digest, _) = app.pools.credential(req.headers())?;
     let obj = input::object(&req)?;
     let mut errors = Vec::new();
     let lease = string(obj, "leaseId", &mut errors);
@@ -503,10 +541,20 @@ async fn report_job(
         "finished" => Err(Problem::ResourceConflict(
             "The job was already answered or has expired.",
         )),
+        "wrong_installation" => Err(wrong_installation()),
         _ => Err(Problem::ResourceConflict(
             "The lease is no longer held: it expired or the job was leased again.",
         )),
     }
+}
+
+/// ADR-0195: a lease answers only to the credential of the installation that took it.
+fn wrong_installation() -> Problem {
+    Problem::CodedConflict(
+        "installation_mismatch",
+        "Another installation of the pool holds this lease; only its holder renews, answers or reports it. Nothing changed.".into(),
+        None,
+    )
 }
 
 async fn stopped(
@@ -529,7 +577,7 @@ async fn stop_job(
 ) -> Result<Response, Problem> {
     consume(&app.pools.addresses, &peer.ip().to_string())?;
     let job = uuid_param("jobId", job)?;
-    let digest = app.pools.credential(req.headers())?;
+    let (digest, _) = app.pools.credential(req.headers())?;
     let obj = input::object(&req)?;
     let mut errors = vec![];
     let lease = string(obj, "leaseId", &mut errors);
@@ -656,6 +704,7 @@ async fn stop_job(
     match outcome.as_str() {
         "recorded" | "duplicate" => Ok(Entity(json!({"outcome":outcome})).into_response()),
         "not_found" => Err(Problem::Missing),
+        "wrong_installation" => Err(wrong_installation()),
         _ => Err(Problem::InvalidDetail("The stop report is invalid.")),
     }
 }

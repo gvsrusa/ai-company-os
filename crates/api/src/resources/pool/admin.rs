@@ -18,6 +18,7 @@ use std::collections::HashMap;
 
 pub(in crate::resources) const REQUIRED: &str = "aicos-private-worker/0.4.0";
 const POOLS: &str = r#"SELECT id::text,company_id::text,name,task_queue,status,last_version,
+    shared_token_jobs,enrollment_open,access_version,
     coalesce(last_seen_at>now()-interval '120 seconds',false) AS online,
     to_char(last_seen_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS seen,
     to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created,
@@ -133,11 +134,14 @@ fn pool_dto(row: &sqlx::postgres::PgRow, id: &str, details: Details) -> Result<V
         "onlineVersions": versions,
         "waitingJobs": if status == "active" {details.waiting} else {vec![]},
         "createdAt": row.try_get::<&str, _>("created")?,
-        "revokedAt": row.try_get::<Option<&str>, _>("revoked")?
+        "revokedAt": row.try_get::<Option<&str>, _>("revoked")?,
+        "sharedTokenJobs": row.try_get::<bool, _>("shared_token_jobs")?,
+        "enrollmentOpen": row.try_get::<bool, _>("enrollment_open")?,
+        "accessVersion": row.try_get::<i32, _>("access_version")?
     }))
 }
 
-async fn one(tx: &mut Tx, id: &str, with_detail: bool) -> Result<Value, Problem> {
+pub(super) async fn one(tx: &mut Tx, id: &str, with_detail: bool) -> Result<Value, Problem> {
     items(tx, None, Some(id), with_detail)
         .await?
         .pop()

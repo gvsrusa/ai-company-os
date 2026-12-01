@@ -22,6 +22,7 @@ import {
   TrackerConflict,
   TrackerLink,
   TrackerSyncResult,
+  WorkerInstallation,
   WorkerPool,
   WorkerPoolIssued,
 } from '@aicos/contracts';
@@ -132,6 +133,64 @@ export async function revokePoolAction(
   revalidatePath(companyPath(tenantId, companyId, 'worker-pools'));
   if (!r.ok) return fromProblem(r.problem, {});
   return { done: `Revoked ${r.data.name}.` };
+}
+
+/** ADR-0195: revokes one installation of a pool; its siblings keep working. */
+export async function revokeInstallationAction(
+  tenantId: string,
+  companyId: string,
+  poolId: string,
+  installationId: string,
+  label: string,
+  version: number,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  if (!confirmed(fd))
+    return {
+      confirm: `Revoke installation ${label}? Its credentials stop working at once; jobs it holds are not renewed and go to another worker of the pool when their lease runs out. Its key can never enroll again. This cannot be undone.`,
+    };
+  const r = await api(
+    WorkerInstallation,
+    `/v1/worker-pools/${enc(poolId)}/installations/${enc(installationId)}/revoke`,
+    { method: 'POST', tenantId, ifMatch: version, canWriteCookies: true },
+  );
+  revalidatePath(companyPath(tenantId, companyId, 'worker-pools'));
+  if (!r.ok) return fromProblem(r.problem, {});
+  const held = r.data.heldLeases.length;
+  return {
+    done:
+      held === 0
+        ? `Revoked installation ${label}.`
+        : `Revoked installation ${label}. ${held === 1 ? 'Its job goes' : `Its ${held} jobs go`} to another worker when the lease runs out.`,
+  };
+}
+
+/** ADR-0195: whether the shared pool token still runs jobs, and whether new machines enroll. */
+export async function setPoolAccessAction(
+  tenantId: string,
+  companyId: string,
+  poolId: string,
+  accessVersion: number,
+  access: { sharedTokenJobs: boolean; enrollmentOpen: boolean },
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  if (!access.sharedTokenJobs && !confirmed(fd))
+    return {
+      confirm:
+        'Turn off the shared pool token for jobs? Workers still on the shared token stop at their next call; enrolled installations keep working. Jobs leased with the shared token run out and are offered again.',
+    };
+  const r = await api(WorkerPool, `/v1/worker-pools/${enc(poolId)}/access`, {
+    method: 'PUT',
+    body: access,
+    tenantId,
+    ifMatch: accessVersion,
+    canWriteCookies: true,
+  });
+  revalidatePath(companyPath(tenantId, companyId, 'worker-pools'));
+  if (!r.ok) return fromProblem(r.problem, {});
+  return { done: 'Saved the pool’s access.' };
 }
 
 // ------------------------------------------------------------------ secrets (INT-001)

@@ -26,6 +26,7 @@ import { SectionTitle } from '@/components/catalog-bits';
 import { api } from '@/server/api';
 import { canManageCompanies, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
+import { InstallationsSection } from './installations';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
 export const metadata: Metadata = { title: 'Worker pools' };
@@ -279,6 +280,8 @@ export default async function WorkerPools({
           </p>
         )}
       </Section>
+
+      <InstallationsSection tenantId={tenantId} companyId={companyId} pools={pools.items} />
 
       {waiting.length > 0 && (
         <Section id="waiting-h" title="Waiting for a newer worker">

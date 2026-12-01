@@ -16,6 +16,9 @@ pub struct Config {
     pub runners: Vec<String>,
     pub output_cap: Option<u64>,
     pub state: PathBuf,
+    /// ADR-0195: where this installation keeps its key and id; `None` (PRIVATE_POOL_IDENTITY=
+    /// shared) keeps authenticating every call with the shared pool token.
+    pub identity: Option<PathBuf>,
 }
 fn value(key: &str, default: &str) -> String {
     env::var(key).unwrap_or_else(|_| default.into())
@@ -117,7 +120,32 @@ impl Config {
             !state.as_os_str().is_empty(),
             "PRIVATE_POOL_STATE_DIR must not be empty"
         );
+        let identity = match value("PRIVATE_POOL_IDENTITY", "installation").as_str() {
+            "shared" => None,
+            "installation" => Some(match env::var_os("PRIVATE_POOL_INSTALLATION_FILE") {
+                Some(path) if !path.is_empty() => PathBuf::from(path),
+                Some(_) => anyhow::bail!("PRIVATE_POOL_INSTALLATION_FILE must not be empty"),
+                None => {
+                    // One identity per control plane and pool token, beside the stop reports.
+                    let scope = ring::digest::digest(
+                        &ring::digest::SHA256,
+                        format!("{}\n{token}", api.origin().ascii_serialization()).as_bytes(),
+                    );
+                    let name: String = scope.as_ref()[..8]
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect();
+                    state
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .unwrap_or(std::path::Path::new("."))
+                        .join(format!("installation-{name}.json"))
+                }
+            }),
+            _ => anyhow::bail!("PRIVATE_POOL_IDENTITY must be installation or shared"),
+        };
         Ok(Self {
+            identity,
             token,
             log,
             api,
