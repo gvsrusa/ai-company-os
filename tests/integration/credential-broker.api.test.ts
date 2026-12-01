@@ -365,6 +365,23 @@ describe('credential broker for scoped REST reads (ADR-0207, 2b)', () => {
       expect(audit).toEqual([
         { actor_type: 'service', action: 'credential_broker.call_performed' },
       ]);
+      // A trusted span on the run's trace, without the path or host (ADR-0209).
+      const spans = await q<{ name: string; observer: string; attributes: Record<string, unknown> }>(
+        `SELECT name, observer, attributes FROM trace_spans WHERE effect_id = $1`,
+        [`broker:${receipt!.id}`],
+      );
+      expect(spans).toEqual([
+        {
+          name: 'broker.performed',
+          observer: 'api',
+          attributes: expect.objectContaining({
+            'aicos.broker.method': 'GET',
+            'aicos.broker.status_code': 200,
+            'aicos.broker.credential_source': 'shared',
+          }),
+        },
+      ]);
+      expect(JSON.stringify(spans)).not.toContain('/v1/orders');
     },
   );
 

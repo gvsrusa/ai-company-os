@@ -50,6 +50,10 @@ export const TRACE_SPAN_NAMES = [
   'handoff.started',
   'handoff.refused',
   'handoff.received',
+  /** ADR-0207/0209: one span per credential broker receipt. */
+  'broker.performed',
+  'broker.failed',
+  'broker.denied',
 ] as const;
 
 const TraceId = z.string().regex(/^[0-9a-f]{32}$/);

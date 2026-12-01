@@ -26,3 +26,7 @@ The span name and attribute allowlists grow accordingly (CHECK constraint and co
 
 Spans from a credential broker (2b), an operator console showing traces, and spans for fence
 refusals that do not end the run.
+
+## Amendment (migration 0194)
+
+Every credential broker receipt (ADR-0207) adds one span (`broker.performed`, `broker.failed` or `broker.denied`) to the run's trace in the receipt's transaction. Attributes are method, outcome, status, denial code, credential source and path, and tool sequence; never the request path, host or response. Receipts are written only by the API's service principal, so agents and workers cannot write an authoritative broker observation.
