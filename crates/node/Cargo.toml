@@ -20,6 +20,7 @@ aicos-models = { path = "../models" }
 aicos-sandbox = { path = "../sandbox" }
 aicos-workspace = { path = "../workspace" }
 aicos-stop-reports = { path = "../stop-reports" }
+serde = "1"
 serde_json = "1"
 aicos-catalog = { path = "../catalog" }
 aicos-api-core = { path = "../api-core" }

@@ -52,6 +52,14 @@ interface QueuePosition {
 export function catalogEventOperations(doc: string): string;
 export function diffCatalogEvents(baseline: string, candidate: string, asyncapi: boolean): string;
 export function diffOpenApi(baseline: string, candidate: string): string;
+export const MAX_PINNED_COMPARISONS: number;
+export function orderCatalogVersions(latest: string | null, rows: string, pins: string): string;
+export function selectCatalogComparisons(
+  versions: string,
+  candidateBytes: number,
+  budget: string,
+): string;
+export function catalogImpactEvidence(value: string): string;
 export function checkOpenApi(doc: string): string | null;
 export function checkAsyncApi(doc: string): string;
 export function checkEventSchema(doc: string): string;

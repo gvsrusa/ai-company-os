@@ -1,4 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
+import {
+  catalogImpactEvidence,
+  orderCatalogVersions,
+  selectCatalogComparisons,
+} from '@aicos/backend-native';
 import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import type { z } from 'zod';
@@ -70,7 +75,6 @@ export { knownConsumerEdges };
 
 type Edge = Awaited<ReturnType<typeof knownConsumerEdges>>[number];
 type Compat = In<typeof VersionComparison>['compatibility'];
-type Env = In<typeof EnvironmentConsumers>['environment'];
 
 /** Worst first: a definite break outranks "could not decide". */
 export const COMPAT_RANK: Record<Compat, number> = {
@@ -89,7 +93,7 @@ export const worstCompatibility = (list: Compat[]): Compat =>
  * compared; a budget may be shared across the interfaces of one pull request check. Versions
  * beyond either bound are reported `unknown` (comparison_limit), never `compatible`.
  */
-export const MAX_PINNED_COMPARISONS = 4;
+export { MAX_PINNED_COMPARISONS } from '@aicos/backend-native';
 export const MAX_VERSION_FINDINGS = 20;
 export interface ComparisonBudget {
   comparisons: number;
@@ -99,8 +103,6 @@ export const comparisonBudget = (): ComparisonBudget => ({
   comparisons: 40,
   bytes: 24 * 1024 * 1024,
 });
-
-const PIN_ENV_RANK: Record<string, number> = { production: 0, staging: 1, development: 2 };
 
 /** A version that matters for a candidate: the latest, or one an active consumer pins. */
 export interface VersionThatMatters {
@@ -135,33 +137,22 @@ export async function versionsThatMatter(
     ])
     .where('id', 'in', ids)
     .execute();
-  const out = rows.map((r) => {
-    const pinned = edges.filter((e) => e.interface_version_id === r.id);
-    return {
-      v: {
-        id: r.id,
-        semanticVersion: r.semantic_version,
-        digest: r.contract_digest,
-        bytes: Number(r.bytes),
-        latest: r.id === latestId,
-        consumers: pinned.map((e) => ({
-          consumerApplicationId: e.consumer_application_id,
-          consumerName: e.name,
-          environment: e.environment as Env,
-        })),
-      },
-      rank: Math.min(3, ...pinned.map((e) => PIN_ENV_RANK[e.environment] ?? 3)),
-      at: r.published_at.getTime(),
-    };
-  });
-  out.sort(
-    (a, b) =>
-      Number(b.v.latest) - Number(a.v.latest) ||
-      a.rank - b.rank ||
-      b.at - a.at ||
-      (a.v.id < b.v.id ? -1 : 1),
-  );
-  return out.map((o) => o.v);
+  const metadata = rows.map((row) => ({
+    id: row.id,
+    semanticVersion: row.semantic_version,
+    digest: row.contract_digest,
+    publishedMs: row.published_at.getTime(),
+    bytes: Number(row.bytes),
+  }));
+  const pins = edges.map((edge) => ({
+    versionId: edge.interface_version_id,
+    consumerApplicationId: edge.consumer_application_id,
+    consumerName: edge.name,
+    environment: edge.environment,
+  }));
+  return JSON.parse(
+    orderCatalogVersions(latestId, JSON.stringify(metadata), JSON.stringify(pins)),
+  ) as VersionThatMatters[];
 }
 
 /** Every version that matters, uncompared (the candidate itself could not be compared). */
@@ -225,18 +216,7 @@ export function impactEvidenceDigest(e: {
   versions: In<typeof VersionComparison>[];
   pins: { edgeId: string; versionId: string; environment: string; consumerId: string }[];
 }): string {
-  const canon = {
-    candidate: e.candidateDigest,
-    rules: e.rulesVersion,
-    baseline: [e.baselineId, e.baselineDigest],
-    versions: e.versions
-      .map((v) => [v.versionId, v.digest, v.latest, v.compatibility, v.reason] as const)
-      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
-    pins: e.pins
-      .map((p) => [p.edgeId, p.versionId, p.environment, p.consumerId] as const)
-      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
-  };
-  return `sha256:${createHash('sha256').update(JSON.stringify(canon)).digest('hex')}`;
+  return catalogImpactEvidence(JSON.stringify(e));
 }
 /** Stored per-version results, parsed strictly (ADR-0070); null before migration 0056. */
 function versionComparisons(raw: unknown[] | null): In<typeof VersionComparison>[] | null {
@@ -406,7 +386,11 @@ export class ImpactService {
     const versions = await versionsThatMatter(trx, latestId, edges);
     const candidateBytes = Buffer.byteLength(JSON.stringify(contract), 'utf8');
     const out: In<typeof VersionComparison>[] = [];
-    let pinned = 0;
+    const bases = versions.map(({ id, latest, bytes }) => ({ id, latest, bytes }));
+    const selected: { id: string; budget: ComparisonBudget }[] = JSON.parse(
+      selectCatalogComparisons(JSON.stringify(bases), candidateBytes, JSON.stringify(budget)),
+    );
+    const charges = new Map(selected.map((s) => [s.id, s.budget]));
     for (const v of versions) {
       const base = {
         versionId: v.id,
@@ -416,20 +400,16 @@ export class ImpactService {
         consumers: v.consumers,
       };
       let diff: DiffResult | null = null;
+      const charge = charges.get(v.id);
       if (v.latest) diff = latestDiff;
-      else {
-        const cost = v.bytes + candidateBytes;
-        if (pinned < MAX_PINNED_COMPARISONS && budget.comparisons > 0 && budget.bytes >= cost) {
-          pinned += 1;
-          budget.comparisons -= 1;
-          budget.bytes -= cost;
-          const row = await trx
-            .selectFrom('interface_versions')
-            .select('contract')
-            .where('id', '=', v.id)
-            .executeTakeFirstOrThrow();
-          diff = diffForProtocol(protocol, row.contract, contract);
-        }
+      else if (charge) {
+        Object.assign(budget, charge);
+        const row = await trx
+          .selectFrom('interface_versions')
+          .select('contract')
+          .where('id', '=', v.id)
+          .executeTakeFirstOrThrow();
+        diff = diffForProtocol(protocol, row.contract, contract);
       }
       out.push(
         diff
