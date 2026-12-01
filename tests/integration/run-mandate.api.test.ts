@@ -685,4 +685,32 @@ describe('mandates and the reviewer handoff (ADR-0201)', () => {
       db.su.query(`UPDATE run_mandates SET budget_micros = 1 WHERE id = $1`, [fresh.id]),
     ).rejects.toThrow();
   });
+
+  it('a connector granted after approval is not covered: the start is refused until a new mandate names it (ADR-0210)', async () => {
+    const t = await task('Connector consent');
+    const worker = await agent('connector-builder');
+    const m = await approve(t, { agentId: worker });
+    expect(m.connectorTools).toEqual([]);
+    // Granted after the sponsor approved (arranged directly; the grant route is tested elsewhere).
+    await q(`UPDATE agents SET allowed_tools = allowed_tools || '{http:orders}' WHERE id = $1`, [
+      worker,
+    ]);
+    const refused = await startUnder(t, m.id, worker);
+    expect([refused.status, refused.body.code]).toEqual([409, 'mandate_change_requires_consent']);
+    expect(refused.body.detail).toMatch(/http:orders/);
+    expect(await q('SELECT 1 FROM agent_runs WHERE mandate_id = $1', [m.id])).toEqual([]);
+    // A renewal cannot carry it either: the covered connectors are part of the immutable terms.
+    await expect(
+      db.su.query(`UPDATE run_mandates SET connector_tools = '{http:orders}' WHERE id = $1`, [m.id]),
+    ).rejects.toThrow();
+    // New consent names it, from the agent, not from the request.
+    const preview = RunMandatePreview.parse(
+      (await alice.post(`/v1/tasks/${t}/mandates/preview`, terms({ agentId: worker }), h).expect(200))
+        .body,
+    );
+    expect(preview.summary.lines.join(' ')).toMatch(/may use these connectors: http:orders/);
+    const renewed = await approve(t, { agentId: worker });
+    expect(renewed.connectorTools).toEqual(['http:orders']);
+    await startUnder(t, renewed.id, worker).expect(202);
+  });
 });

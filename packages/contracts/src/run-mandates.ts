@@ -112,6 +112,8 @@ export const RunMandate = z
         })
         .strict(),
     ),
+    /** ADR-0210: connector grants covered by this consent; null on mandates from before it. */
+    connectorTools: z.array(z.string()).nullable(),
   })
   .strict()
   .meta({ id: 'RunMandate' });

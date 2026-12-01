@@ -262,6 +262,22 @@ async fn explain(tx: &mut Tx, task: &str, t: &Value) -> Result<Value, Problem> {
             usd(g["shareMicros"].as_i64().unwrap_or(0))
         ));
     }
+    // ADR-0210: the connectors the implementer holds now are the ones this consent covers.
+    let connectors: Vec<String> = sqlx::query_scalar(
+        "SELECT t FROM agents a CROSS JOIN LATERAL unnest(a.allowed_tools) t
+          WHERE a.id=$1::text::uuid AND t ~ '^(http|mcp):' ORDER BY t",
+    )
+    .bind(t["agentId"].as_str())
+    .fetch_all(&mut **tx)
+    .await?;
+    lines.push(if connectors.is_empty() {
+        format!("{agent} uses no connectors; granting one later needs a new mandate.")
+    } else {
+        format!(
+            "{agent} may use these connectors: {}. Granting another later needs a new mandate.",
+            connectors.join(", ")
+        )
+    });
     if t["permittedOperations"]
         .as_array()
         .is_some_and(|a| a.iter().any(|v| v == "address_findings"))
@@ -325,7 +341,7 @@ async fn view(tx: &mut Tx, mandate: &str) -> Result<Value, Problem> {
             to_char(m.expires_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS expires_at,
             to_char(m.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,
             to_char(m.revoked_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS revoked_at,
-            m.expires_at <= now() AS expired
+            m.expires_at <= now() AS expired, m.connector_tools
           FROM run_mandates m WHERE m.id=$1::text::uuid"#)
         .bind(mandate).fetch_optional(&mut **tx).await?.ok_or(Problem::Missing)?;
     let runs = sqlx::query(r#"SELECT id::text, state, review_of_run_id IS NOT NULL AS review FROM agent_runs WHERE mandate_id=$1::text::uuid ORDER BY created_at"#)
@@ -370,7 +386,8 @@ async fn view(tx: &mut Tx, mandate: &str) -> Result<Value, Problem> {
         "permittedOperations":m.try_get::<Vec<String>,_>("permitted_operations")?,"budgetMicros":m.try_get::<i64,_>("budget_micros")?,
         "reviewShareMicros":m.try_get::<i64,_>("review_share_micros")?,"status":status,"revokedReason":m.try_get::<Option<&str>,_>("revoked_reason")?,
         "revokedAt":m.try_get::<Option<&str>,_>("revoked_at")?,"expiresAt":m.try_get::<&str,_>("expires_at")?,"createdAt":m.try_get::<&str,_>("created_at")?,
-        "version":m.try_get::<i32,_>("version")?,"runs":runs,"handoffs":handoffs,"renewals":renewals,"graders":recipients,"wakes":wakes}),
+        "version":m.try_get::<i32,_>("version")?,"runs":runs,"handoffs":handoffs,"renewals":renewals,"graders":recipients,"wakes":wakes,
+        "connectorTools":m.try_get::<Option<Vec<String>>,_>("connector_tools")?}),
     )
 }
 
@@ -720,7 +737,10 @@ pub(in crate::resources) async fn for_start(
             (budget_micros - review_share_micros - coalesce((SELECT sum((r.usage->>'costMicros')::bigint) FROM agent_runs r
                 WHERE r.mandate_id=m.id AND r.review_of_run_id IS NULL), 0))::bigint AS cap,
             (SELECT count(*) FROM agent_runs r WHERE r.mandate_id=m.id AND r.review_of_run_id IS NULL) AS implementing,
-            'address_findings' = ANY (permitted_operations) AS may_follow_up
+            'address_findings' = ANY (permitted_operations) AS may_follow_up,
+            (SELECT string_agg(t, ', ' ORDER BY t) FROM agents a CROSS JOIN LATERAL unnest(a.allowed_tools) t
+              WHERE a.id=m.agent_id AND t ~ '^(http|mcp):' AND m.connector_tools IS NOT NULL
+                AND NOT t = ANY (m.connector_tools)) AS broader
           FROM run_mandates m WHERE id=$1::text::uuid")
         .bind(mandate).fetch_optional(&mut **tx).await?
         .ok_or(Problem::MissingDetail("The mandate was not found."))?;
@@ -739,6 +759,13 @@ pub(in crate::resources) async fn for_start(
     }
     if m.try_get::<bool, _>("expired")? {
         return refuse("The mandate expired");
+    }
+    if let Some(broader) = m.try_get::<Option<String>, _>("broader")? {
+        return Err(Problem::CodedConflict(
+            "mandate_change_requires_consent",
+            format!("The AI employee was granted connectors after the mandate was approved ({broader}); approve a new mandate to cover them. Nothing was started."),
+            None,
+        ));
     }
     let implementing: i64 = m.try_get("implementing")?;
     if followup {
