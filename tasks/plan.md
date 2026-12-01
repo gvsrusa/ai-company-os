@@ -6,7 +6,7 @@ Lesse describes four engineering problems and uses agent roles and scale as exam
 
 ## Article scorecard, updated December 1
 
-Work on `codex/rust-backend` since `b2f64e6` (L3 through ADR-0209) changed every row. 8 of 14 asks are now built with tests and browser checks where they have UI; 6 are partly covered, and what stays open is named. Evidence for each is in the [checklist](todo.md) Done notes and the ADRs.
+Work on `codex/rust-backend` since `b2f64e6` (L3 through ADR-0209) changed every row. 9 of 14 asks are now built with tests and browser checks where they have UI; 5 are partly covered, and what stays open is named. Evidence for each is in the [checklist](todo.md) Done notes and the ADRs.
 
 | Article ask | Status | What exists now | Still open |
 | --- | --- | --- | --- |
@@ -14,12 +14,12 @@ Work on `codex/rust-backend` since `b2f64e6` (L3 through ADR-0209) changed every
 | Grader, adviser and dreaming roles | Partly | Read-only reviewers, graders and advisers with findings tied to the reviewed commit; human-curated reflection proposals with citations (ADR-0197, 0199, 0206) | An LLM reflection ("dreaming") role |
 | Stateful agents that idle cheaply and burst | Partly | Waits are records, not sleeping workers; one wake per objective after reviews (ADR-0208); pool wait baseline (ADR-0196); stop drill to 1,000 runs | Burst fairness numbers (R4, running), human/tool waits |
 | Workload identity with short-lived credentials | Built | Per-installation Ed25519 enrollment, 15-minute credentials, independent revocation (ADR-0195) | — |
-| Telling the agent's action from the human's | Partly | Sponsor recorded on mandated and handoff runs, service actor on platform actions, observer-labelled spans (ADR-0200, 0201) | Downstream identity per connector call (R8, running) |
-| Consent for on-behalf-of work lasting weeks | Built | Mandates with previewed terms, expiry-only renewal, revocation, shared review pool (ADR-0201, 0205, 0206) | Connector-scoped consent (R8) |
+| Telling the agent's action from the human's | Built | Sponsor recorded on mandated and handoff runs, service actor on platform actions, observer-labelled spans; per-call receipts name sponsor, credential source and downstream identity; service-owned employees name an accountable owner (ADR-0200, 0201, 0207) | Brokered receipts for MCP and private hosts |
+| Consent for on-behalf-of work lasting weeks | Built | Mandates with previewed terms, expiry-only renewal, revocation, shared review pool; per-sponsor connector delegations with no shared fallback (ADR-0201, 0205, 0206, 0207) | — |
 | Agents with their own identity trusting each other | Partly | Handoffs bind recipient, mandate, request id and expiry; no agent-sent messages exist to forge | A peer message channel and its authentication |
 | Strongly isolated sandboxes | Partly | Bounded archive intake, runtime selection with refusal of unknown runtimes (ADR-0204) | A VM-grade runtime and isolated renders (need a Linux host) |
 | Retiring vulnerable kernels, browsers and runtimes | Built | Per-run runtime inventory, operator-only retirement, refusal before launch, exposure listing (ADR-0204) | Canary of the replacement |
-| Credentials kept away from untrusted code | Partly | Harness holds credentials outside the sandbox | Broker for one operation (2b, running) |
+| Credentials kept away from untrusted code | Partly | Scoped REST reads go through an API broker that injects the credential after the effect fence and grant checks; the worker never holds it (ADR-0207) | MCP reads, worker envelope key, canary/drain |
 | Injected instructions spreading through agents and memory | Built | Provenance edges, quarantine that stops exposed runs at their next effect, reflection proposals (ADR-0199) | Edges for free-form agent messages |
 | OpenTelemetry traces agents cannot alter | Built | Trusted span outbox written with each decision, OTLP exporter with gap metrics, cross-agent links (ADR-0200, 0209) | Separate telemetry-writer credential |
 | Kill switch that stops everything and cuts credentials | Built | Company pause, mandate revocation, operator-only fleet stop, all enforced in the effect fence; stop report (ADR-0194, 0198, 0202) | Provider-side credential revocation |
