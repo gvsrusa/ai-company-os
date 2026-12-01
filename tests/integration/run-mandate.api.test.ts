@@ -566,6 +566,41 @@ describe('mandates and the reviewer handoff (ADR-0201)', () => {
     expect((await mandate(m.id)).runs.filter((x) => x.role === 'implementer')).toHaveLength(2);
   }, 180_000);
 
+  it('a late review result cannot reopen work a person already decided', async () => {
+    const t = await task('Late result');
+    const m = await approve(t, {
+      permittedOperations: ['implement', 'request_review', 'address_findings'],
+    });
+    const parent = AgentRun.parse((await startUnder(t, m.id).expect(202)).body);
+    answer = () => ({
+      content: JSON.stringify({
+        findings: [{ severity: 'low', message: 'Naming could be clearer.' }],
+      }),
+    });
+    await published(parent.id, t);
+    const settled = await handoffSettled(m.id);
+    await waitForRun(
+      alice,
+      tenant,
+      settled.handoffs[0]!.childRunId!,
+      (r) => !['queued', 'running'].includes(r.state),
+      60_000,
+    );
+    // A person accepted the task before the platform acted on the findings.
+    await q(`UPDATE tasks SET state = 'accepted' WHERE id = $1`, [t]);
+    await settle();
+    const after = await mandate(m.id);
+    expect(after.wakes[0]).toMatchObject({ state: 'refused', followupRunId: null });
+    expect(after.wakes[0]!.refusedReason).toMatch(/no longer waiting for review/);
+    expect(after.runs.filter((x) => x.role === 'implementer')).toHaveLength(1);
+    expect(await q(`SELECT state FROM tasks WHERE id = $1`, [t])).toEqual([{ state: 'accepted' }]);
+    // The findings stay inspectable.
+    const reviews = RunReviewList.parse(
+      (await alice.get(`/v1/agent-runs/${parent.id}/reviews`, h).expect(200)).body,
+    );
+    expect(reviews.items[0]!.findings).toHaveLength(1);
+  }, 120_000);
+
   it('refuses expired, mismatched and foreign use; only the sponsor or an owner/admin revokes, with a fresh version', async () => {
     const t = await task('Refusals');
     const m = await approve(t);
