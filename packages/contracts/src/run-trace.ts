@@ -47,6 +47,7 @@ export const TRACE_SPAN_NAMES = [
   'outcome.unknown',
   'outcome.recovered',
   'outcome.closed',
+  'outcome.abandoned',
   'handoff.started',
   'handoff.refused',
   'handoff.received',
