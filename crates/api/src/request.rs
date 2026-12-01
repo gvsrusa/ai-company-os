@@ -66,7 +66,15 @@ fn parse(bytes: &[u8], charset: &str) -> Result<Value, Problem> {
     if text.is_empty() {
         return Ok(serde_json::json!({}));
     }
-    let value: Value = serde_json::from_str(&text).map_err(|_| Problem::MalformedBody)?;
+    let value: Value = serde_json::from_str(&text).map_err(|e| {
+        // serde_json stops at 128 levels; say why, as the catalog's 64-level limit does.
+        if e.to_string().starts_with("recursion limit exceeded") {
+            let m = "request body is nested deeper than 64 levels";
+            Problem::ValidationDetail(m.into(), serde_json::json!([{"path":"","message":m}]))
+        } else {
+            Problem::MalformedBody
+        }
+    })?;
     if value.is_array() || value.is_object() {
         Ok(value)
     } else {
