@@ -16,6 +16,10 @@ Ten completed browser runs on macOS arm64 recorded 179 passing cases. The first 
 
 After deleting the NestJS application source and compiled JavaScript, ten fresh Chromium sessions completed login, tenant creation, company and project creation, cross-tenant isolation and an edit conflict against the optimized release binary. All ten passed with zero retries or skips. The previous implementation remains in the private test workspace for cross-server comparisons and dependency-injection fixtures.
 
+A fresh checkout installed the API's production dependencies offline. The released API served both health listeners and its compatibility parser accepted a valid OpenAPI document and rejected an invalid one. The installation could not resolve NestJS or the reference package from the API.
+
+The serial database, security, migration and contract run covered 292 files. It recorded 2,594 passes, 13 skips and one live Ollama fallback failure. The model reached its output limit on an unspecified task. Giving the fixture a concrete availability question preserved the original limits and assertions. The complete 21-test routing file then passed, including three additional successful repetitions of the fallback case. Together, the full run and corrected suite cover 2,595 passing cases and 13 skips.
+
 ## What runs in Rust today
 
 | Capability                          | Entry point                                                                           | Compatibility evidence                                                                                                                                                                                                                      |
