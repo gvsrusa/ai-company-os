@@ -8,6 +8,7 @@ mod pool_compat;
 mod pool_job;
 mod pool_model;
 pub(crate) mod publication;
+pub(crate) mod runtime_inventory;
 pub mod spend;
 mod start;
 pub(crate) mod tool;

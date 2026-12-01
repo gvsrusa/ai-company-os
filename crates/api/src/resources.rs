@@ -51,6 +51,7 @@ pub mod run_mandates;
 pub mod run_reviews;
 pub mod runs;
 pub mod runtime_config;
+pub mod runtime_exposure;
 pub mod search;
 pub mod secrets;
 pub mod service_credentials;

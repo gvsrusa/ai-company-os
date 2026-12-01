@@ -16,6 +16,26 @@ pub(super) static RENDERER_ID: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
+/// ADR-0204: the renderer identity with the browser build that rendered `views`.
+pub(super) fn renderer_id(views: &[aicos_render::Render]) -> String {
+    match views.first() {
+        Some(v) => format!("{}+chromium-{}", *RENDERER_ID, v.browser),
+        None => RENDERER_ID.clone(),
+    }
+}
+
+/// ADR-0204: browser versions the operator retired, with the reason; a render on one of them
+/// is refused before any prototype is loaded.
+pub(super) async fn retired_browsers(
+    app: &crate::App,
+) -> Result<Vec<(String, String)>, crate::http::Problem> {
+    Ok(sqlx::query_as(
+        "SELECT version, reason FROM runtime_retirements WHERE kind='browser' AND unretired_at IS NULL",
+    )
+    .fetch_all(&app.db)
+    .await?)
+}
+
 pub(super) fn html<'a>(body: &'a Map<String, Value>, errors: &mut Vec<Value>) -> Option<&'a str> {
     let s = integration_input::string("html", body.get("html"), errors)?;
     let length = s.chars().count();

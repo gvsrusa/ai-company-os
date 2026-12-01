@@ -26,6 +26,10 @@ pub struct Identity {
     pub tenant_id: uuid::Uuid,
     task_queue: String,
     offline_after_seconds: i64,
+    /// ADR-0204: the runtime components the operator retired; sent only to a worker that
+    /// reported its own components with the heartbeat.
+    #[serde(default)]
+    pub retired_runtimes: Vec<aicos_sandbox::runtime::Retirement>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -105,13 +109,26 @@ impl Platform {
         anyhow::bail!("the worker's credential was rejected (revoked?)");
     }
     pub async fn heartbeat(&self) -> Result<Identity> {
-        let res = self
+        // ADR-0204: report what this host would execute sandboxed jobs on. A platform that
+        // predates runtime inventory refuses the field; fall back to the plain heartbeat.
+        let components =
+            aicos_worker_execution::worktree::host_components(&self.config.runners).await;
+        let mut res = self
             .post(
                 "/v1/worker-pools/heartbeat",
-                &json!({"version":VERSION}),
+                &json!({"version":VERSION,"runtime":{"components":components}}),
                 10,
             )
             .await?;
+        if res.status() == StatusCode::BAD_REQUEST {
+            res = self
+                .post(
+                    "/v1/worker-pools/heartbeat",
+                    &json!({"version":VERSION}),
+                    10,
+                )
+                .await?;
+        }
         ensure!(
             res.status().is_success(),
             "heartbeat failed with HTTP {}",

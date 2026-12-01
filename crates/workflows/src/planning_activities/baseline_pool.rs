@@ -59,9 +59,14 @@ fn decode(result: &Value, runner: &str) -> Result<Option<Value>, ActivityError> 
                     && s.bytes()
                         .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
             })
-        || !sandbox
-            .as_object()
-            .is_some_and(|s| s.len() == 5 && s.contains_key("exitCode"))
+        // ADR-0204: a worker that reports its runtime components adds `runtime`.
+        || !sandbox.as_object().is_some_and(|s| {
+            s.contains_key("exitCode")
+                && (s.len() == 5
+                    || s.len() == 6
+                        && s["runtime"]["components"].is_array()
+                        && s["runtime"].as_object().is_some_and(|r| r.len() == 1))
+        })
         || !(sandbox["exitCode"].is_i64() || sandbox["exitCode"].is_null())
         || !sandbox["durationMs"]
             .as_u64()

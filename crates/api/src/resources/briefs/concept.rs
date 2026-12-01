@@ -119,7 +119,10 @@ async fn render_pending(
     let tokens = evidence::tokens(row.try_get("tokens")?);
     ctx.tx.commit().await?;
     let result = match tokens {
-        Ok(tokens) => app.renderer.render(&html, &tokens).await,
+        Ok(tokens) => {
+            let retired = evidence::retired_browsers(app).await?;
+            app.renderer.render(&html, &tokens, &retired).await
+        }
         Err(e) => Err(e),
     };
     let mut tx = evidence::transaction(app, &ctx.user, &ctx.tenant).await?;
@@ -145,6 +148,7 @@ async fn render_pending(
                 json!([issue("html", "render failed")]),
             ));
         };
+        let renderer = evidence::renderer_id(&views);
         for v in &views {
             let artifact =
                 evidence::artifact(&mut tx, &ctx.tenant, company, Artifact::Screenshot, &v.png)
@@ -154,7 +158,7 @@ async fn render_pending(
                 VALUES ($1::text::uuid,$2::text::uuid,$3::text::uuid,$4,$5,$6,$7::text::uuid,$8,$9,$10::text::jsonb,$11,$12::text::uuid)")
                 .bind(&ctx.tenant).bind(company).bind(key).bind(v.viewport).bind(v.width as i32).bind(v.height as i32)
                 .bind(artifact).bind(v.critical as i32).bind(v.serious as i32).bind(json!(v.violations).to_string())
-                .bind(evidence::RENDERER_ID.as_str()).bind(system).execute(&mut *tx).await?;
+                .bind(&renderer).bind(system).execute(&mut *tx).await?;
         }
         sqlx::query("UPDATE design_concepts SET render_status='rendered' WHERE id=$1::text::uuid")
             .bind(key)

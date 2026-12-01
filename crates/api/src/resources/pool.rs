@@ -183,6 +183,19 @@ pub fn router() -> Router<App> {
         )
 }
 
+/// ADR-0204: the runtime components retired by the operator, in force now.
+pub(crate) async fn retired_runtimes(db: &sqlx::PgPool) -> Result<Value, Problem> {
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT kind, version, reason FROM runtime_retirements WHERE unretired_at IS NULL ORDER BY kind, version",
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(kind, version, reason)| json!({"kind":kind,"version":version,"reason":reason}))
+        .collect())
+}
+
 fn string<'a>(
     obj: &'a Map<String, Value>,
     field: &str,
@@ -359,9 +372,36 @@ async fn poll_job(
         input::check_keys(obj, &["version", "waitSeconds"], &mut errors);
         wait
     } else {
-        input::check_keys(obj, &["version"], &mut errors);
+        input::check_keys(obj, &["version", "runtime"], &mut errors);
         0
     };
+    // ADR-0204: a worker reports the components it would execute sandboxed jobs on.
+    let runtime = obj.get("runtime");
+    if let Some(r) = runtime
+        && !r.as_object().is_some_and(|o| {
+            o.len() == 1
+                && o["components"].as_array().is_some_and(|c| {
+                    c.len() <= 16
+                        && c.iter().all(|x| {
+                            x.as_object().is_some_and(|x| {
+                                x.len() == 2
+                                    && x.get("kind")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(|k| aicos_sandbox::runtime::KINDS.contains(&k))
+                                    && x.get("version").and_then(Value::as_str).is_some_and(|v| {
+                                        (1..=300).contains(&v.chars().count())
+                                            && !v.chars().any(char::is_control)
+                                    })
+                            })
+                        })
+                })
+        })
+    {
+        errors.push(issue(
+            "runtime",
+            "Expected {components: [{kind, version}]} with at most 16 known components",
+        ));
+    }
     if !errors.is_empty() {
         return Err(input::invalid(errors));
     }
@@ -376,10 +416,21 @@ async fn poll_job(
     .ok_or(Problem::PoolUnauthorized)?;
     if kind == Poll::Heartbeat {
         consume(&app.pools.pools, &format!("pool-heartbeat:{pool}"))?;
-        return Ok(Entity(
-            json!({"poolId":pool,"tenantId":tenant,"taskQueue":queue,"offlineAfterSeconds":120}),
-        )
-        .into_response());
+        let mut body =
+            json!({"poolId":pool,"tenantId":tenant,"taskQueue":queue,"offlineAfterSeconds":120});
+        // Only a worker that reports its components receives the retirements (older workers
+        // refuse unknown answer fields).
+        if let Some(r) = runtime {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT auth.worker_pool_runtime_report($1,$2::text::jsonb)",
+            )
+            .bind(&digest)
+            .bind(r["components"].to_string())
+            .fetch_one(&app.db)
+            .await?;
+            body["retiredRuntimes"] = retired_runtimes(&app.db).await?;
+        }
+        return Ok(Entity(body).into_response());
     }
     consume(&app.pools.pools, &format!("pool-jobs:{pool}"))?;
     let (status, lacks) = capabilities(version);

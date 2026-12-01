@@ -25,6 +25,8 @@ pub(super) struct Driver {
     sequence: u64,
     objects: HashMap<String, Value>,
     pub browser: String,
+    /// ADR-0204: the browser build as the browser itself reports it.
+    pub version: String,
 }
 
 impl Driver {
@@ -48,6 +50,7 @@ impl Driver {
             sequence: 0,
             objects: HashMap::new(),
             browser: String::new(),
+            version: String::new(),
         };
         let result = driver
             .call("", "initialize", json!({"sdkLanguage":"javascript"}), "")
@@ -63,6 +66,13 @@ impl Driver {
             )
             .await?;
         driver.browser = guid(&result, "browser")?.to_owned();
+        driver.version = driver
+            .objects
+            .get(&driver.browser)
+            .and_then(|b| b["version"].as_str())
+            .map(|v| v.chars().filter(|c| !c.is_control()).take(300).collect())
+            .filter(|v: &String| !v.is_empty())
+            .context("the browser did not report its version")?;
         driver.objects.clear();
         Ok(driver)
     }
@@ -103,6 +113,7 @@ impl Driver {
                 let state = match p["type"].as_str() {
                     Some("Playwright") => json!({"chromium": init["chromium"]}),
                     Some("Page") => json!({"mainFrame": init["mainFrame"]}),
+                    Some("Browser") => json!({"version": init["version"]}),
                     Some("Request") => {
                         json!(init["url"] == ORIGIN && init["isNavigationRequest"] == true)
                     }

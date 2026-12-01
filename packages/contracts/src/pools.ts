@@ -7,6 +7,11 @@ import {
   POOL_TOKEN_PATTERN,
 } from '@aicos/domain';
 import { Timestamp, Uuid } from './common.js';
+import {
+  RuntimeComponent,
+  RuntimeRetirementNotice,
+  WorkerRuntimeInventory,
+} from './runtime-inventory.js';
 
 /** ADR-0123: a reported private worker version against the required release. */
 export const PoolWorkerVersionStatus = z
@@ -111,6 +116,11 @@ export const WorkerPoolHeartbeat = z
     version: z
       .string()
       .regex(/^[A-Za-z0-9._@/+-]{1,100}$/, 'letters, digits and . _ @ / + - (1-100)'),
+    /** ADR-0204: what this host runs sandboxed jobs on, as its container engine reports it. */
+    runtime: z
+      .object({ components: z.array(RuntimeComponent).max(16) })
+      .strict()
+      .optional(),
   })
   .strict()
   .meta({ id: 'WorkerPoolHeartbeat' });
@@ -121,6 +131,11 @@ export const WorkerPoolHeartbeatResult = z
     tenantId: Uuid,
     taskQueue: z.string(),
     offlineAfterSeconds: z.number().int(),
+    /**
+     * ADR-0204: the runtime components the operator retired, sent only in answer to a heartbeat
+     * that reported `runtime`. The worker refuses to start a sandboxed job on any of them.
+     */
+    retiredRuntimes: z.array(RuntimeRetirementNotice).optional(),
   })
   .strict()
   .meta({ id: 'WorkerPoolHeartbeatResult' });
@@ -214,6 +229,8 @@ export const WorkerInstallation = z
     revokedAt: Timestamp.nullable(),
     /** Leases it still holds; after a revocation they are not renewed and run out as shown. */
     heldLeases: z.array(WorkerInstallationHeldLease),
+    /** ADR-0204: what it last reported it runs sandboxed jobs on; null: unknown inventory. */
+    runtimeInventory: WorkerRuntimeInventory.nullable(),
   })
   .strict()
   .meta({ id: 'WorkerInstallation' });
@@ -242,6 +259,11 @@ export const WorkerInstallationList = z
     enrollmentOpen: z.boolean(),
     accessVersion: z.number().int().positive(),
     items: z.array(WorkerInstallation),
+    /**
+     * ADR-0204: what the hosts using the shared pool token last reported; null: unknown
+     * inventory (no such host ever reported).
+     */
+    sharedTokenRuntimeInventory: WorkerRuntimeInventory.nullable(),
     /** The 20 most recent leases of the pool's jobs, newest first. */
     recentLeases: z.array(WorkerPoolLeaseHolder),
     /** Whether the reader may revoke installations and change the pool's access. */

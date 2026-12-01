@@ -30,7 +30,7 @@ impl NativePrototypeRenderer {
             .map_err(|_| Error::from_reason("invalid design tokens"))?;
         let views = self
             .0
-            .render(&html, &tokens)
+            .render(&html, &tokens, &[])
             .await
             .map_err(|e| Error::from_reason(e.to_string()))?;
         Ok(views

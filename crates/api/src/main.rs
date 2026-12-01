@@ -7,6 +7,7 @@ mod jobs;
 mod management;
 mod request;
 mod resources;
+mod runtime_retirement;
 mod tenants;
 mod trace_export;
 
@@ -70,6 +71,15 @@ async fn shutdown() {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // ADR-0204: operator commands on the migration role; they need no API configuration.
+    if let Some(command) = env::args().nth(1)
+        && matches!(command.as_str(), "retire-runtime" | "unretire-runtime")
+    {
+        let argv: Vec<String> = env::args().skip(2).collect();
+        let out = runtime_retirement::run(&command, &argv).await?;
+        println!("{}", serde_json::to_string(&out)?);
+        return Ok(());
+    }
     let port: u16 = env::var("API_PORT")
         .unwrap_or_else(|_| "4000".into())
         .parse()?;
@@ -477,6 +487,7 @@ async fn main() -> Result<()> {
         .merge(resources::review_questions::router())
         .merge(resources::task_coordinator::router())
         .merge(resources::company_admission::router())
+        .merge(resources::runtime_exposure::router())
         .merge(resources::run_reviews::router())
         .merge(resources::run_mandates::router())
         .merge(resources::monitor::router())

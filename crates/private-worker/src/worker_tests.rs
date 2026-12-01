@@ -104,6 +104,7 @@ async fn harness(renew: Renew) -> Harness {
             output_cap: None,
             runners: vec![],
             workspace_root: dir.path().into(),
+            retirements: Default::default(),
         }),
         reports: crate::reports::Reports {
             store: Arc::new(Store {

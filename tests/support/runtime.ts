@@ -96,6 +96,8 @@ export async function startTestWorker(
     repoFor?: (token: string) => RepositoryService;
     /** ADR-0136: a smaller private write-time publication limit. */
     poolWriteLimitBytes?: number;
+    /** Native workflows only: environment of a GitHub stand-in (githubRepositoryTransport). */
+    transportEnv?: Record<string, string>;
   } = {},
 ): Promise<TestWorker> {
   const wdb = createDb(pgUrl('aicos_worker', db.name), { max: 4 });
@@ -132,6 +134,7 @@ export async function startTestWorker(
         scriptedPlanning,
         scriptedRepository: Boolean(opts.repoFor),
         workerDatabaseUrl: pgUrl('aicos_worker', db.name),
+        ...(opts.transportEnv ? { transportEnv: opts.transportEnv } : {}),
         ...(opts.poolPickupSeconds ? { poolPickupSeconds: opts.poolPickupSeconds } : {}),
         envelopeKey: TEST_ENVELOPE_KEY,
         ...(modelFor.transport ? { modelTransport: modelFor.transport } : {}),

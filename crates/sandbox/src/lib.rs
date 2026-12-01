@@ -1,4 +1,5 @@
 pub mod report;
+pub mod runtime;
 
 use anyhow::{Context, Result, anyhow, ensure};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -22,6 +23,9 @@ pub struct Request {
     timeout_ms: Option<u64>,
     memory_mb: Option<u64>,
     cpus: Option<f64>,
+    /// ADR-0204: the OCI runtime the container engine must use (`--runtime`), when configured.
+    #[serde(default)]
+    runtime: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -82,6 +86,9 @@ impl Request {
             "invalid sandbox resource limit"
         );
         let cpus = cpu_count.to_string();
+        if let Some(r) = &self.runtime {
+            ensure!(runtime::valid_name(r), "invalid sandbox runtime");
+        }
         let mut args = [
             "run",
             "--rm",
@@ -113,6 +120,9 @@ impl Request {
         ]
         .map(str::to_owned)
         .to_vec();
+        if let Some(r) = &self.runtime {
+            args.extend(["--runtime".into(), r.clone()]);
+        }
         for (k, v) in &self.env {
             ensure!(
                 k.starts_with(|c: char| c.is_ascii_uppercase())
@@ -136,7 +146,7 @@ impl Request {
     }
 }
 
-fn docker() -> Command {
+pub(crate) fn docker() -> Command {
     let mut command = Command::new("docker");
     command
         .env_clear()
@@ -280,6 +290,12 @@ mod tests {
         req.env.insert("INVALID-NAME".into(), "x".into());
         assert!(req.docker_args("sandbox").is_err());
         req.env.clear();
+        req.runtime = Some("runsc".into());
+        let args = req.docker_args("sandbox").unwrap();
+        assert!(args.windows(2).any(|w| w == ["--runtime", "runsc"]));
+        req.runtime = Some("runsc --privileged".into());
+        assert!(req.docker_args("sandbox").is_err());
+        req.runtime = None;
         req.image = "node:latest".into();
         assert!(req.docker_args("sandbox").is_err());
     }

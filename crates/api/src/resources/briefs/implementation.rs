@@ -163,7 +163,8 @@ async fn create(app: &App, id: &RequestId, key: &str, req: Request) -> Result<Re
     }
     let plan = plan(&mut ctx.tx, &brief, pull).await?;
     ctx.tx.commit().await?;
-    let comparison = match app.renderer.render(html, &plan.tokens).await {
+    let retired = evidence::retired_browsers(app).await?;
+    let comparison = match app.renderer.render(html, &plan.tokens, &retired).await {
         Ok(views) => tokio::task::spawn_blocking(move || {
             let comparison = compare(&plan, views);
             (plan, comparison)
@@ -217,6 +218,10 @@ async fn create(app: &App, id: &RequestId, key: &str, req: Request) -> Result<Re
             )
         }
     };
+    let renderer = match comparisons.first() {
+        Some(c) => format!("{}+chromium-{}", *evidence::RENDERER_ID, c.view.browser),
+        None => evidence::RENDERER_ID.clone(),
+    };
     let deviation = comparisons.iter().map(|v| v.deviation).reduce(f64::max);
     let new_blocking = failure.is_none().then(|| {
         comparisons
@@ -241,7 +246,7 @@ async fn create(app: &App, id: &RequestId, key: &str, req: Request) -> Result<Re
         (tenant_id,company_id,brief_id,concept_id,pull_request_id,html_artifact_id,design_system_version_id,head_sha,status,deviation_score,threshold,new_blocking_a11y,failure_reason,renderer,requested_by)
         VALUES ($1::text::uuid,$2::text::uuid,$3::text::uuid,$4::text::uuid,$5::text::uuid,$6::text::uuid,$7::text::uuid,$8,$9,$10,$11,$12,$13,$14,$15::text::uuid)
         RETURNING id::text").bind(&ctx.tenant).bind(&plan.company).bind(&brief).bind(&plan.concept).bind(pull).bind(artifact).bind(&plan.version)
-        .bind(&plan.head).bind(status).bind(deviation).bind(plan.threshold).bind(new_blocking).bind(failure).bind(evidence::RENDERER_ID.as_str()).bind(&ctx.user).fetch_one(&mut *tx).await?;
+        .bind(&plan.head).bind(status).bind(deviation).bind(plan.threshold).bind(new_blocking).bind(failure).bind(&renderer).bind(&ctx.user).fetch_one(&mut *tx).await?;
     for c in comparisons {
         let v = c.view;
         let shot = evidence::artifact(

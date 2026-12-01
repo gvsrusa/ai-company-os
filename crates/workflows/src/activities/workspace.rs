@@ -510,7 +510,8 @@ impl RunActivities {
             rejected("BaselineUnavailable",if pin.get("startsFrom").is_some(){format!("the base commit {prefix} of the attempt this run starts from could not be prepared ({why}); no model was called. Start a clean run instead")}else{format!("the tested baseline {prefix} could not be prepared ({why}); no model was called. Start again without the tested baseline, or check the current head")})
         })?;
         let path = dir(&scope);
-        state::materialize(&path, &base, &tar, &[], None, None).map_err(provider)?;
+        // ADR-0204: the verified manifest of the files the base archive installed.
+        let manifest = state::materialize(&path, &base, &tar, &[], None, None).map_err(provider)?;
         state::cache(&path, &base, &tar).map_err(provider)?;
         let count = filesystem::files(&path, ".", usize::MAX)
             .map_err(provider)?
@@ -519,7 +520,7 @@ impl RunActivities {
             "sha256:{}",
             hex::encode(ring::digest::digest(&ring::digest::SHA256, &tar))
         );
-        let mut payload = json!({"baseSha":base,"defaultBranch":branch,"files":count,"tarballSha256":digest,"branch":format!("aicos/run-{}",scope.run_id)});
+        let mut payload = json!({"baseSha":base,"defaultBranch":branch,"files":count,"tarballSha256":digest,"manifestSha256":manifest.digest,"branch":format!("aicos/run-{}",scope.run_id)});
         if let Some(o) = cont.as_object_mut() {
             o.remove("repositoryId");
             payload["continuation"] = cont;

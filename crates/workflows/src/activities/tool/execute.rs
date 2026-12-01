@@ -1,7 +1,7 @@
 use super::super::{
     RunActivities, Tx, catalog, pool_compat,
     publication::report,
-    rejected,
+    rejected, runtime_inventory,
     workspace::{self, s},
 };
 use super::{
@@ -183,11 +183,27 @@ impl Call<'_> {
         }
         let dir = workspace::dir(self.scope);
         let result = if self.name == "run_tests" {
+            // ADR-0204: a retired component refuses the job before any container starts.
+            let retired = runtime_inventory::retirements(tx).await?;
             let cancel = CancellationToken::new();
-            let sandbox = aicos_worker_execution::worktree::sandbox(&dir, &profile, &cancel);
+            let sandbox =
+                aicos_worker_execution::worktree::sandbox(&dir, &profile, &cancel, &retired);
             tokio::pin!(sandbox);
             let report = tokio::select! {r=&mut sandbox=>r,_=ctx.cancelled()=>{cancel.cancel();let _=sandbox.await;return Err(ActivityError::cancelled().into())}};
-            json!({"status":"tested","sandbox":report.map_err(|e|ToolError::input(e.message))?})
+            let report = report.map_err(|e| ToolError::input(e.message))?;
+            if let Some(refusal) = runtime_inventory::record(
+                tx,
+                self.scope,
+                self.company(),
+                self.seq,
+                "platform",
+                &report,
+            )
+            .await?
+            {
+                return Err(ToolError::input(refusal));
+            }
+            json!({"status":"tested","sandbox":report})
         } else {
             aicos_worker_execution::actions::run(&dir, &payload)
                 .map_err(|e| ToolError::input(e.message))?
@@ -201,6 +217,20 @@ impl Call<'_> {
             .unwrap_or_default();
         let writes = workspace::writes(tx, self.scope, true).await?;
         let profile = report::profile(&self.run["test_profile"]);
+        if self.name == "run_tests"
+            && result["status"] == "tested"
+            && let Some(refusal) = runtime_inventory::record(
+                tx,
+                self.scope,
+                self.company(),
+                self.seq,
+                "pool",
+                &result["sandbox"],
+            )
+            .await?
+        {
+            return Err(ToolError::input(refusal));
+        }
         Ok(Response::Output(
             Record {
                 scope: self.scope,

@@ -98,8 +98,28 @@ impl<'a> Repository<'a> {
             .headers()
             .get("x-ratelimit-remaining")
             .is_some_and(|s| s == "0");
+        // ADR-0204: a download (an archive in particular) is never buffered past the
+        // compressed-archive ceiling, whatever Content-Length claims.
+        let max = aicos_workspace::archive::Limits::default().compressed_bytes;
+        let read = async {
+            let mut res = res;
+            let mut out = Vec::new();
+            while let Some(chunk) = res.chunk().await? {
+                if (out.len() + chunk.len()) as u64 > max {
+                    return Ok(None);
+                }
+                out.extend_from_slice(&chunk);
+            }
+            Ok::<_, reqwest::Error>(Some(out))
+        };
         let bytes = tokio::select! {biased;_=self.cancel.cancelled()=>return Err(JobError::new("PoolJobFailed","the lease ended")),
-        r=res.bytes()=>r.map_err(|_|JobError::provider("GitHub unreachable (TypeError)",true))?};
+        r=read=>r.map_err(|_|JobError::provider("GitHub unreachable (TypeError)",true))?};
+        let Some(bytes) = bytes else {
+            return Err(JobError::new(
+                "RepositoryNotReady",
+                format!("the repository archive is larger than {max} bytes (archive_too_large)"),
+            ));
+        };
         if !status.is_success() {
             let detail = serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| {
                 v["message"]
@@ -121,7 +141,7 @@ impl<'a> Repository<'a> {
                     || status == StatusCode::FORBIDDEN && limited,
             ));
         }
-        Ok(bytes.to_vec())
+        Ok(bytes)
     }
     pub async fn json(
         &self,

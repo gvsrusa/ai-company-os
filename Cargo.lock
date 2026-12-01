@@ -45,6 +45,7 @@ dependencies = [
  "aicos-postgres",
  "aicos-push",
  "aicos-render",
+ "aicos-sandbox",
  "aicos-stop-reports",
  "aicos-temporal",
  "aicos-vault",
@@ -223,6 +224,7 @@ dependencies = [
 name = "aicos-private-worker"
 version = "0.1.0"
 dependencies = [
+ "aicos-sandbox",
  "aicos-stop-reports",
  "aicos-worker-execution",
  "anyhow",

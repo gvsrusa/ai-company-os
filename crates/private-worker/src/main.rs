@@ -76,6 +76,7 @@ async fn main() -> Result<()> {
         output_cap: config.output_cap,
         runners: config.runners.clone(),
         workspace_root: std::env::temp_dir().join("aicos-workspaces"),
+        retirements: Arc::new(std::sync::Mutex::new(identity.retired_runtimes.clone())),
     });
     let reports = reports::Reports {
         store: Arc::new(Store {
@@ -104,8 +105,16 @@ async fn main() -> Result<()> {
         async move {
             loop {
                 tokio::select! {_=worker.leasing.cancelled()=>return,_=tokio::time::sleep(worker.api.config.heartbeat)=>{}}
-                if worker.api.heartbeat().await.is_err() {
-                    log::warn!("heartbeat failed; will retry");
+                match worker.api.heartbeat().await {
+                    // ADR-0204: the latest retirements apply to every job started from now on.
+                    Ok(identity) => {
+                        *worker
+                            .executor
+                            .retirements
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner()) = identity.retired_runtimes;
+                    }
+                    Err(_) => log::warn!("heartbeat failed; will retry"),
                 }
             }
         }

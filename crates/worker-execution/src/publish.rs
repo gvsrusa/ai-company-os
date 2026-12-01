@@ -214,7 +214,7 @@ pub async fn run(
             Some(b) => b,
             None => repo.archive(base).await?,
         };
-        state::extract(&bytes, &working)?;
+        state::extract(&bytes, &working, Some(cancel))?;
         for f in &files {
             let p = f["path"].as_str().unwrap();
             let prior = fs::revision(&working, p, true)?;
@@ -274,7 +274,7 @@ pub async fn run(
     }
     let runner = profile["runner"].as_str().unwrap();
     let result = if e.runners.iter().any(|n| n == runner) {
-        sandbox(&working, profile, cancel).await?
+        sandbox(&working, profile, cancel, &e.retired()).await?
     } else {
         Value::Null
     };

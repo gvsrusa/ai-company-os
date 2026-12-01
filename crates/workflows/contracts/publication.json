@@ -53,6 +53,45 @@
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 100000000
+                },
+                "runtime": {
+                  "type": "object",
+                  "properties": {
+                    "components": {
+                      "maxItems": 16,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "sandbox_image",
+                              "test_runner",
+                              "container_engine",
+                              "container_runtime",
+                              "host_kernel",
+                              "browser"
+                            ]
+                          },
+                          "version": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 300
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "version"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "components"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "required": [
@@ -194,6 +233,45 @@
               "type": "integer",
               "minimum": 0,
               "maximum": 100000000
+            },
+            "runtime": {
+              "type": "object",
+              "properties": {
+                "components": {
+                  "maxItems": 16,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "sandbox_image",
+                          "test_runner",
+                          "container_engine",
+                          "container_runtime",
+                          "host_kernel",
+                          "browser"
+                        ]
+                      },
+                      "version": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 300
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "version"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "components"
+              ],
+              "additionalProperties": false
             }
           },
           "required": [
@@ -287,6 +365,45 @@
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 100000000
+                },
+                "runtime": {
+                  "type": "object",
+                  "properties": {
+                    "components": {
+                      "maxItems": 16,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "sandbox_image",
+                              "test_runner",
+                              "container_engine",
+                              "container_runtime",
+                              "host_kernel",
+                              "browser"
+                            ]
+                          },
+                          "version": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 300
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "version"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "components"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "required": [
@@ -403,6 +520,45 @@
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 100000000
+                },
+                "runtime": {
+                  "type": "object",
+                  "properties": {
+                    "components": {
+                      "maxItems": 16,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "sandbox_image",
+                              "test_runner",
+                              "container_engine",
+                              "container_runtime",
+                              "host_kernel",
+                              "browser"
+                            ]
+                          },
+                          "version": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 300
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "version"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "components"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "required": [

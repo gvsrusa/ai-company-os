@@ -53,6 +53,7 @@ import {
 } from './pool-attempts.js';
 import { RunPoolTimeline } from './pool-timeline.js';
 import { RunTrace } from './run-trace.js';
+import { RuntimeExposure, RuntimeExposureQuery } from './runtime-inventory.js';
 import {
   FileWriteSearchPage,
   FileWriteSearchQuery,
@@ -804,6 +805,8 @@ export const API_ROUTES = [
   ['get', '/v1/companies/:companyId/runnable-blockers'],
   ['get', '/v1/projects/:projectId/timeline'],
   ['get', '/v1/companies/:companyId/changes'],
+  // ADR-0204: the company's runs that executed one runtime component (for an operator's retirement).
+  ['get', '/v1/companies/:companyId/runtime-exposure'],
   ['post', '/v1/companies/:companyId/changes/reviews'],
   ['post', '/v1/projects/:projectId/requirements'],
   ['get', '/v1/projects/:projectId/requirements'],
@@ -1435,6 +1438,9 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/companies/{companyId}/changes': {
         get: tenantGet({ companyId: Uuid }, ChangesPage, ChangesQuery),
+      },
+      '/v1/companies/{companyId}/runtime-exposure': {
+        get: tenantGet({ companyId: Uuid }, RuntimeExposure, RuntimeExposureQuery),
       },
       '/v1/companies/{companyId}/changes/reviews': {
         post: tenantPost({ companyId: Uuid }, ChangeReviewCreate, ChangeReviewResult),

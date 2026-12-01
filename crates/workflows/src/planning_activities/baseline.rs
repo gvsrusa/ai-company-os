@@ -58,6 +58,8 @@ async fn platform(
     )
     .await?
     .map_err(|error| rejected("SecretUnavailable", error))?;
+    // ADR-0204: a retired component refuses the check before any container starts.
+    let retired = crate::hosted::runtime_inventory::retirements(&mut tx).await?;
     tx.commit().await?;
     let mutations = Mutations::default();
     let repo = Repository::new(
@@ -86,8 +88,9 @@ async fn platform(
         .prefix("baseline-")
         .tempdir_in(root)?;
     let work = tmp.path().join("source");
-    state::extract(&tar, &work).map_err(|e| rejected("RepositoryNotReady", e.message))?;
-    worktree::sandbox(&work, profile, cancel)
+    state::extract(&tar, &work, Some(cancel))
+        .map_err(|e| rejected("RepositoryNotReady", e.message))?;
+    worktree::sandbox(&work, profile, cancel, &retired)
         .await
         .map_err(|e| rejected("BaselineCheckFailed", e.message))
 }

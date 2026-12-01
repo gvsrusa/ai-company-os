@@ -250,7 +250,9 @@ const INSTALLATIONS: &str = r#"SELECT i.id::text, i.pool_id::text, i.status, i.v
     to_char(i.revoked_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS revoked,
     to_char((SELECT max(c.expires_at) FROM worker_installation_credentials c
              WHERE c.tenant_id=i.tenant_id AND c.installation_id=i.id AND c.expires_at>now())
-            AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS credential
+            AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS credential,
+    i.runtime_inventory::text AS runtime_inventory,
+    to_char(i.runtime_inventory_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS inventory_at
     FROM worker_installations i WHERE i.pool_id=$1::text::uuid AND ($2::text IS NULL OR i.id=$2::text::uuid)
     ORDER BY i.created_at, i.id LIMIT 200"#;
 const HELD: &str = r#"SELECT installation_id::text AS installation, id::text AS job, attempts,
@@ -263,7 +265,40 @@ const ATTEMPTS: &str = r#"SELECT job_id::text AS job, attempt, installation_id::
     to_char(leased_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS leased
     FROM pool_job_attempts WHERE pool_id=$1::text::uuid ORDER BY leased_at DESC, job_id, attempt LIMIT 20"#;
 
+/// ADR-0204: the retirements in force, as (kind, version) pairs.
+async fn retired(tx: &mut Tx) -> Result<Vec<(String, String)>, Problem> {
+    Ok(
+        sqlx::query_as("SELECT kind, version FROM runtime_retirements WHERE unretired_at IS NULL")
+            .fetch_all(&mut **tx)
+            .await?,
+    )
+}
+
+/// ADR-0204: what a private host last reported it executes sandboxed jobs on, each component
+/// marked when retired; `null` when it never reported (unknown inventory).
+fn inventory(components: Option<Value>, at: Option<&str>, retired: &[(String, String)]) -> Value {
+    let (Some(Value::Array(list)), Some(at)) = (components, at) else {
+        return Value::Null;
+    };
+    let components: Vec<Value> = list
+        .iter()
+        .map(|c| {
+            let (kind, version) = (
+                c["kind"].as_str().unwrap_or_default(),
+                c["version"].as_str().unwrap_or_default(),
+            );
+            json!({
+                "kind": kind,
+                "version": version,
+                "retired": retired.iter().any(|(k, v)| k == kind && v == version),
+            })
+        })
+        .collect();
+    json!({"reportedAt": at, "components": components})
+}
+
 async fn installations(tx: &mut Tx, pool: &str, one: Option<&str>) -> Result<Vec<Value>, Problem> {
+    let retired = retired(tx).await?;
     let mut held: HashMap<String, Vec<Value>> = HashMap::new();
     for r in sqlx::query(HELD)
         .bind(pool)
@@ -304,6 +339,11 @@ async fn installations(tx: &mut Tx, pool: &str, one: Option<&str>) -> Result<Vec
                 // Leases it still holds: they run out at the time shown (no new renewals), and
                 // the job is offered again to another worker of the pool.
                 "heldLeases": held.remove(id).unwrap_or_default(),
+                "runtimeInventory": inventory(
+                    r.try_get::<Option<&str>,_>("runtime_inventory")?.and_then(|s| serde_json::from_str(s).ok()),
+                    r.try_get::<Option<&str>,_>("inventory_at")?,
+                    &retired,
+                ),
             }))
         })
         .collect()
@@ -314,7 +354,10 @@ async fn access(tx: &mut Tx, pool: &str, lock: bool) -> Result<sqlx::postgres::P
     let sql = if lock {
         "SELECT status, company_id::text, shared_token_jobs, enrollment_open, access_version FROM worker_pools WHERE id=$1::text::uuid FOR UPDATE"
     } else {
-        "SELECT status, company_id::text, shared_token_jobs, enrollment_open, access_version FROM worker_pools WHERE id=$1::text::uuid"
+        r#"SELECT status, company_id::text, shared_token_jobs, enrollment_open, access_version,
+            runtime_inventory::text AS runtime_inventory,
+            to_char(runtime_inventory_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS inventory_at
+            FROM worker_pools WHERE id=$1::text::uuid"#
     };
     sqlx::query(sql)
         .bind(pool)
@@ -358,6 +401,12 @@ pub(super) async fn list(
             "enrollmentOpen": row.try_get::<bool,_>("enrollment_open")?,
             "accessVersion": row.try_get::<i32,_>("access_version")?,
             "items": items,
+            // ADR-0204: what the hosts using the shared pool token last reported (null: never).
+            "sharedTokenRuntimeInventory": inventory(
+                row.try_get::<Option<&str>,_>("runtime_inventory")?.and_then(|s| serde_json::from_str(s).ok()),
+                row.try_get::<Option<&str>,_>("inventory_at")?,
+                &retired(&mut ctx.tx).await?,
+            ),
             "recentLeases": recent,
             "changePermitted": aicos_authz::can(&ctx.role, "policy.manage"),
         });

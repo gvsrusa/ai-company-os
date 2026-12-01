@@ -91,9 +91,18 @@ pub struct Executor {
     pub output_cap: Option<u64>,
     pub runners: Vec<String>,
     pub workspace_root: PathBuf,
+    /// ADR-0204: the runtime components retired by the operator, as last distributed to this
+    /// process (the private worker refreshes it with each heartbeat).
+    pub retirements: Arc<Mutex<Vec<aicos_sandbox::runtime::Retirement>>>,
 }
 
 impl Executor {
+    pub fn retired(&self) -> Vec<aicos_sandbox::runtime::Retirement> {
+        self.retirements
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
     pub async fn execute(
         &self,
         kind: &str,

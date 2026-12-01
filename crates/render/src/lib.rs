@@ -31,6 +31,8 @@ pub struct Render {
     pub critical: u32,
     pub serious: u32,
     pub css_vars: BTreeMap<String, String>,
+    /// ADR-0204: the browser build that rendered this view.
+    pub browser: String,
 }
 
 pub struct Renderer {
@@ -58,7 +60,14 @@ impl Renderer {
         }
     }
 
-    pub async fn render(&self, html: &str, tokens: &[Token]) -> Result<Vec<Render>> {
+    /// Render `html` at each viewport. `retired` lists browser versions the operator retired,
+    /// with the reason: a browser that reports one of them renders nothing (ADR-0204).
+    pub async fn render(
+        &self,
+        html: &str,
+        tokens: &[Token],
+        retired: &[(String, String)],
+    ) -> Result<Vec<Render>> {
         for t in tokens {
             let key = t.name.strip_prefix("--").unwrap_or("");
             let safe = (1..=250).contains(&key.len())
@@ -85,6 +94,10 @@ impl Renderer {
             Some(driver) => driver,
             None => Driver::launch(&self.node, &self.script).await?,
         };
+        if let Some((version, reason)) = retired.iter().find(|(v, _)| *v == driver.version) {
+            *guard = Some(driver);
+            bail!("runtime_retired: browser {version} is retired ({reason}); nothing was rendered");
+        }
         let mut renders = Vec::new();
         for (viewport, width, height) in [("desktop", 1440, 900), ("narrow", 390, 844)] {
             match render_viewport(&mut driver, html, tokens, axe, viewport, width, height).await {
@@ -210,6 +223,7 @@ async fn render_viewport(
     driver.call(context, "close", json!({}), html).await?;
     driver.clear_context();
     Ok(Render {
+        browser: driver.version.clone(),
         viewport,
         width,
         height,

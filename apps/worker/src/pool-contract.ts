@@ -1,5 +1,6 @@
 import { sandboxTestOutcome } from '@aicos/backend-native';
 import { z } from 'zod';
+import { RUNTIME_COMPONENT_KINDS } from '@aicos/contracts';
 import {
   MAX_OUTPUT_TOKENS_PER_CALL,
   POOL_MODEL_MAX_MESSAGES,
@@ -281,6 +282,22 @@ export const PoolSandboxResult = z
     stderr: Text(200_000),
     timedOut: z.boolean(),
     durationMs: Count,
+    /** ADR-0204: what executed it, as a native private worker's container engine reported. */
+    runtime: z
+      .object({
+        components: z
+          .array(
+            z
+              .object({
+                kind: z.enum(RUNTIME_COMPONENT_KINDS),
+                version: z.string().min(1).max(300),
+              })
+              .strict(),
+          )
+          .max(16),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 export type PoolSandboxResult = z.infer<typeof PoolSandboxResult>;

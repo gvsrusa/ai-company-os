@@ -167,17 +167,18 @@ impl Task for ArchiveTask {
 
     fn compute(&mut self) -> Result<Self::Output> {
         let result = match &self.destination {
-            Some(path) => aicos_workspace::archive::extract(&self.bytes, path, self.mask),
+            Some(path) => {
+                aicos_workspace::archive::extract(&self.bytes, path, self.mask).map(|_| ())
+            }
             None => aicos_workspace::archive::validate(&self.bytes),
         };
         match result {
             Ok(()) => Ok(None),
-            Err(aicos_workspace::archive::ArchiveError::Refused(detail)) => {
-                Ok(Some(detail.to_owned()))
-            }
             Err(aicos_workspace::archive::ArchiveError::Io(e)) => {
                 Err(Error::from_reason(format!("tar failed: {e}")))
             }
+            // ADR-0204: limits, links, special files and interruptions are refusals.
+            Err(refusal) => Ok(Some(refusal.message())),
         }
     }
 

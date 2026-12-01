@@ -1,4 +1,5 @@
 use crate::{Executor, JobError, Mutations, repository::Repository};
+use aicos_sandbox::runtime::Retirement;
 use serde_json::{Value, json};
 use std::{path::Path, sync::LazyLock};
 use tokio_util::sync::CancellationToken;
@@ -10,10 +11,67 @@ static RUNNERS: LazyLock<Value> = LazyLock::new(|| {
     .expect("runner specifications")
 });
 
+/// ADR-0204: the OCI runtime the deployment requires for sandboxed jobs (`SANDBOX_RUNTIME`).
+fn configured_runtime() -> Result<Option<String>, JobError> {
+    match std::env::var("SANDBOX_RUNTIME") {
+        Ok(r) if r.is_empty() => Ok(None),
+        Ok(r) if aicos_sandbox::runtime::valid_name(&r) => Ok(Some(r)),
+        Ok(_) => Err(JobError::new(
+            "PoolJobFailed",
+            "runtime_unavailable: SANDBOX_RUNTIME is not a valid runtime name; no container was started",
+        )),
+        Err(_) => Ok(None),
+    }
+}
+
+/// ADR-0204: the components this host would run each offered test runner on, as the container
+/// engine reports them (empty when the engine is unavailable or refuses the configured runtime).
+pub async fn host_components(runners: &[String]) -> Vec<aicos_sandbox::runtime::Component> {
+    let Ok(runtime) = configured_runtime() else {
+        return Vec::new();
+    };
+    let Ok(info) = aicos_sandbox::runtime::engine().await else {
+        return Vec::new();
+    };
+    let mut out: Vec<aicos_sandbox::runtime::Component> = Vec::new();
+    for runner in runners {
+        let Some(image) = RUNNERS[runner.as_str()]["image"].as_str() else {
+            continue;
+        };
+        let Ok(found) =
+            aicos_sandbox::runtime::components(&info, image, runner, runtime.as_deref())
+        else {
+            return Vec::new();
+        };
+        for c in found {
+            if !out.contains(&c) {
+                out.push(c);
+            }
+        }
+    }
+    out.truncate(16);
+    out
+}
+
+/// Run the profile's test runner in the sandbox. Before any container is created, the
+/// components that would execute it are taken from the container engine itself; a configured
+/// runtime the engine does not offer, or a retired component, refuses the job (non-retryable).
+/// The result carries those components (`runtime.components`).
 pub async fn sandbox(
     dir: &Path,
     profile: &Value,
     cancel: &CancellationToken,
+    retired: &[Retirement],
+) -> Result<Value, JobError> {
+    sandbox_on(dir, profile, cancel, retired, configured_runtime()?).await
+}
+
+async fn sandbox_on(
+    dir: &Path,
+    profile: &Value,
+    cancel: &CancellationToken,
+    retired: &[Retirement],
+    runtime: Option<String>,
 ) -> Result<Value, JobError> {
     let name = profile["runner"].as_str().unwrap_or("node_test");
     let spec = RUNNERS
@@ -23,7 +81,28 @@ pub async fn sandbox(
     if !(30..=150).contains(&seconds) {
         return Err(JobError::invalid("invalid test timeout"));
     }
-    let req=serde_json::from_value(json!({"workspaceDir":dir,"argv":spec["argv"],"image":spec["image"],"env":spec["env"],"timeoutMs":seconds*1000})).map_err(|_|JobError::invalid("invalid test profile"))?;
+    if cancel.is_cancelled() {
+        return Err(JobError::new("PoolJobFailed", "the lease ended"));
+    }
+    let info = tokio::select! {biased;
+        _=cancel.cancelled()=>return Err(JobError::new("PoolJobFailed","the lease ended")),
+        v=aicos_sandbox::runtime::engine()=>v,
+    }
+    .map_err(|e| JobError {
+        kind: "PoolJobFailed",
+        message: e.to_string(),
+        retryable: true,
+    })?;
+    let image = spec["image"].as_str().unwrap_or_default();
+    let components = aicos_sandbox::runtime::components(&info, image, name, runtime.as_deref())
+        .map_err(|r| JobError::new("PoolJobFailed", r.message()))?;
+    if let Some(r) = aicos_sandbox::runtime::retired(&components, retired) {
+        return Err(JobError::new(
+            "PoolJobFailed",
+            aicos_sandbox::runtime::Refusal::Retired(r.clone()).message(),
+        ));
+    }
+    let req=serde_json::from_value(json!({"workspaceDir":dir,"argv":spec["argv"],"image":spec["image"],"env":spec["env"],"timeoutMs":seconds*1000,"runtime":runtime})).map_err(|_|JobError::invalid("invalid test profile"))?;
     let (stop, recv) = tokio::sync::oneshot::channel();
     let mut run = tokio::spawn(aicos_sandbox::run(req, recv));
     let result =
@@ -35,6 +114,7 @@ pub async fn sandbox(
         return Err(JobError::new("PoolJobFailed", "the lease ended"));
     }
     out.as_object_mut().unwrap().remove("status");
+    out["runtime"] = json!({"components": components});
     Ok(out)
 }
 
@@ -94,16 +174,8 @@ pub async fn execute(
                 .prefix("baseline-")
                 .tempdir_in(&e.workspace_root)?;
             let dir = tmp.path().join("source");
-            aicos_workspace::archive::extract(&bytes, &dir, 0o022).map_err(|e| {
-                JobError::new(
-                    "RepositoryNotReady",
-                    match e {
-                        aicos_workspace::archive::ArchiveError::Refused(s) => s.to_owned(),
-                        aicos_workspace::archive::ArchiveError::Io(e) => e.to_string(),
-                    },
-                )
-            })?;
-            let sandbox = sandbox(&dir, profile, cancel).await?;
+            crate::state::extract(&bytes, &dir, Some(cancel))?;
+            let sandbox = sandbox(&dir, profile, cancel, &e.retired()).await?;
             Ok(
                 json!({"status":"tested","sandbox":sandbox,"tarballSha256":aicos_workspace::revision(&bytes)}),
             )
@@ -210,7 +282,9 @@ pub async fn execute(
                 if !e.runners.iter().any(|n| p["runner"] == n.as_str()) {
                     return Ok(json!({"status":"unsupported","runner":p["runner"]}));
                 }
-                return Ok(json!({"status":"tested","sandbox":sandbox(&dir,p,cancel).await?}));
+                return Ok(
+                    json!({"status":"tested","sandbox":sandbox(&dir,p,cancel,&e.retired()).await?}),
+                );
             }
             match crate::actions::run(&dir, input) {
                 Err(err) if err.kind == "WorkspacePathError" => {
@@ -220,5 +294,98 @@ pub async fn execute(
             }
         }
         _ => Err(JobError::invalid("unknown private activity")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn docker_up() -> bool {
+        std::process::Command::new("docker")
+            .arg("info")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+    fn workspace() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("ok.test.mjs"),
+            "import test from 'node:test';\ntest('ok', () => {});\n",
+        )
+        .unwrap();
+        dir
+    }
+    const PROFILE: &str = r#"{"runner":"node_test","timeoutSeconds":60}"#;
+
+    /// ADR-0204: refusals happen before any container is created; a real run reports what
+    /// executed it as the container engine describes itself.
+    #[tokio::test]
+    async fn refuses_retired_and_unavailable_runtimes_and_reports_what_ran() {
+        if !docker_up() {
+            eprintln!("docker unavailable; skipped");
+            return;
+        }
+        let dir = workspace();
+        let profile: Value = serde_json::from_str(PROFILE).unwrap();
+        let cancel = CancellationToken::new();
+        let image = RUNNERS["node_test"]["image"].as_str().unwrap();
+        let started = std::time::Instant::now();
+        let e = sandbox_on(
+            dir.path(),
+            &profile,
+            &cancel,
+            &[],
+            Some("aicos-no-such-runtime".into()),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            e.message.starts_with("runtime_unavailable:"),
+            "{}",
+            e.message
+        );
+        assert!(!e.retryable);
+        let retired = [Retirement {
+            kind: "sandbox_image".into(),
+            version: image.into(),
+            reason: "test retirement".into(),
+        }];
+        let e = sandbox_on(dir.path(), &profile, &cancel, &retired, None)
+            .await
+            .unwrap_err();
+        assert!(
+            e.message
+                .starts_with("runtime_retired: sandbox_image node:22-trixie-slim@sha256:"),
+            "{}",
+            e.message
+        );
+        assert!(e.message.ends_with("no container was started"));
+        assert!(!e.retryable);
+        // Neither refusal waited for a container.
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        let out = sandbox_on(dir.path(), &profile, &cancel, &[], None)
+            .await
+            .unwrap_or_else(|e| panic!("{}", e.message));
+        assert_eq!(out["exitCode"], 0, "{out}");
+        let kinds: Vec<&str> = out["runtime"]["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "sandbox_image",
+                "test_runner",
+                "container_engine",
+                "container_runtime",
+                "host_kernel"
+            ]
+        );
+        assert_eq!(out["runtime"]["components"][0]["version"], image);
     }
 }

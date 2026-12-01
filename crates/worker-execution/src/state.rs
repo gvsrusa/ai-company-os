@@ -6,6 +6,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
+use tokio_util::sync::CancellationToken;
 
 pub fn initial(base: &str) -> String {
     revision(format!("workspace {base}\n").as_bytes())
@@ -64,16 +65,33 @@ pub fn pending(dir: &Path, state: &str, path: &str, v: &Value) -> Result<(), Job
     let after = next(state, path, sha.as_deref());
     record(dir, state, json!({"path":path,"sha256":sha,"state":after}))
 }
-pub fn extract(bytes: &[u8], to: &Path) -> Result<(), JobError> {
-    aicos_workspace::archive::extract(bytes, to, 0o022).map_err(|e| {
-        JobError::new(
+/// ADR-0204: bounded extraction. A refusal (limit, link, special file, timeout or
+/// cancellation) is `RepositoryNotReady` with the archive's stable code; nothing is installed.
+pub fn extract(
+    bytes: &[u8],
+    to: &Path,
+    cancel: Option<&CancellationToken>,
+) -> Result<aicos_workspace::archive::Manifest, JobError> {
+    let cancelled = || cancel.is_some_and(CancellationToken::is_cancelled);
+    aicos_workspace::archive::extract_with(
+        bytes,
+        to,
+        0o022,
+        &aicos_workspace::archive::Limits::default(),
+        &cancelled,
+    )
+    .map_err(archive_error)
+}
+pub fn archive_error(e: aicos_workspace::archive::ArchiveError) -> JobError {
+    use aicos_workspace::archive::ArchiveError;
+    match e {
+        ArchiveError::Interrupted => JobError::new("PoolJobFailed", "the lease ended"),
+        ArchiveError::Io(e) => JobError::new("RepositoryNotReady", e.to_string()),
+        refusal => JobError::new(
             "RepositoryNotReady",
-            match e {
-                aicos_workspace::archive::ArchiveError::Refused(s) => s.to_owned(),
-                aicos_workspace::archive::ArchiveError::Io(e) => e.to_string(),
-            },
-        )
-    })
+            format!("{} ({})", refusal.message(), refusal.code()),
+        ),
+    }
 }
 pub fn cache(dir: &Path, base: &str, bytes: &[u8]) -> Result<(), JobError> {
     atomic(&sibling(dir, &format!(".base-{base}.tgz")), bytes)
@@ -143,7 +161,7 @@ pub fn materialize(
     ops: &[Value],
     compact: Option<(&str, &Value)>,
     expected: Option<&str>,
-) -> Result<(), JobError> {
+) -> Result<aicos_workspace::archive::Manifest, JobError> {
     if let Some((state, m)) = compact {
         validate_manifest(base, state, m, ops).map_err(normalize_error)?
     }
@@ -153,7 +171,7 @@ pub fn materialize(
         .prefix(".build-")
         .tempdir_in(parent)?;
     let fresh = tmp.path().join("source");
-    extract(archive, &fresh)?;
+    let manifest = extract(archive, &fresh, None)?;
     let mut state = initial(base);
     for f in ops {
         let path = ws::normalized(f["path"].as_str().unwrap_or_default(), false)
@@ -194,5 +212,6 @@ pub fn materialize(
         fs::remove_dir_all(dir)?
     }
     fs::rename(fresh, dir)?;
-    record(dir, &state, Value::Null)
+    record(dir, &state, Value::Null)?;
+    Ok(manifest)
 }

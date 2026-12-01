@@ -306,6 +306,24 @@ impl RunActivities {
     pub(super) async fn publish_record(&self, input: Value) -> Result<Value> {
         let scope = self.envelope(s(&input, "token"))?;
         let mut tx = self.transaction(&scope).await?;
+        // ADR-0204: what executed the publication's tests on the private worker, as it reports.
+        if input["result"]["sandbox"].is_object() {
+            let number = input
+                .get("seq")
+                .map(|_| seq(&input))
+                .transpose()?
+                .unwrap_or(0);
+            let r = run(&mut tx, &scope).await?;
+            super::runtime_inventory::record(
+                &mut tx,
+                &scope,
+                s(&r, "company_id"),
+                number,
+                "pool",
+                &input["result"]["sandbox"],
+            )
+            .await?;
+        }
         let outcome = self.record(&mut tx, &scope, &input, true).await?;
         tx.commit().await?;
         end(outcome)
@@ -344,6 +362,8 @@ impl RunActivities {
         )
         .await?
         .map_err(|error| rejected("SecretUnavailable", error))?;
+        // ADR-0204: the publication's tests refuse a retired component before they start.
+        let retired = super::runtime_inventory::retirements(&mut tx).await?;
         tx.commit().await?;
         let cancel = CancellationToken::new();
         let mutations = Mutations::default();
@@ -366,6 +386,7 @@ impl RunActivities {
             output_cap: None,
             runners: vec!["node_test".into(), "python_unittest".into()],
             workspace_root: dir.parent().expect("workspace root").to_owned(),
+            retirements: std::sync::Arc::new(std::sync::Mutex::new(retired)),
         };
         let work = publish::run(&executor, repo, &dir, plan, &cancel);
         tokio::pin!(work);
@@ -382,6 +403,18 @@ impl RunActivities {
         }
         let record = json!({"seq":number,"plan":plan,"result":result,"correct":input["correct"]});
         let mut tx = self.transaction(&scope).await?;
+        if result["sandbox"].is_object() {
+            let r = run(&mut tx, &scope).await?;
+            super::runtime_inventory::record(
+                &mut tx,
+                &scope,
+                s(&r, "company_id"),
+                number,
+                "platform",
+                &result["sandbox"],
+            )
+            .await?;
+        }
         let outcome = self.record(&mut tx, &scope, &record, false).await?;
         tx.commit().await?;
         end(outcome)
