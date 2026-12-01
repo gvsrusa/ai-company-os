@@ -261,7 +261,11 @@ pub(in crate::resources) async fn start_child(
         .bind(&ctx.tenant).bind(&company).bind(&task).bind(&key).bind(&ctx.user).bind(json!({"reviewOf":reviewed}).to_string())
         .execute(&mut *ctx.tx).await?;
     // A handoff review is started by the tenant's service principal (ADR-0201).
-    let actor = if ctx.role == "service" { "service" } else { "human" };
+    let actor = if ctx.role == "service" {
+        "service"
+    } else {
+        "human"
+    };
     c.record_as(
         &mut ctx.tx,
         actor,

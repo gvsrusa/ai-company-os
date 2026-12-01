@@ -20,6 +20,7 @@ import {
   type ReviewFeedback,
 } from '@aicos/contracts';
 import { RunReviews } from './run-reviews';
+import { RunMandatePanel } from './run-mandate';
 import { ProposeReflection } from '@/components/knowledge-quarantine';
 import type { z } from 'zod';
 import { personLabel } from '@/components/person';
@@ -973,6 +974,14 @@ export default async function RunInspector({
           </Section>
         )}
 
+        {run.mandateId && (
+          <RunMandatePanel
+            tenantId={tenantId}
+            runId={run.id}
+            mandateId={run.mandateId}
+            write={write}
+          />
+        )}
         <RunReviews
           tenantId={tenantId}
           run={run}

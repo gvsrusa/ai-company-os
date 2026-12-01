@@ -10,7 +10,7 @@ import {
   ProjectNextTaskUpdate,
 } from './project-next-task.js';
 import { TaskCoordinator, TaskCoordinatorUpdate } from './task-coordinator.js';
-import { CompanyAdmission, CompanyAdmissionUpdate } from './company-admission.js';
+import { CompanyAdmission, CompanyAdmissionUpdate, StopReport } from './company-admission.js';
 import { RunReviewCreate, RunReviewList } from './run-reviews.js';
 import {
   RunMandate,
@@ -773,6 +773,8 @@ export const API_ROUTES = [
   // ADR-0194: pause or resume new task runs for one company (compare-and-set on generation).
   ['get', '/v1/companies/:companyId/admission'],
   ['put', '/v1/companies/:companyId/admission'],
+  // ADR-0202: what is stopped and what is still unresolved, per company and for the fleet.
+  ['get', '/v1/tenants/:tenantId/stop-report'],
   // ADR-0197: independent read-only review of a finished run.
   ['get', '/v1/agent-runs/:runId/reviews'],
   ['post', '/v1/agent-runs/:runId/reviews'],
@@ -1320,6 +1322,8 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/tasks/{taskId}/reviewer-assignment': {
         get: tenantGet({ taskId: Uuid }, ReviewerAssignment),
       },
+      // ADR-0202: stop report per company and for the fleet.
+      '/v1/tenants/{tenantId}/stop-report': { get: tenantGet({ tenantId: Uuid }, StopReport) },
       // ADR-0194: pause or resume admission of new task runs for one company.
       '/v1/companies/{companyId}/admission': {
         get: op({

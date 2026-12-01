@@ -186,9 +186,17 @@ async fn explain(tx: &mut Tx, task: &str, t: &Value) -> Result<Value, Problem> {
     if review {
         lines.push(format!("When {agent} publishes a change, {reviewer} reviews it read-only with up to {}; {reviewer} cannot change, test or publish anything.", usd(t["reviewShareMicros"].as_i64().unwrap_or(0))));
     }
+    let until = t["expiresAt"]
+        .as_str()
+        .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
+        .map(|d| {
+            d.with_timezone(&chrono::Utc)
+                .format("%-d %b %Y, %H:%M UTC")
+                .to_string()
+        })
+        .unwrap_or_default();
     lines.push(format!(
-        "Everything stops at {} or when you revoke the mandate; a person still accepts the work.",
-        t["expiresAt"].as_str().unwrap_or("")
+        "Everything stops at {until} or when you revoke the mandate; a person still accepts the work."
     ));
     Ok(
         json!({"companyId":row.try_get::<&str,_>("company_id")?,"agentName":agent,"reviewerName":reviewer,"lines":lines}),

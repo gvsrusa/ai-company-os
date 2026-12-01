@@ -1,4 +1,4 @@
-import { CompanyAdmission, CompanyPage } from '@aicos/contracts';
+import { CompanyAdmission, CompanyPage, StopReport } from '@aicos/contracts';
 import Link from 'next/link';
 import { Section, StatusBadge } from '@/components/bits';
 import { when } from '@/components/chrome';
@@ -29,8 +29,22 @@ export async function AdmissionSection({ tenantId }: { tenantId: string }) {
     })),
   );
   const coverage = rows[0]?.a;
+  const report = await api(
+    StopReport,
+    `/v1/tenants/${encodeURIComponent(tenantId)}/stop-report`,
+    t,
+  );
+  const stops = new Map(report.ok ? report.data.companies.map((c) => [c.companyId, c]) : []);
+  const fleet = coverage?.fleet;
   return (
     <Section id="admission-h" title="New task runs" className="md:col-span-2">
+      {fleet?.stopped && (
+        <p role="status" className="m-0 border-b bg-destructive/5 px-4 py-3 text-sm">
+          The platform operator stopped all agent work on this deployment
+          {fleet.since ? ` at ${when(fleet.since)}` : ''}. Nothing new starts and running work stops
+          at its next step in every company until the operator lifts the stop.
+        </p>
+      )}
       {rows.length === 0 ? (
         <p className="m-0 px-4 py-5 text-muted-foreground">No companies yet.</p>
       ) : (
@@ -58,6 +72,16 @@ export async function AdmissionSection({ tenantId }: { tenantId: string }) {
                       </p>
                       <p className="m-0">Reason: “{a.reason}”</p>
                     </div>
+                  )}
+                  {(a.paused || fleet?.stopped) && stops.get(c.id) && (
+                    <p className="m-0 mt-1 text-sm">
+                      Since the stop: {stops.get(c.id)!.stoppedAtNextEffect} stopped at their next
+                      step, {stops.get(c.id)!.unknownOutcomes} with an outcome still unknown
+                      {stops.get(c.id)!.nextLeaseExpiry
+                        ? `; the next private lease runs out ${when(stops.get(c.id)!.nextLeaseExpiry!)}`
+                        : ''}
+                      .
+                    </p>
                   )}
                   <p className="m-0 mt-1 text-sm text-muted-foreground">
                     Already admitted: {busy} {busy === 1 ? 'run' : 'runs'} queued or running,{' '}

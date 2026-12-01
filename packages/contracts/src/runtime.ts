@@ -485,6 +485,10 @@ export const RUN_CANCEL_DELIVERY = [
 ] as const;
 export const AgentRun = z
   .object({
+    /** ADR-0201: the mandate this run works under (implementer or reviewer). */
+    mandateId: Uuid.nullable().optional(),
+    /** ADR-0197: the finished run this run reviews, read-only. */
+    reviewOfRunId: Uuid.nullable().optional(),
     id: Uuid,
     taskId: Uuid,
     taskTitle: z.string(),

@@ -48,6 +48,36 @@ export const CompanyAdmission = z
     covers: z.array(z.string()),
     doesNotCover: z.array(z.string()),
     changePermitted: z.boolean(),
+    /** ADR-0202: the platform operator's deployment-wide stop, which overrides any company. */
+    fleet: z.object({ stopped: z.boolean(), since: Timestamp.nullable() }).strict(),
   })
   .strict()
   .meta({ id: 'CompanyAdmission' });
+
+/**
+ * ADR-0202: `GET /v1/tenants/{tenantId}/stop-report`. Per company: whether new work is paused,
+ * what is still running or holding a private lease (and when the next lease runs out), runs
+ * stopped at their next effect since the decision, outcomes still unknown, and revoked mandates.
+ */
+export const StopReport = z
+  .object({
+    fleet: z.object({ stopped: z.boolean(), since: Timestamp.nullable() }).strict(),
+    companies: z.array(
+      z
+        .object({
+          companyId: Uuid,
+          name: z.string(),
+          paused: z.boolean(),
+          decidedAt: Timestamp.nullable(),
+          inFlightRuns: z.number().int().min(0),
+          leasedPrivateJobs: z.number().int().min(0),
+          nextLeaseExpiry: Timestamp.nullable(),
+          unknownOutcomes: z.number().int().min(0),
+          stoppedAtNextEffect: z.number().int().min(0),
+          revokedMandates: z.number().int().min(0),
+        })
+        .strict(),
+    ),
+  })
+  .strict()
+  .meta({ id: 'StopReport' });

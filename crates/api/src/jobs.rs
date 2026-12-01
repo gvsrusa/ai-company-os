@@ -140,6 +140,28 @@ pub(crate) async fn command(app: &App, args: &[String]) -> Result<()> {
                 .map_err(job_error)?;
             println!("{}", serde_json::to_string(&pass)?);
         }
+        // ADR-0202: the operator's fleet stop, with the owner credential (never the runtime role).
+        [name, reason] if name == "fleet-stop" || name == "fleet-resume" => {
+            let url = std::env::var("DATABASE_OWNER_URL")
+                .context("DATABASE_OWNER_URL (the operator's migration credential) is required")?;
+            let operator = std::env::var("AICOS_OPERATOR")
+                .or_else(|_| std::env::var("USER"))
+                .unwrap_or_else(|_| "operator".into());
+            let pool = sqlx::PgPool::connect(&url).await?;
+            let generation: i32 = sqlx::query_scalar(if name == "fleet-stop" {
+                "SELECT ops.fleet_stop($1, $2)"
+            } else {
+                "SELECT ops.fleet_resume($1, $2)"
+            })
+            .bind(reason)
+            .bind(&operator)
+            .fetch_one(&pool)
+            .await?;
+            println!(
+                "{}",
+                serde_json::json!({ "generation": generation, "stopped": name == "fleet-stop" })
+            );
+        }
         [name] if name == "settle-mandate-handoffs" => {
             let (claimed, failed) = resources::run_mandates::report(app)
                 .await

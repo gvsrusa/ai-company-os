@@ -76,3 +76,33 @@ export async function startWithReviewerAction(
     done: `Approved the terms and started ${run.data.agentName}. A read-only review starts when the change is published.`,
   };
 }
+
+/** ADR-0201: revoke a mandate; both of its runs stop at their next step. */
+export async function revokeMandateAction(
+  tenantId: string,
+  runId: string,
+  mandateId: string,
+  version: number,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const reason = text(fd, 'reason').trim();
+  if (!reason)
+    return {
+      fieldErrors: { reason: 'Give a reason; it is recorded with the decision.' },
+      nextKey: randomUUID(),
+    };
+  const r = await api(RunMandate, `/v1/mandates/${encodeURIComponent(mandateId)}/revoke`, {
+    method: 'POST',
+    body: { reason },
+    tenantId,
+    ifMatch: version,
+    canWriteCookies: true,
+  });
+  if (!r.ok) return fromProblem(r.problem, { reason });
+  revalidatePath(`/t/${tenantId}/run/${runId}`);
+  return {
+    nextKey: randomUUID(),
+    done: 'Revoked. Its runs stop at their next step and no review starts.',
+  };
+}
