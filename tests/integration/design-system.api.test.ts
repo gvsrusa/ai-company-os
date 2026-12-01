@@ -7,11 +7,10 @@ import {
   MemberList,
   ProjectDesignSystem,
 } from '@aicos/contracts';
-import { closeReferenceRenderer } from '../support/reference-servers.js';
 import { decodeScreenshot } from '../../packages/backend-native/index.js';
-import { startNative, stopNative } from '../support/native-api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -20,7 +19,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * findings against the approved concept, re-review by a creative director, acceptance gate.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let systems: ApiClient;
 let designer: ApiClient;
@@ -56,7 +55,7 @@ const userId = async (name: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db);
+  api = await startRustApi(db);
   native = await startNative(db.runtimeUrl);
   systems = client(native.publicUrl, 'alice@alpha.test');
   designer = client(native.publicUrl, 'dave@alpha.test');
@@ -82,7 +81,6 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => {
   await stopNative(native?.child);
-  await closeReferenceRenderer();
   await api.close();
   await db.drop();
 });

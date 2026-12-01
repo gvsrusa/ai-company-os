@@ -9,8 +9,8 @@ import {
   WorkQueuePage,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -21,7 +21,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * arranged, as are suspensions (a membership's state).
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -46,12 +46,12 @@ const assignment = async (id: string, who = alice) => {
   const user =
     who === dave ? 'dave@alpha.test' : who === carol ? 'carol@alpha.test' : 'alice@alpha.test';
   const path = `/v1/tasks/${id}/reviewer-assignment`;
-  const [nest, rust] = await Promise.all(
+  const [firstApiResponse, rust] = await Promise.all(
     [who, client(native.publicUrl, user)].map(async (c) =>
       ReviewerAssignment.parse((await c.get(path, h).expect(200)).body),
     ),
   );
-  expect({ ...rust, observedAt: nest.observedAt }).toEqual(nest);
+  expect({ ...rust, observedAt: firstApiResponse.observedAt }).toEqual(firstApiResponse);
   return rust;
 };
 const queue = async (who: ApiClient) =>
@@ -83,7 +83,7 @@ function rejected(
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db);
+  api = await startRustApi(db);
   native = await startNative(db.runtimeUrl);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');

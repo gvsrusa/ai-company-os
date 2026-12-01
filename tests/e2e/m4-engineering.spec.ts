@@ -1,6 +1,7 @@
 import { atApp, appOrigin } from './origins.js';
-import { expect, test, type Browser, type Page } from '@playwright/test';
+import { expect, type Browser, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
+import { privatePool, test } from './private-worker.js';
 
 /**
  * M4 browser journey (exit gate: "reviewed design implemented in real code with reproducible PR
@@ -63,6 +64,8 @@ async function registerRepository(page: Page, companyUrl: string, demo: string) 
   await expect(page.getByText(`Verified: signed in to GitHub as ${owner}.`)).toBeVisible({
     timeout: 30_000,
   });
+  await page.reload();
+  await expect(page.getByText(owner!, { exact: true })).toBeVisible();
   await a11y(page, 'integrations');
 
   // Portfolio: application owned by Commerce with the real repository, verified.
@@ -228,9 +231,20 @@ test('M4: two rendered concepts and approval by an invited creative director', a
   await aliceCtx.close();
 });
 
-test('M4: design approved by a second person, then a sandboxed coding run with a real model', async ({
-  browser,
-}) => {
+const privateMode = process.env.AICOS_E2E_PRIVATE_WORKER;
+const executors = privateMode === 'both' ? [false, true] : [privateMode === 'true'];
+for (const isPrivate of executors) {
+  test(`M4: design approved by a second person, then a sandboxed coding run (${isPrivate ? 'private' : 'hosted'})`, ({
+    browser,
+    startPrivateWorker,
+  }) => codingRun(browser, startPrivateWorker, isPrivate));
+}
+
+async function codingRun(
+  browser: Browser,
+  startPrivateWorker: (page: Page, companyUrl: string) => Promise<void>,
+  isPrivate: boolean,
+) {
   test.setTimeout(1_200_000);
   const ollamaUp = await fetch(`${OLLAMA}/api/version`).then(
     (r) => r.ok,
@@ -240,9 +254,10 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
 
   const { aliceCtx, page, companyUrl, projectUrl } = await approveDesign(
     browser,
-    'Engineering',
+    isPrivate ? 'PrivateEngineering' : 'Engineering',
     DEMO,
   );
+  if (isPrivate) await startPrivateWorker(page, companyUrl);
 
   // Policy and an AI employee with sandboxed coding tools on a real local model.
   await page.goto(companyUrl);
@@ -292,6 +307,12 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
   ])
     await ag.getByLabel(l).check();
   await ag.getByLabel('Model').selectOption(`ollama:${CODER_MODEL}`);
+  if (isPrivate) {
+    const pool = ag.getByLabel('Runs on');
+    const option = pool.getByRole('option', { name: new RegExp(`^${privatePool}: online`) });
+    await expect(option).toHaveCount(1);
+    await pool.selectOption(await option.getAttribute('value').then((id) => id ?? ''));
+  }
   await ag.getByRole('button', { name: 'Add AI employee' }).click();
   await expect(page.getByText('Added Devi.')).toBeVisible();
   await expect(ag).toHaveCount(0);
@@ -358,6 +379,8 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
     await expect(refresh.getByRole('status')).toContainText('Read from GitHub', {
       timeout: 90_000,
     });
+  } else if (process.env.AICOS_E2E_REQUIRE_PULL_REQUEST === 'true') {
+    expect(output).toContain('Opened a pull request');
   } else {
     test.info().annotations.push({
       type: 'outcome',
@@ -368,4 +391,4 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
   await a11y(page, 'task evidence');
   await page.screenshot({ path: `${shots}/task-evidence-desktop.png`, fullPage: true });
   await aliceCtx.close();
-});
+}

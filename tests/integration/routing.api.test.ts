@@ -14,8 +14,14 @@ import { AGENT_RUNTIME_VERSION, OpenAICompatibleAdapter } from '@aicos/agent-run
 import { tenantSecretPrefix } from '@aicos/integrations';
 import { modelRegistry } from '../../apps/worker/src/models.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import {
+  compareApiRead,
+  startNative,
+  stopNative,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import {
   call,
@@ -41,7 +47,7 @@ const ollamaUp = await fetch(`${OLLAMA}/api/version`).then(
 );
 
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let rustAlice: ApiClient;
 let worker: TestWorker;
@@ -192,7 +198,7 @@ beforeAll(async () => {
     TEMPORAL_TASK_QUEUE: taskQueue,
   });
   rustAlice = client(native.publicUrl, 'alice@alpha.test');
-  api = await startApi(db, { taskQueue });
+  api = await startRustApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, (route, ctx) =>
     // TEST-ONLY: the scripted model serves `test:scripted` and the `priced` endpoint (charged at
     // the endpoint's price by the worker); every other route uses the production registry.
@@ -620,7 +626,7 @@ describe('provider defects are visible, never papered over (review fix round 1)'
   });
 
   it('refuses loopback endpoints when ALLOW_LOOPBACK_MODEL_ENDPOINTS is false', async () => {
-    const strict = await startApi(db, { env: { ALLOW_LOOPBACK_MODEL_ENDPOINTS: 'false' } });
+    const strict = await startRustApi(db, { env: { ALLOW_LOOPBACK_MODEL_ENDPOINTS: 'false' } });
     try {
       const client = await strict.as('alice@alpha.test');
       const base = { pricePer1kPromptMicros: 0, pricePer1kCompletionMicros: 0 };

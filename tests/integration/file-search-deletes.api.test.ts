@@ -1,9 +1,10 @@
+import { githubTransport } from '../support/github-transport.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { FileWriteSearchPage, RunEventList, Task } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -14,8 +15,9 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * hold; every row opens its latest operation's event; the filter is in the cursor scope. Rows
  * are arranged as stored (superuser); every read is a real Keycloak user under RLS.
  */
+let githubCalls = 0;
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 const migrated = new Map<ApiClient, ApiClient>();
 
@@ -129,14 +131,17 @@ async function task(title: string, repositoryId: string) {
   return id;
 }
 
+let deniedGitHub: Awaited<ReturnType<typeof githubTransport>> | undefined;
+
 beforeAll(async () => {
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
-  api = await startApi(db, {
-    github: () => {
-      throw new Error('GitHub must not be called by a search');
-    },
+  deniedGitHub = await githubTransport((_, response) => {
+    githubCalls++;
+    response.writeHead(503).end();
   });
+  const env = { ...deniedGitHub.env };
+  native = await startNative(db.runtimeUrl, env);
+  api = await startRustApi(db, { env });
   alice = await api.as('alice@alpha.test');
   migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   bob = await api.as('bob@beta.test');
@@ -206,6 +211,8 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await deniedGitHub?.close();
+  expect(githubCalls).toBe(0);
   await stopNative(native?.child);
   await api?.close();
   await db?.drop();

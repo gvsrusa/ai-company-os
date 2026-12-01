@@ -1,0 +1,21 @@
+[package]
+name = "aicos-private-worker"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+aicos-worker-execution = { path = "../worker-execution" }
+aicos-stop-reports = { path = "../stop-reports" }
+anyhow = "1"
+axum = "0.8"
+chrono = "0.4"
+httpdate = "1"
+log = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["native-tls","json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros","net","rt-multi-thread","signal","sync","time"] }
+tokio-util = "0.7"
+uuid = { version = "1", features = ["serde"] }

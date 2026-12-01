@@ -7,9 +7,9 @@ Linux was verified in containers on this Mac (see [Linux verification](#linux-ve
 
 - Rust from `rust-toolchain.toml` (rustup selects the pinned version). Linux builds also need a C linker, pkg-config and OpenSSL development headers.
 - Node 24 LTS (`.nvmrc`), `corepack enable` (pins pnpm from `package.json`)
-- Docker with Compose v2; ports 55432 (Postgres), 8080 (Keycloak), 3000 (web), 4000/4001 (API) free
+- Docker with Compose v2 and available ports 55432 (PostgreSQL), 8080 (Keycloak), 7233 (Temporal), 3000 (web), 4000/4001 (API) and 4002 (worker health)
 
-See the [Rust migration runbook](rust-backend.md) for the Rust API, background jobs and remaining worker migration. The API uses PostgreSQL standard TLS negotiation for its application database connection.
+See the [Rust migration runbook](rust-backend.md) for Rust API and worker startup, background jobs and migration verification. The API uses PostgreSQL standard TLS negotiation for its application database connection.
 
 ## First run
 
@@ -17,7 +17,7 @@ See the [Rust migration runbook](rust-backend.md) for the Rust API, background j
 corepack enable
 pnpm install --frozen-lockfile
 cp .env.example .env            # DEV-ONLY values
-pnpm infra:up                   # Postgres + Keycloak, waits until healthy
+pnpm infra:up                   # PostgreSQL, Keycloak and Temporal; waits until healthy
 set -a; . ./.env; set +a; pnpm db:migrate
 pnpm --filter './packages/*' build
 pnpm dev                        # Rust API :4000 (mgmt :4001), web :3000

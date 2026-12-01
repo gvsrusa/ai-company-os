@@ -10,8 +10,8 @@ import {
   TaskDetail,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -23,7 +23,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * run produces (review entry, evidence) and tied timestamps are arranged directly.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 const migrated = new Map<ApiClient, ApiClient>();
 let alice: ApiClient; // owner, creates the tasks; the replacement teammate
@@ -116,7 +116,7 @@ const redirect = async (qid: string, taskId: string, to: string, who = carol, rt
 beforeAll(async () => {
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
-  api = await startApi(db);
+  api = await startRustApi(db);
   alice = await api.as('alice@alpha.test');
   migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   carol = await api.as('carol@alpha.test');

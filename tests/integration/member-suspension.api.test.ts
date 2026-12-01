@@ -1,10 +1,14 @@
-import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
+import {
+  runNativeJob,
+  startNative,
+  stopNative,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
 import { createECDH, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { pino } from 'pino';
-import type { Kysely } from 'kysely';
 import {
   InvitationCreated,
   Member,
@@ -15,10 +19,9 @@ import {
   TaskDetail,
   WorkQueuePage,
 } from '@aicos/contracts';
-import { createDb, type DB } from '@aicos/database';
-import { createOutboxRelay } from '../../apps/worker/src/relay.js';
+import { nativeRelay } from '../support/native-relay.js';
 import { asRuntime, createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 
 /**
  * An owner suspends a departing teammate (ADR-0096). Real PostgreSQL with RLS, Keycloak tokens,
@@ -27,8 +30,7 @@ import { createTenant, startApi, type ApiClient, type TestApi } from '../support
  */
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
-let api: TestApi;
-let relayDb: Kysely<DB>;
+let api: RustTestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin (an owner in the race)
 let dave: ApiClient; // member, the departing teammate; owner of his own tenant
@@ -43,8 +45,7 @@ const ids: Record<string, string> = {};
 const push = { server: null as Server | null, base: '', seen: [] as string[] };
 
 const me = async (c: ApiClient) => (await c.get('/v1/me').expect(200)).body.id as string;
-const relay = () =>
-  createOutboxRelay({ db: relayDb, log: pino({ level: 'silent' }), loopbackTargets: true });
+const relay = () => nativeRelay(db.runtimeUrl);
 async function drain() {
   const r = relay();
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
@@ -116,7 +117,7 @@ beforeAll(async () => {
   vapid.generateKeys();
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
-  api = await startApi(db, {
+  api = await startRustApi(db, {
     env: {
       VAPID_PUBLIC_KEY: vapid.getPublicKey().toString('base64url'),
       VAPID_PRIVATE_KEY: vapid.getPrivateKey().toString('base64url'),
@@ -124,7 +125,6 @@ beforeAll(async () => {
       ALLOW_LOOPBACK_INTEGRATION_TARGETS: 'true',
     },
   });
-  relayDb = createDb(db.runtimeUrl, { max: 2 });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -184,7 +184,6 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
-  await relayDb?.destroy();
   await stopNative(native?.child);
   await api?.close();
   await db?.drop();

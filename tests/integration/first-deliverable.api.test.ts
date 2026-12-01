@@ -1,4 +1,4 @@
-import { startNative, stopNative } from '../support/native-api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -14,7 +14,7 @@ import {
 import type { ModelResponse } from '@aicos/agent-runtime';
 import { tenantSecretPrefix, type RepositoryService } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import {
   call,
@@ -37,7 +37,7 @@ const dockerUp = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0
 
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
-let api: TestApi;
+let api: RustTestApi;
 let worker: TestWorker;
 let alice: ApiClient; // owner, creates the work
 let carol: ApiClient; // auditor
@@ -124,7 +124,7 @@ async function codingRun(taskId: string, projectId: string, state = 'succeeded')
 beforeAll(async () => {
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl, { TEMPORAL_TASK_QUEUE: taskQueue });
-  api = await startApi(db, { taskQueue });
+  api = await startRustApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, modelFor, { repoFor });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');

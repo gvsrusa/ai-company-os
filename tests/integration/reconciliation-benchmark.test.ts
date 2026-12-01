@@ -1,11 +1,11 @@
+import { runNativeJob, startRustApi, type RustTestApi } from '../support/native-api.js';
 import { renameSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DriftFindingList, Repository } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { gitRoot, type GitRoot } from '../support/git.js';
-import { ReconciliationScheduler } from '../reference-api/src/operations/reconciliation.scheduler.js';
 
 /**
  * NFR-014 benchmark: reconciliation finds every intentionally introduced piece of stale metadata
@@ -24,7 +24,7 @@ import { ReconciliationScheduler } from '../reference-api/src/operations/reconci
  */
 const N = 20;
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let repos: GitRoot;
 let alice: ApiClient;
 let p: Portfolio;
@@ -57,7 +57,7 @@ beforeAll(async () => {
     for (let n = 0; n < N; n++) if (repoOf(n) === name) files[path(n)] = spec(n);
     repos.create('acme', name, files);
   }
-  api = await startApi(db, { env: { LOCAL_GIT_ROOT: repos.root } });
+  api = await startRustApi(db, { env: { LOCAL_GIT_ROOT: repos.root } });
   alice = await api.as('alice@alpha.test');
   const tenant = await createTenant(alice, 'nfr014');
   p = await seedPortfolio(alice, tenant);
@@ -157,7 +157,10 @@ const runScheduled = async () => {
     `UPDATE reconciliation_schedules SET next_run_at = now() - interval '1 second' WHERE company_id = $1`,
     [p.company],
   );
-  const pass = await api.app.get(ReconciliationScheduler).runOnce();
+  const pass = await runNativeJob(db.runtimeUrl, ['run-job', 'reconciliation'], {
+    ...api.nativeEnv,
+    ALLOW_LOCAL_GIT_REPOSITORIES: 'true',
+  });
   expect(pass).toMatchObject({ claimed: 1, ran: 1, failed: 0 });
 };
 const openFindings = async () =>

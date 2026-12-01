@@ -1,3 +1,4 @@
+import { githubRepositoryTransport } from '../support/github-transport.js';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
@@ -19,8 +20,8 @@ import {
 import type { ModelResponse } from '@aicos/agent-runtime';
 import { tenantSecretPrefix, type RepositoryService } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { git } from '../support/git.js';
 import { ScriptedModel, startTestWorker, waitForRun, type TestWorker } from '../support/runtime.js';
@@ -57,12 +58,12 @@ import {
 const dockerUp = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0;
 
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let rustAlice: ApiClient;
 let rustIdle: Awaited<ReturnType<typeof startNative>>;
 let rustIdleAlice: ApiClient;
-let idle: TestApi;
+let idle: RustTestApi;
 let worker: TestWorker;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -269,6 +270,8 @@ const heartbeat = (name: string, version: string) =>
     .set('Authorization', `Bearer ${tokens[name]}`)
     .expect(200);
 
+let transport: Awaited<ReturnType<typeof githubRepositoryTransport>> | undefined;
+
 beforeAll(async () => {
   db = await createTestDatabase();
   // Both APIs read the provider head through the same GitHub stand-in.
@@ -282,8 +285,9 @@ beforeAll(async () => {
     WORKER_POOLS_ENABLED: 'true',
   });
   rustAlice = client(native.publicUrl, 'alice@alpha.test');
-  api = await startApi(db, { taskQueue, github: repoFor as never });
-  idle = await startApi(db, { taskQueue: idleQueue, github: repoFor as never });
+  transport = await githubRepositoryTransport(repoFor);
+  api = await startRustApi(db, { taskQueue, env: transport.env });
+  idle = await startRustApi(db, { taskQueue: idleQueue, env: transport.env });
   worker = await startTestWorker(db, taskQueue, modelFor, { repoFor });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -325,6 +329,8 @@ beforeAll(async () => {
     .expect(200);
   const ref = `env:${tenantSecretPrefix(tenant)}CHANGE_PATHS_GH_TOKEN`;
   process.env[ref.slice(4)] = 'test-only-repo-token';
+  await api.restart();
+  await idle.restart();
   connection = (
     await alice
       .post(
@@ -347,6 +353,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await transport?.close();
   await worker?.stop();
   await stopNative(native?.child);
   await stopNative(rustIdle?.child);

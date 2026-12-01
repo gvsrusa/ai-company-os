@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import type pg from 'pg';
 import { pino } from 'pino';
@@ -27,7 +26,8 @@ import { createPoolClient } from '../../apps/worker/src/pool-client.js';
 import { firstIssue, PoolModelInput } from '../../apps/worker/src/pool-contract.js';
 import { workflowsPath } from '../../apps/worker/src/worker.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 import { fetchHistory } from '../support/history.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { startTestWorker, waitForRun } from '../support/runtime.js';
@@ -54,7 +54,7 @@ const ollamaUp = await fetch(`${OLLAMA}/api/tags`).then(
 );
 
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let apiUrl: string;
 let alice: ApiClient;
 let p: Portfolio;
@@ -221,9 +221,8 @@ async function startPool(name: keyof typeof pools, make: (d: PoolDeps) => PoolAc
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { taskQueue });
-  await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
-  apiUrl = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+  api = await startRustApi(db, { taskQueue });
+  apiUrl = api.server;
   platformStub = await startOllamaStub((model, n) => script(model, n));
   poolStub = await startOllamaStub((model, n) => script(model, n));
   stops.push(
@@ -256,6 +255,7 @@ beforeAll(async () => {
     .expect(200);
   const ref = `env:${tenantSecretPrefix(tenant)}ALLOWANCE_GH_TOKEN`;
   process.env[ref.slice(4)] = 'test-only-repo-token';
+  await api.restart();
   const connection = (
     await alice
       .post(

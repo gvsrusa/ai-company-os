@@ -1,6 +1,6 @@
+import { githubTransport } from '../support/github-transport.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import pg from 'pg';
 import {
@@ -10,10 +10,16 @@ import {
   InvitationCreated,
 } from '@aicos/contracts';
 import { canonicalJson } from '@aicos/domain';
-import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
+import { tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import {
+  compareApiRead,
+  startNative,
+  stopNative,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -24,7 +30,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * real adapter talks HTTP to it. Everything else is real: PostgreSQL with RLS, Keycloak tokens.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 const migrated = new Map<ApiClient, ApiClient>();
 let alice: ApiClient; // owner
@@ -164,6 +170,8 @@ const deploy = async (environment: string, revision: string, digest: string, app
 /** The production deployment live now, as the platform reads it. */
 const liveId = async (anyProd: string) => (await liveRelease(anyProd)).live?.deploymentId ?? null;
 
+let transport: Awaited<ReturnType<typeof githubTransport>> | undefined;
+
 beforeAll(async () => {
   github.server = createServer((req, res) => {
     const [path, query = ''] = (req.url ?? '').split('?') as [string, string?];
@@ -226,11 +234,13 @@ beforeAll(async () => {
     });
   });
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
-  github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
-  api = await startApi(db, {
-    github: (token) => new GitHubRepositoryService(token, fetch, github.url),
+  transport = await githubTransport((req, res) => {
+    github.server!.emit('request', req, res);
+  });
+  native = await startNative(db.runtimeUrl, transport.env);
+  api = await startRustApi(db, {
+    env: transport.env,
   });
   alice = await api.as('alice@alpha.test');
   migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
@@ -250,6 +260,7 @@ beforeAll(async () => {
 
   const ref = `env:${tenantSecretPrefix(tenant)}GH_TOKEN`;
   process.env[ref.slice(4)] = 'test-only-token';
+  await api.restart();
   ids.connection = (
     await alice
       .post(
@@ -291,6 +302,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await transport?.close();
   await stopNative(native?.child);
   await api?.close();
   await db?.drop();

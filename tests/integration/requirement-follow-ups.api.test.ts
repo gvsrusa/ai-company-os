@@ -1,4 +1,10 @@
-import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import {
+  compareApiRead,
+  startNative,
+  stopNative,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -13,7 +19,7 @@ import {
   TaskFollowUp,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -26,7 +32,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
-let api: TestApi;
+let api: RustTestApi;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member: creates follow-ups
 let carol: ApiClient; // auditor: reads only
@@ -169,7 +175,7 @@ const followUpRows = async (successor: string) =>
 beforeAll(async () => {
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
-  api = await startApi(db, { taskQueue: `test-follow-ups-${randomUUID()}` });
+  api = await startRustApi(db, { taskQueue: `test-follow-ups-${randomUUID()}` });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');

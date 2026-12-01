@@ -6,13 +6,34 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+axum = "0.8"
+regex = "1"
+jsonschema = { version = "=0.60.2", default-features = false }
+tempfile = "3"
+hex = "0.4"
+ring = "0.17"
+tokio-util = "0.7"
+reqwest = { version = "0.12", default-features = false }
+aicos-sandbox = { path = "../sandbox" }
+aicos-worker-execution = { path = "../worker-execution" }
+aicos-workspace = { path = "../workspace" }
+aicos-models = { path = "../models" }
+aicos-api-core = {path="../api-core"}
+futures = "0.3"
+aicos-js-json = { path = "../js-json" }
 aicos-postgres = { path = "../postgres" }
-sqlx.workspace = true
+aicos-authz = { path = "../authz" }
+aicos-integrations = { path = "../integrations" }
+aicos-outbound = { path = "../outbound" }
+aicos-vault = { path = "../vault" }
+chrono = { version = "0.4", features = ["serde"] }
+zeroize = "1"
+sqlx = { workspace = true, features = ["chrono", "json"] }
 serde = {version="1",features=["derive"]}
 uuid = {version="1",features=["v4"]}
 prost = "0.14"
 prost-reflect = { version = "0.16", features = ["serde"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 aicos-temporal = { path = "../temporal" }
 anyhow = "1"
 temporalio-client = { version = "~1.3.0", default-features = false }
@@ -22,4 +43,4 @@ temporalio-macros = "~1.3.0"
 temporalio-protos = { version = "=0.12.0", features = ["vendored-protox"] }
 temporalio-sdk = { version = "~1.3.0", default-features = false }
 temporalio-workflow = "~1.3.0"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }

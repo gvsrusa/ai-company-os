@@ -1,8 +1,7 @@
 import { githubRepositoryTransport } from '../support/github-transport.js';
-import { startNative, stopNative } from '../support/native-api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import type { AddressInfo } from 'node:net';
 import type pg from 'pg';
 import { pino } from 'pino';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -20,7 +19,7 @@ import { ProviderError, tenantSecretPrefix, type RepositoryService } from '@aico
 import { createPoolActivities } from '../../apps/worker/src/pool.js';
 import { createPoolClient } from '../../apps/worker/src/pool-client.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { git } from '../support/git.js';
 import {
@@ -45,7 +44,7 @@ import { fileRevision } from '../../apps/worker/src/workspace-edit.js';
 const dockerUp = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0;
 
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let transport: Awaited<ReturnType<typeof githubRepositoryTransport>>;
 let native: Awaited<ReturnType<typeof startNative>>;
 let worker: TestWorker;
@@ -207,8 +206,8 @@ const prepared = async (runId: string) =>
 beforeAll(async () => {
   db = await createTestDatabase();
   // The API reads the provider head through the same GitHub stand-in.
-  api = await startApi(db, { taskQueue, github: repoFor as never });
-  await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
+  transport = await githubRepositoryTransport(repoFor);
+  api = await startRustApi(db, { taskQueue, env: transport.env });
   worker = await startTestWorker(db, taskQueue, modelFor, { repoFor });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -242,7 +241,7 @@ beforeAll(async () => {
     .expect(200);
   const ref = `env:${tenantSecretPrefix(tenant)}TESTED_BASELINE_GH_TOKEN`;
   process.env[ref.slice(4)] = 'test-only-repo-token';
-  transport = await githubRepositoryTransport(repoFor);
+  await api.restart();
   native = await startNative(db.runtimeUrl, {
     ...transport.env,
     TEMPORAL_TASK_QUEUE: taskQueue,
@@ -272,7 +271,7 @@ beforeAll(async () => {
     .set('Authorization', `Bearer ${pool.token}`)
     .expect(200);
   const poolClient = createPoolClient({
-    apiUrl: `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`,
+    apiUrl: api.server,
     token: pool.token!,
     version: 'test-pool/1',
     activities: createPoolActivities({

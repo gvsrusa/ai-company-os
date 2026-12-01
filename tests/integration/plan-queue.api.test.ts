@@ -11,8 +11,8 @@ import {
   WorkQueuePage,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runtime.js';
 
@@ -24,7 +24,7 @@ import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runt
  * planning worker (a scripted model makes the plan deterministic).
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let worker: TestWorker;
 let alice: ApiClient; // owner
@@ -99,7 +99,7 @@ const sideEffects = async () =>
 beforeAll(async () => {
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
-  api = await startApi(db, { taskQueue });
+  api = await startRustApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, (route) => {
     if (route !== SCRIPTED) throw new Error(`no model for ${route}`);
     return model;

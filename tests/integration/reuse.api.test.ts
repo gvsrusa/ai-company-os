@@ -12,12 +12,18 @@ import {
   TaskTransitionResult,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import {
+  compareApiRead,
+  startNative,
+  stopNative,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let nativeAnon: ApiClient;
 let nativeAlice: ApiClient;
@@ -56,7 +62,7 @@ beforeAll(async () => {
   nativeDave = client(native.publicUrl, 'dave@alpha.test');
   nativeCarol = client(native.publicUrl, 'carol@alpha.test');
   nativeBob = client(native.publicUrl, 'bob@beta.test');
-  api = await startApi(db);
+  api = await startRustApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');

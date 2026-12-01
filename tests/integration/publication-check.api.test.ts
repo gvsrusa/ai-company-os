@@ -1,15 +1,14 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { InvitationCreated, RunPublicationCheck, RunPublicationChecks } from '@aicos/contracts';
-import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
+import { tenantSecretPrefix } from '@aicos/integrations';
 import { githubTransport } from '../support/github-transport.js';
-import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { compareApiRead, startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { git, gitRoot, type GitRoot } from '../support/git.js';
 
@@ -23,7 +22,7 @@ import { git, gitRoot, type GitRoot } from '../support/git.js';
  * recorded: a check must make zero provider mutations and never synthesize a run success.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let transport: Awaited<ReturnType<typeof githubTransport>>;
 let native: Awaited<ReturnType<typeof startNative>>;
 let alice: ApiClient; // owner
@@ -274,15 +273,9 @@ beforeAll(async () => {
     if (!github.timeout) github.server!.emit('request', req, res);
   });
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
-  github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
-  const timingFetch: typeof fetch = (input, init) =>
-    github.timeout
-      ? Promise.reject(new DOMException('The operation timed out.', 'TimeoutError'))
-      : fetch(input, init);
   db = await createTestDatabase();
-  api = await startApi(db, {
-    github: (token) => new GitHubRepositoryService(token, timingFetch, github.url),
-    env: { RECONCILIATION_SCHEDULER: 'false' },
+  api = await startRustApi(db, {
+    env: { ...transport.env, RECONCILIATION_SCHEDULER: 'false' },
   });
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -305,6 +298,7 @@ beforeAll(async () => {
   bh = { 'X-Tenant-Id': await createTenant(bob, 'publication-check-other') };
   ids.tokenVar = `${tenantSecretPrefix(tenant)}GH_TOKEN`;
   process.env[ids.tokenVar] = 'test-only-token-publication-check';
+  await api.restart();
   ids.connection = (
     await alice
       .post(

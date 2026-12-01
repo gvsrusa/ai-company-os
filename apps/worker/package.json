@@ -4,13 +4,15 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "node build.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "dev": "tsx watch --env-file-if-exists=../../.env src/main.ts",
-    "start": "node --env-file-if-exists=../../.env dist/main.js",
-    "replay": "tsx --env-file-if-exists=../../.env src/replay-main.ts"
+    "dev": "tsx watch --include '../../crates/**/src/**' --include '../../crates/**/Cargo.toml' --include '../../Cargo.lock' --env-file-if-exists=../../.env build.mjs --dev",
+    "start": "node --env-file-if-exists=../../.env build.mjs --start",
+    "replay": "node --env-file-if-exists=../../.env build.mjs --replay",
+    "build:private": "cargo build --release --locked --bin aicos-private-worker && mkdir -p dist && cp ../../target/release/aicos-private-worker dist/",
+    "start:private": "./dist/aicos-private-worker"
   },
-  "dependencies": {
+  "devDependencies": {
     "@aicos/agent-runtime": "workspace:*",
     "@aicos/authz": "workspace:*",
     "@aicos/backend-native": "workspace:*",

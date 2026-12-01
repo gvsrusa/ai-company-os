@@ -1,0 +1,28 @@
+[package]
+name = "aicos-worker-execution"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+aicos-models = { path = "../models" }
+aicos-outbound = { path = "../outbound" }
+aicos-workspace = { path = "../workspace" }
+aicos-sandbox = { path = "../sandbox" }
+anyhow = "1"
+base64 = "0.22"
+chrono = "0.4"
+hex = "0.4"
+libc = "0.2"
+memchr = "2"
+jsonschema = { version = "=0.60.2", default-features = false }
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["native-tls","json","gzip","deflate","brotli"] }
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tempfile = "3"
+tokio = { version = "1", features = ["fs","io-util","sync","time","macros","process"] }
+tokio-util = "0.7"
+uuid = { version = "1", features = ["v4"] }

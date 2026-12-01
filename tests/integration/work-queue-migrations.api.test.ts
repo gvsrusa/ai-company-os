@@ -1,4 +1,4 @@
-import { startNative, stopNative } from '../support/native-api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   ApprovalRequest,
@@ -8,7 +8,7 @@ import {
   WorkQueuePage,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -19,7 +19,7 @@ import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
-let api: TestApi;
+let api: RustTestApi;
 let alice: ApiClient;
 let carol: ApiClient;
 let dave: ApiClient;
@@ -120,7 +120,7 @@ async function version(semver: string) {
 beforeAll(async () => {
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
-  api = await startApi(db);
+  api = await startRustApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');

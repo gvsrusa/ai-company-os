@@ -3,8 +3,6 @@ import { createECDH, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { pino } from 'pino';
-import type { Kysely } from 'kysely';
 import {
   InvitationCreated,
   Member,
@@ -14,10 +12,10 @@ import {
   Task,
   TaskDetail,
 } from '@aicos/contracts';
-import { createDb, type DB } from '@aicos/database';
-import { createOutboxRelay } from '../../apps/worker/src/relay.js';
+import { nativeRelay } from '../support/native-relay.js';
 import { asRuntime, createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 
 /**
  * An owner reinstates a suspended teammate (ADR-0101): the same membership comes back (identity,
@@ -27,8 +25,7 @@ import { createTenant, startApi, type ApiClient, type TestApi } from '../support
  * agent run does) is arranged directly with its outbox event.
  */
 let db: TestDatabase;
-let api: TestApi;
-let relayDb: Kysely<DB>;
+let api: RustTestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin (an owner in the race)
 let dave: ApiClient; // member, suspended and reinstated
@@ -42,8 +39,7 @@ const ids: Record<string, string> = {};
 const push = { server: null as Server | null, base: '', seen: [] as string[] };
 
 const me = async (c: ApiClient) => (await c.get('/v1/me').expect(200)).body.id as string;
-const relay = () =>
-  createOutboxRelay({ db: relayDb, log: pino({ level: 'silent' }), loopbackTargets: true });
+const relay = () => nativeRelay(db.runtimeUrl);
 async function drain() {
   const r = relay();
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
@@ -135,7 +131,7 @@ beforeAll(async () => {
   const vapid = createECDH('prime256v1');
   vapid.generateKeys();
   db = await createTestDatabase();
-  api = await startApi(db, {
+  api = await startRustApi(db, {
     env: {
       VAPID_PUBLIC_KEY: vapid.getPublicKey().toString('base64url'),
       VAPID_PRIVATE_KEY: vapid.getPrivateKey().toString('base64url'),
@@ -143,7 +139,6 @@ beforeAll(async () => {
       ALLOW_LOOPBACK_INTEGRATION_TARGETS: 'true',
     },
   });
-  relayDb = createDb(db.runtimeUrl, { max: 2 });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -233,7 +228,6 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
-  await relayDb?.destroy();
   await api?.close();
   await db?.drop();
   push.server?.close();

@@ -3,14 +3,13 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { Connection, DesignBriefDetail, DesignConcept } from '@aicos/contracts';
 import { signGitHubPayload, tenantSecretPrefix } from '@aicos/integrations';
-import { closeRenderer } from '../reference-api/src/design/renderer.js';
-import { startNative, stopNative } from '../support/native-api.js';
+import { startNative, startRustApi, stopNative, type RustTestApi } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let rustAlice: ApiClient;
 let rustCarol: ApiClient;
@@ -27,7 +26,7 @@ const page = (title: string, extra = '') =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db);
+  api = await startRustApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   // Multi-tenant install: no operator-shared secret references (ADR-0028).
@@ -56,7 +55,6 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => {
   await stopNative(native?.child);
-  await closeRenderer();
   await api.close();
   await db.drop();
 });
@@ -340,6 +338,7 @@ describe('Integration Hub: connections and webhooks (INT-001, INT-011)', () => {
 
   it('accepts only correctly signed deliveries, records each once, and invalidates matching PRs', async () => {
     process.env[ref('WEBHOOK_SECRET').slice(4)] = secret;
+    await api.restart();
     await db.su.query(
       `UPDATE connections SET status = 'active', account_login = 'test', last_verified_at = now() WHERE id = $1`,
       [connectionId],

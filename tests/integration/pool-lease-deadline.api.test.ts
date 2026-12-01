@@ -15,7 +15,8 @@ import { createPoolActivities } from '../../apps/worker/src/pool.js';
 import { createPoolClient } from '../../apps/worker/src/pool-client.js';
 import { PRIVATE_WORKER_VERSION } from '../../apps/worker/src/private-env.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { git } from '../support/git.js';
 import {
@@ -45,7 +46,7 @@ const dockerUp = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0
 const GRANT_MS = 4_000;
 
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let apiUrl = '';
 let worker: TestWorker;
 let alice: ApiClient;
@@ -318,9 +319,8 @@ const writeOnly = () => (step: number) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { taskQueue });
-  await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
-  apiUrl = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+  api = await startRustApi(db, { taskQueue });
+  apiUrl = api.server;
   worker = await startTestWorker(db, taskQueue, modelFor, {
     repoFor: repoFor('platform', []),
     poolPickupSeconds: 30,

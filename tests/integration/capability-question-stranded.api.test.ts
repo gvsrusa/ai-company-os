@@ -1,8 +1,13 @@
-import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
+import { queueItem } from '../support/queue-parity.js';
+import {
+  runNativeJob,
+  startNative,
+  stopNative,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
 import { createECDH } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { pino } from 'pino';
-import type { Kysely } from 'kysely';
 import {
   CapabilityQuestion,
   CapabilityRequest,
@@ -14,11 +19,9 @@ import {
   Task,
   WorkQueuePage,
 } from '@aicos/contracts';
-import { createDb, type DB } from '@aicos/database';
-import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { WorkQueueService } from '../reference-api/src/operations/work-queue.service.js';
+import { nativeRelay } from '../support/native-relay.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { browser, startPushReceiver, type PushReceiver } from '../support/push-receiver.js';
 
@@ -35,8 +38,7 @@ import { browser, startPushReceiver, type PushReceiver } from '../support/push-r
  */
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
-let api: TestApi;
-let relayDb: Kysely<DB>;
+let api: RustTestApi;
 let push: PushReceiver;
 let alice: ApiClient; // owner: the provider who asks
 let bob: ApiClient; // a second owner of the same tenant (and owner of his own)
@@ -52,15 +54,13 @@ const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const SECRET = 'Secret detail: contract 4471 margin';
 const KIND = 'capability_question_stranded';
 
-const relay = () =>
-  createOutboxRelay({ db: relayDb, log: pino({ level: 'silent' }), loopbackTargets: true });
+const relay = () => nativeRelay(db.runtimeUrl);
 async function drain() {
   const r = relay();
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
 }
 const sendPush = () => runNativeJob(db.runtimeUrl, 'send-push-deliveries', api.nativeEnv);
-const queueSvc = () => api.app.get(WorkQueueService);
 
 async function subscribe(who: ApiClient, b: ReturnType<typeof browser>, name: string) {
   const r = await who
@@ -211,7 +211,7 @@ beforeAll(async () => {
   vapid.generateKeys();
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
-  api = await startApi(db, {
+  api = await startRustApi(db, {
     env: {
       VAPID_PUBLIC_KEY: vapid.getPublicKey().toString('base64url'),
       VAPID_PRIVATE_KEY: vapid.getPrivateKey().toString('base64url'),
@@ -219,7 +219,6 @@ beforeAll(async () => {
       ALLOW_LOOPBACK_INTEGRATION_TARGETS: 'true',
     },
   });
-  relayDb = createDb(db.runtimeUrl, { max: 2 });
   alice = await api.as('alice@alpha.test');
   bob = await api.as('bob@beta.test');
   dave = await api.as('dave@alpha.test');
@@ -245,7 +244,6 @@ beforeAll(async () => {
   await drain();
 }, 180_000);
 afterAll(async () => {
-  await relayDb?.destroy();
   await stopNative(native?.child);
   await api?.close();
   await db?.drop();
@@ -317,12 +315,10 @@ describe('a stranded provider question is an owner’s item (ADR-0130)', () => {
         await setRole(ids.carol, 'member');
       }
       expect((await queue(bob, bobTenant)).some((i) => i.record.id === id)).toBe(false);
-      // The single-record lookup is the list's own answer, item for item.
-      const one = await queueSvc().item({ tenantId: tenant, userId: ids.alice }, 'owner', KIND, id);
+      // The kind-filtered queue has the same item and visibility as the full queue.
+      const one = await queueItem(alice.at(native.publicUrl), tenant, KIND, id);
       expect(one).toEqual(item);
-      expect(
-        await queueSvc().item({ tenantId: tenant, userId: ids.carol }, 'member', KIND, id),
-      ).toBeNull();
+      expect(await queueItem(carol.at(native.publicUrl), tenant, KIND, id)).toBeNull();
       // The kind filter returns the same item.
       const filtered = WorkQueuePage.parse(
         (
@@ -368,9 +364,7 @@ describe('a stranded provider question is an owner’s item (ADR-0130)', () => {
       await suspension(ids.dave, false);
       expect(await strandedFor(alice, id)).toEqual([]);
       expect(await strandedFor(bob, id)).toEqual([]);
-      expect(
-        await queueSvc().item({ tenantId: tenant, userId: ids.alice }, 'owner', KIND, id),
-      ).toBeNull();
+      expect(await queueItem(alice.at(native.publicUrl), tenant, KIND, id)).toBeNull();
 
       // A later, separate suspension is a new episode and alerts again, once.
       await suspension(ids.dave, true);

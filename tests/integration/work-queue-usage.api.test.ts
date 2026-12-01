@@ -7,9 +7,9 @@ import {
   Task,
   WorkQueuePage,
 } from '@aicos/contracts';
-import { startNative, stopNative } from '../support/native-api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -21,7 +21,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 let native: Awaited<ReturnType<typeof startNative>>;
 let rustAlice: ApiClient;
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
 let dave: ApiClient; // member
@@ -97,7 +97,7 @@ beforeAll(async () => {
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
   rustAlice = client(native.publicUrl, 'alice@alpha.test');
-  api = await startApi(db);
+  api = await startRustApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');

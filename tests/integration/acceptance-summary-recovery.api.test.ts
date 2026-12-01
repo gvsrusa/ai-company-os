@@ -10,8 +10,14 @@ import {
   TaskDetail,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import {
+  compareApiRead,
+  startNative,
+  stopNative,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -27,7 +33,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
 const migrated = new Map<ApiClient, ApiClient>();
-let api: TestApi;
+let api: RustTestApi;
 let alice: ApiClient; // owner, creates the work
 let dave: ApiClient; // member, reviews it
 let carol: ApiClient; // auditor
@@ -127,7 +133,7 @@ const knowledge = (title: string, scopeId: string, classification = 'internal') 
 beforeAll(async () => {
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
-  api = await startApi(db);
+  api = await startRustApi(db);
   alice = await api.as('alice@alpha.test');
   migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   dave = await api.as('dave@alpha.test');

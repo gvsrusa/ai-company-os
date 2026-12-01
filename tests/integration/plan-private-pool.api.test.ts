@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import type { AddressInfo } from 'node:net';
 import { pino } from 'pino';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -16,10 +15,13 @@ import { createPoolActivities } from '../../apps/worker/src/pool.js';
 import { createPoolClient } from '../../apps/worker/src/pool-client.js';
 import { PRIVATE_WORKER_VERSION } from '../../apps/worker/src/private-env.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
+import { client, createTenant, TEST_ENVELOPE_KEY, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
-import { startTestWorker, type TestWorker } from '../support/runtime.js';
+import { startNativeWorkflows } from '../support/native-workflows.js';
+import { pgUrl } from '../support/env.js';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 
 /**
  * ADR-0143: a plan draft whose planner runs on a private worker pool is generated there by one
@@ -31,9 +33,9 @@ import { startTestWorker, type TestWorker } from '../support/runtime.js';
  * proves that nothing was called on the platform (zero hosted calls).
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
-let worker: TestWorker;
+let stopWorker: (() => Promise<void>) | undefined;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
 let bob: ApiClient; // another tenant
@@ -43,7 +45,7 @@ let h: Record<string, string>;
 let bobTenant: string;
 let objective: ReturnType<typeof Objective.parse>;
 const taskQueue = `test-plan-pool-${randomUUID()}`;
-const ROUTE = 'test:scripted';
+const ROUTE = 'ollama:scripted';
 const PICKUP_SECONDS = 6;
 const V_OLD = 'aicos-private-worker/0.5.0';
 const stops: (() => Promise<void>)[] = [];
@@ -51,6 +53,10 @@ const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 
 /** The platform worker's own registry: any call here is a hosted call, which must never happen. */
 let hostedCalls = 0;
+const forbiddenModel = createServer((_req, res) => {
+  hostedCalls++;
+  res.writeHead(503).end();
+});
 
 const PLAN = JSON.stringify({
   tasks: [
@@ -230,7 +236,7 @@ const announced = async (draftId: string) =>
 /** A private worker in this process: its real HTTPS job loop and activities, no database. */
 function inProcessPool(token: string) {
   const client = createPoolClient({
-    apiUrl: `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`,
+    apiUrl: api.server,
     token,
     version: PRIVATE_WORKER_VERSION,
     activities: createPoolActivities({
@@ -265,17 +271,20 @@ beforeAll(async () => {
     WORKER_POOLS_ENABLED: 'true',
     TEMPORAL_TASK_QUEUE: taskQueue,
   });
-  api = await startApi(db, { taskQueue });
-  await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
-  worker = await startTestWorker(
-    db,
-    taskQueue,
-    () => {
-      hostedCalls += 1;
-      throw new Error('a hosted model call was attempted');
+  api = await startRustApi(db, { taskQueue });
+  forbiddenModel.listen(0, '127.0.0.1');
+  await once(forbiddenModel, 'listening');
+  const modelAddr = forbiddenModel.address();
+  if (!modelAddr || typeof modelAddr === 'string') throw Error('model fixture unavailable');
+  stopWorker = await startNativeWorkflows(taskQueue, undefined, undefined, {
+    workerDatabaseUrl: pgUrl('aicos_worker', db.name),
+    envelopeKey: TEST_ENVELOPE_KEY,
+    poolPickupSeconds: PICKUP_SECONDS,
+    modelTransport: {
+      ollamaUrl: 'http://127.0.0.1:' + modelAddr.port,
+      allowLoopbackEndpoints: true,
     },
-    { poolPickupSeconds: PICKUP_SECONDS },
-  );
+  });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   bob = await api.as('bob@beta.test');
@@ -339,7 +348,9 @@ beforeAll(async () => {
 afterAll(async () => {
   await stopNative(native?.child);
   for (const s of stops) await s();
-  await worker?.stop();
+  await stopWorker?.();
+  forbiddenModel.closeAllConnections();
+  forbiddenModel.close();
   await api?.close();
   await db?.drop();
 });

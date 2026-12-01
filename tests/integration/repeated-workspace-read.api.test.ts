@@ -1,7 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import type pg from 'pg';
 import { pino } from 'pino';
@@ -15,7 +14,8 @@ import { createPoolClient } from '../../apps/worker/src/pool-client.js';
 import { PRIVATE_WORKER_VERSION } from '../../apps/worker/src/private-env.js';
 import { workflowsPath } from '../../apps/worker/src/worker.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 import { fetchHistory } from '../support/history.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import {
@@ -39,7 +39,7 @@ import { fileRevision } from '../../apps/worker/src/workspace-edit.js';
 const dockerUp = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0;
 
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let worker: TestWorker;
 let alice: ApiClient;
 let bob: ApiClient;
@@ -193,7 +193,7 @@ async function pool(name: string): Promise<string> {
     .set('Authorization', `Bearer ${issued.token}`)
     .expect(200);
   const client = createPoolClient({
-    apiUrl: `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`,
+    apiUrl: api.server,
     token: issued.token!,
     version: PRIVATE_WORKER_VERSION,
     activities: createPoolActivities({
@@ -217,8 +217,7 @@ async function pool(name: string): Promise<string> {
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { taskQueue });
-  await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
+  api = await startRustApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, scripted, { repoFor });
   alice = await api.as('alice@alpha.test');
   bob = await api.as('bob@beta.test');

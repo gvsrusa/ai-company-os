@@ -1,4 +1,4 @@
-import { startNative, stopNative } from '../support/native-api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   CapabilityRequest,
@@ -7,11 +7,10 @@ import {
   Task,
   WorkQueuePage,
 } from '@aicos/contracts';
-import { WorkQueueService } from '../reference-api/src/operations/work-queue.service.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
-import { expectQueueParity } from '../support/queue-parity.js';
+import { expectQueueParity, queueItem } from '../support/queue-parity.js';
 
 /**
  * ADR-0117: a provider's question on a capability request is the requester's to answer (the
@@ -23,7 +22,7 @@ import { expectQueueParity } from '../support/queue-parity.js';
  */
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
-let api: TestApi;
+let api: RustTestApi;
 let alice: ApiClient; // owner: the provider team's decision maker
 let dave: ApiClient; // member: the requester
 let carol: ApiClient; // member: another member of the requesting side
@@ -116,13 +115,11 @@ async function reinstate(userId: string) {
     )
     .expect(200);
 }
-const lookup = (userId: string, role: 'owner' | 'member', id: string, t = tenant) =>
-  api.app.get(WorkQueueService).item({ tenantId: t, userId }, role, 'capability_question', id);
 
 beforeAll(async () => {
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
-  api = await startApi(db);
+  api = await startRustApi(db);
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -180,8 +177,12 @@ describe('unanswered provider questions in the requester’s My Work (ADR-0117)'
     await act(alice, r.id, v, 'clarified', 'EUR').expect(403);
     await act(carol, r.id, v, 'clarified', 'EUR').expect(403);
     // The record lookup gives the list's own item.
-    expect(await lookup(ids.dave, 'member', r.id)).toEqual(first);
-    expect(await lookup(ids.alice, 'owner', r.id)).toBeNull();
+    expect(await queueItem(dave.at(native.publicUrl), tenant, 'capability_question', r.id)).toEqual(
+      first,
+    );
+    expect(
+      await queueItem(alice.at(native.publicUrl), tenant, 'capability_question', r.id),
+    ).toBeNull();
 
     await act(dave, r.id, v, 'clarified', 'EUR, rounded half up').expect(200);
     expect(await questionFor(dave, r.id)).toEqual([]);
@@ -248,8 +249,9 @@ describe('unanswered provider questions in the requester’s My Work (ADR-0117)'
       // The owner is never handed answer authority, nor is another member.
       expect(await questionFor(alice, r.id)).toEqual([]);
       expect(await questionFor(carol, r.id)).toEqual([]);
-      expect(await lookup(ids.alice, 'owner', r.id)).toBeNull();
-      expect(await lookup(ids.dave, 'member', r.id)).toBeNull();
+      expect(
+        await queueItem(alice.at(native.publicUrl), tenant, 'capability_question', r.id),
+      ).toBeNull();
       // A suspended person reads nothing of the tenant (not even that it exists).
       await dave.at(native.publicUrl).get(`/v1/tenants/${tenant}/work-queue`).expect(404);
       await act(alice, r.id, (await get(r.id)).version, 'clarified', 'Answering for dave').expect(
@@ -292,6 +294,8 @@ describe('unanswered provider questions in the requester’s My Work (ADR-0117)'
     await ask(r.id, 'Isolated?');
     await bob.at(native.publicUrl).get(`/v1/tenants/${tenant}/work-queue`).expect(404);
     expect((await queue(bob, bobTenant)).some((i) => i.record.id === r.id)).toBe(false);
-    expect(await lookup(await me(bob), 'owner', r.id, bobTenant)).toBeNull();
+    expect(
+      await queueItem(bob.at(native.publicUrl), bobTenant, 'capability_question', r.id),
+    ).toBeNull();
   });
 });

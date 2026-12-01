@@ -12,8 +12,8 @@ import {
   WorkQueuePage,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { expectQueueParity } from '../support/queue-parity.js';
 
@@ -32,7 +32,7 @@ import { expectQueueParity } from '../support/queue-parity.js';
  * what an agent run produces (the task entering review, its evidence) is arranged directly.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 const nativeUsers = new Map<ApiClient, ApiClient>();
 const nativeFor = (who: ApiClient) => nativeUsers.get(who)!;
@@ -205,7 +205,7 @@ async function asRuntime(userId: string, fn: (c: pg.Client) => Promise<void>) {
 beforeAll(async () => {
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
-  api = await startApi(db);
+  api = await startRustApi(db);
   alice = await api.as('alice@alpha.test');
   nativeUsers.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   carol = await api.as('carol@alpha.test');

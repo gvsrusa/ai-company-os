@@ -4,12 +4,17 @@ import type { TestDatabase } from './db.js';
 import { startRustApi } from './native-api.js';
 
 /** Rust API and separate clients for asserting database and workflow side effects. */
-export async function startRuntimeApi(db: TestDatabase, taskQueue: string) {
-  const api = await startRustApi(db, { taskQueue });
+export async function startRuntimeApi(
+  db: TestDatabase,
+  config?: string | Parameters<typeof startRustApi>[1],
+) {
+  const opts = typeof config === 'string' ? { taskQueue: config } : config;
+  const api = await startRustApi(db, opts);
+  const namespace = opts?.env?.TEMPORAL_NAMESPACE ?? process.env.TEMPORAL_NAMESPACE ?? 'aicos';
   let connection: Connection;
   try {
     connection = await Connection.connect({
-      address: process.env.TEMPORAL_ADDRESS ?? '127.0.0.1:7233',
+      address: opts?.env?.TEMPORAL_ADDRESS ?? process.env.TEMPORAL_ADDRESS ?? '127.0.0.1:7233',
     });
   } catch (error) {
     await api.close();
@@ -19,7 +24,8 @@ export async function startRuntimeApi(db: TestDatabase, taskQueue: string) {
   return {
     ...api,
     storage,
-    temporal: new Client({ connection, namespace: process.env.TEMPORAL_NAMESPACE ?? 'aicos' }),
+    temporal: new Client({ connection, namespace }),
+    namespace,
     async close() {
       await Promise.all([api.close(), connection.close(), storage.destroy()]);
     },

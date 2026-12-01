@@ -2,7 +2,6 @@ import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync, rmSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
-import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,7 +18,8 @@ import { PRIVATE_WORKER_VERSION } from '../../apps/worker/src/private-env.js';
 import { workspaceDir } from '../../apps/worker/src/workspace.js';
 import { fileRevision } from '../../apps/worker/src/workspace-edit.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { fetchHistory } from '../support/history.js';
 import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runtime.js';
@@ -47,7 +47,7 @@ const dockerUp = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0
 const workflowsPath = fileURLToPath(new URL('../../apps/worker/src/workflows.ts', import.meta.url));
 
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let worker: TestWorker;
 let alice: ApiClient;
 let p: Portfolio;
@@ -214,7 +214,7 @@ function batchData(messages: ChatMessage[]): Record<string, unknown>[] {
 
 /** A pool client over the HTTPS job protocol at a reported version, on its own fresh disk. */
 async function poolClient(pool: string, token: string, version: string) {
-  const url = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+  const url = api.server;
   const root = await mkdtemp(path.join(tmpdir(), 'guarded-pool-'));
   (poolRoots[pool] ??= []).push(root);
   const client = createPoolClient({
@@ -266,8 +266,7 @@ function lose(pool: string | null) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { taskQueue });
-  await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
+  api = await startRustApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, () => scripted(), {
     repoFor,
     poolWriteLimitBytes: LIMIT,

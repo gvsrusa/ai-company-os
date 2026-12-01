@@ -1,6 +1,4 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { pino } from 'pino';
-import type { Kysely } from 'kysely';
 import {
   InvitationCreated,
   PushDeliveryPage,
@@ -10,11 +8,16 @@ import {
   Task,
   WorkQueuePage,
 } from '@aicos/contracts';
-import { createDb, type DB } from '@aicos/database';
-import { createOutboxRelay } from '../../apps/worker/src/relay.js';
+import { nativeRelay } from '../support/native-relay.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import {
+  runNativeJob,
+  startNative,
+  stopNative,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import {
   browser,
   pushTestEnv,
@@ -33,10 +36,9 @@ import {
  * the push service is a scripted local server, and the in-review state is arranged directly.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let taskOwner: ApiClient;
-let relayDb: Kysely<DB>;
 let push: PushReceiver;
 let alice: ApiClient; // owner: creates tasks, hands reviews over
 let carol: ApiClient; // admin: the first reviewer; another member of the tenant
@@ -51,8 +53,7 @@ const ids: Record<string, string> = {};
 const keys: Record<string, Browser> = {};
 const HOUR = 3_600_000;
 
-const relay = () =>
-  createOutboxRelay({ db: relayDb, log: pino({ level: 'silent' }), loopbackTargets: true });
+const relay = () => nativeRelay(db.runtimeUrl);
 async function drain() {
   const r = relay();
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
@@ -164,10 +165,9 @@ beforeAll(async () => {
   push = await startPushReceiver();
   const env = pushTestEnv();
   db = await createTestDatabase();
-  api = await startApi(db, { env });
+  api = await startRustApi(db, { env });
   native = await startNative(db.runtimeUrl, env);
   taskOwner = await api.as('alice@alpha.test');
-  relayDb = createDb(db.runtimeUrl, { max: 2 });
   alice = client(native.publicUrl, 'alice@alpha.test');
   carol = client(native.publicUrl, 'carol@alpha.test');
   dave = client(native.publicUrl, 'dave@alpha.test');
@@ -200,7 +200,6 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => {
   await stopNative(native?.child);
-  await relayDb?.destroy();
   await api?.close();
   await db?.drop();
   await push?.close();

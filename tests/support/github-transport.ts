@@ -4,11 +4,36 @@ import { githubTransport } from './github-tls.js';
 export { githubTransport } from './github-tls.js';
 
 export function githubRepositoryTransport(
-  service: (token: string) => Pick<RepositoryService, 'getRepository'>,
+  service: (
+    token: string,
+  ) => Pick<RepositoryService, 'getRepository'> &
+    Partial<Pick<RepositoryService, 'downloadTarball'>>,
 ) {
   return githubTransport(async (req, res) => {
+    const archive = /^\/repos\/([^/]+)\/([^/]+)\/tarball\/([a-f0-9]{40})$/.exec(req.url ?? '');
     const route = /^\/repos\/([^/]+)\/([^/]+)(?:\/git\/ref\/heads\/(.+))?$/.exec(req.url ?? '');
     const token = /^Bearer (.+)$/i.exec(req.headers.authorization ?? '')?.[1];
+    if (token && req.method === 'GET' && archive) {
+      try {
+        const repo = service(token);
+        if (!repo.downloadTarball) {
+          res.writeHead(404).end();
+          return;
+        }
+        const bytes = await repo.downloadTarball(
+          decodeURIComponent(archive[1]!),
+          decodeURIComponent(archive[2]!),
+          archive[3]!,
+        );
+        res.setHeader('Content-Type', 'application/gzip');
+        res.end(Buffer.from(bytes));
+        return;
+      } catch (err) {
+        if (err instanceof ProviderError && err.status === 0) res.destroy();
+        else res.writeHead(err instanceof ProviderError ? err.status : 503).end();
+        return;
+      }
+    }
     if (!token || req.method !== 'GET' || !route) {
       res.writeHead(token ? 404 : 401).end();
       return;

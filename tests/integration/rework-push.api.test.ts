@@ -1,8 +1,12 @@
-import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
+import {
+  runNativeJob,
+  startNative,
+  stopNative,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
 import { createECDH, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { pino } from 'pino';
-import type { Kysely } from 'kysely';
 import {
   Agent,
   AgentRun,
@@ -14,14 +18,12 @@ import {
   Task,
   TaskDetail,
 } from '@aicos/contracts';
-import { createDb, type DB } from '@aicos/database';
-import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { WorkQueueService } from '../reference-api/src/operations/work-queue.service.js';
+import { nativeRelay } from '../support/native-relay.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { browser, startPushReceiver, type PushReceiver } from '../support/push-receiver.js';
-import { expectQueueParity } from '../support/queue-parity.js';
+import { expectQueueParity, queueItem } from '../support/queue-parity.js';
 
 /**
  * ADR-0117: requested rework (ADR-0112) as an opt-in browser push. Sending work back plans one
@@ -36,8 +38,7 @@ import { expectQueueParity } from '../support/queue-parity.js';
  */
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
-let api: TestApi;
-let relayDb: Kysely<DB>;
+let api: RustTestApi;
 let push: PushReceiver;
 let alice: ApiClient; // owner: reviews dave's work
 let dave: ApiClient; // member: creates and starts the work
@@ -53,8 +54,7 @@ const dv = browser();
 const al = browser();
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 
-const relay = () =>
-  createOutboxRelay({ db: relayDb, log: pino({ level: 'silent' }), loopbackTargets: true });
+const relay = () => nativeRelay(db.runtimeUrl);
 async function drain() {
   const r = relay();
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
@@ -181,7 +181,7 @@ beforeAll(async () => {
   vapid.generateKeys();
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
-  api = await startApi(db, {
+  api = await startRustApi(db, {
     taskQueue,
     env: {
       VAPID_PUBLIC_KEY: vapid.getPublicKey().toString('base64url'),
@@ -190,7 +190,6 @@ beforeAll(async () => {
       ALLOW_LOOPBACK_INTEGRATION_TARGETS: 'true',
     },
   });
-  relayDb = createDb(db.runtimeUrl, { max: 2 });
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
   tenant = await createTenant(alice, 'rework-push');
@@ -231,7 +230,6 @@ beforeAll(async () => {
   await drain();
 }, 180_000);
 afterAll(async () => {
-  await relayDb?.destroy();
   await stopNative(native?.child);
   await api?.close();
   await db?.drop();
@@ -283,9 +281,7 @@ describe('requested rework reaches the person who starts it (ADR-0117)', () => {
     // Nothing of the reviewer's note or evidence on the lock screen.
     expect(JSON.stringify(payload)).not.toMatch(/Secret|4471|invoice/);
     // The link is the queue item's own link: the task's run preview.
-    const item = await api.app
-      .get(WorkQueueService)
-      .item({ tenantId: tenant, userId: ids.dave }, 'member', 'rework_requested', r.id);
+    const item = await queueItem(dave, tenant, 'rework_requested', r.id);
     expect(item).toMatchObject({ transitionId: x.id, link: { anchor: 'rework' } });
     expect(payload.url).toBe(queueLinkPath(tenant, item!.link, r.id));
     // Sending (and opening the preview) starts nothing: the task is still Ready, with no run.

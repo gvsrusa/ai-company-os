@@ -14,16 +14,9 @@ import {
 import { taskMessage } from '@aicos/agent-runtime';
 import { createDb, withRunTx } from '@aicos/database';
 import { reworkFeedback } from '../../apps/worker/src/activities.js';
-import { startNative, stopNative } from '../support/native-api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import {
-  client,
-  createTenant,
-  startApi,
-  type ApiClient,
-  type TestApi,
-  type TestUser,
-} from '../support/api.js';
+import { client, createTenant, type ApiClient, type TestUser } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { pgUrl } from '../support/env.js';
 
@@ -34,7 +27,7 @@ import { pgUrl } from '../support/env.js';
  * arranged directly; every decision under test goes through the public API.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -131,7 +124,7 @@ const rework = (
 beforeAll(async () => {
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl, { TEMPORAL_TASK_QUEUE: taskQueue });
-  api = await startApi(db, { taskQueue });
+  api = await startRustApi(db, { taskQueue });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');

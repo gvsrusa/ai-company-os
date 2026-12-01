@@ -21,8 +21,8 @@ import { tenantSecretPrefix, type RepositoryService } from '@aicos/integrations'
 import { PRIVATE_WORKER_VERSION } from '../../apps/worker/src/private-env.js';
 import { fileRevision } from '../../apps/worker/src/workspace-edit.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { git } from '../support/git.js';
 import {
@@ -54,12 +54,12 @@ import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
 const dockerUp = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0;
 
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let rustDave: ApiClient;
 let rustIdle: Awaited<ReturnType<typeof startNative>>;
 let rustIdleAlice: ApiClient;
-let idle: TestApi;
+let idle: RustTestApi;
 let worker: TestWorker;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member: may start runs
@@ -268,8 +268,8 @@ beforeAll(async () => {
     WORKER_POOLS_ENABLED: 'true',
   });
   rustDave = client(native.publicUrl, 'dave@alpha.test');
-  api = await startApi(db, { taskQueue });
-  idle = await startApi(db, { taskQueue: idleQueue });
+  api = await startRustApi(db, { taskQueue });
+  idle = await startRustApi(db, { taskQueue: idleQueue });
   worker = await startTestWorker(db, taskQueue, modelFor, { repoFor });
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');

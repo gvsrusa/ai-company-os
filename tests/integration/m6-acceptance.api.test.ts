@@ -10,9 +10,9 @@ import {
   OperationsSummary,
   ReconciliationResult,
 } from '@aicos/contracts';
-import { startNative, stopNative } from '../support/native-api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runtime.js';
 
@@ -25,7 +25,7 @@ import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runt
 let native: Awaited<ReturnType<typeof startNative>>;
 let rustAlice: ApiClient;
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let worker: TestWorker;
 let alice: ApiClient; // owner — provider team decisions
 let carol: ApiClient; // admin — independent approver
@@ -80,7 +80,7 @@ beforeAll(async () => {
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
   rustAlice = client(native.publicUrl, 'alice@alpha.test');
-  api = await startApi(db, { taskQueue });
+  api = await startRustApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, () => model);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');

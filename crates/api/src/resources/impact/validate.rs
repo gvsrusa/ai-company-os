@@ -1,7 +1,6 @@
 use super::*;
 use crate::tenants::{issue, type_name};
-use std::{path::PathBuf, process::Stdio, sync::LazyLock, time::Duration};
-use tokio::{io::AsyncWriteExt, process::Command, sync::Semaphore};
+use std::sync::LazyLock;
 
 const PATTERN: &str = r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?$";
 pub(super) static VERSION: LazyLock<regex::Regex> = LazyLock::new(|| {
@@ -85,82 +84,13 @@ pub(super) fn require_valid(
     ))
 }
 
-/// The pinned parser handles documents requiring full reference resolution and schema diagnostics.
-async fn parser_check(doc: &Value) -> Result<Value, Problem> {
-    static SLOTS: Semaphore = Semaphore::const_new(4);
-    let _permit = SLOTS.acquire().await.map_err(|_| Problem::Internal)?;
-    let root = std::env::current_dir().map_err(|_| Problem::Internal)?;
-    let script = root
-        .ancestors()
-        .map(|d| d.join("packages/application-catalog/openapi-parser.mjs"))
-        .find(|p| p.is_file())
-        .or_else(|| std::env::var_os("AICOS_OPENAPI_PARSER").map(PathBuf::from))
-        .ok_or(Problem::Internal)?;
-    let mut command = Command::new("node");
-    command.env_clear();
-    if let Some(path) = std::env::var_os("PATH") {
-        command.env("PATH", path);
-    }
-    let mut child = command
-        .arg(script)
-        .kill_on_drop(true)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| Problem::Internal)?;
-    let mut input = child.stdin.take().ok_or(Problem::Internal)?;
-    let encoded = serde_json::to_vec(doc).map_err(|_| Problem::Internal)?;
-    let output = tokio::time::timeout(Duration::from_secs(30), async move {
-        input.write_all(&encoded).await?;
-        drop(input);
-        child.wait_with_output().await
-    })
-    .await
-    .map_err(|_| Problem::Internal)?
-    .map_err(|_| Problem::Internal)?;
-    if !output.status.success() {
-        return Err(Problem::Internal);
-    }
-    let check: Value = serde_json::from_slice(&output.stdout).map_err(|_| Problem::Internal)?;
-    if check["ok"] != true {
-        return Ok(check);
-    }
-    let operations = aicos_catalog::openapi::operations(doc);
-    if operations.as_array().is_some_and(|v| v.len() > 2000) {
-        return Ok(json!({"ok":false,"errors":["too many operations (max 2000)"]}));
-    }
-    Ok(
-        json!({"ok":true,"openapi":doc["openapi"],"title":doc["info"]["title"].as_str().unwrap_or_default(),"operations":operations}),
-    )
-}
-
 pub(super) async fn validate_contract(protocol: &str, doc: &Value) -> Result<Value, Problem> {
     match protocol {
         "asyncapi" => Ok(aicos_catalog::asyncapi::validate(doc)),
         "json_schema_event" => serde_json::from_str(&aicos_catalog::event_schema::validate(doc))
             .map_err(|_| Problem::Internal),
         "openapi" => {
-            if !doc.is_object() {
-                return Ok(json!({"ok":false,"errors":["contract must be a JSON object"]}));
-            }
-            let valid = doc["openapi"]
-                .as_str()
-                .and_then(|s| s.rsplit_once('.'))
-                .is_some_and(|(prefix, patch)| {
-                    matches!(prefix, "3.0" | "3.1")
-                        && !patch.is_empty()
-                        && patch.bytes().all(|b| b.is_ascii_digit())
-                });
-            if !valid {
-                return Ok(
-                    json!({"ok":false,"errors":["only OpenAPI 3.0.x and 3.1.x documents are supported"]}),
-                );
-            }
-            let checked = match aicos_catalog::openapi::check(doc) {
-                Some(result) => result,
-                None => parser_check(doc).await?,
-            };
+            let checked = aicos_catalog::openapi::check(doc);
             if checked["ok"] != true {
                 return Ok(checked);
             }

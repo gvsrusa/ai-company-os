@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { createServer, type RequestListener, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -18,11 +17,11 @@ import {
   SignalList,
   SignalSource,
 } from '@aicos/contracts';
-import { GitHubRepositoryService, signEvent, tenantSecretPrefix } from '@aicos/integrations';
+import { signEvent, tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { githubTransport } from '../support/github-transport.js';
-import { startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -37,7 +36,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * else is real: PostgreSQL with RLS and Keycloak tokens.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let transport: Awaited<ReturnType<typeof githubTransport>>;
 let native: Awaited<ReturnType<typeof startNative>>;
 let rustDave: ApiClient;
@@ -146,10 +145,9 @@ beforeAll(async () => {
   github.server = createServer(serve);
   transport = await githubTransport(serve);
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
-  github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
-  api = await startApi(db, {
-    github: (token) => new GitHubRepositoryService(token, fetch, github.url),
+  api = await startRustApi(db, {
+    env: transport.env,
   });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -177,6 +175,7 @@ beforeAll(async () => {
   process.env[ids.secretVar] = SECRET;
   ids.ghVar = `${tenantSecretPrefix(tenant)}GH_TOKEN`;
   process.env[ids.ghVar] = 'test-only-token';
+  await api.restart();
   native = await startNative(db.runtimeUrl, transport.env);
   rustCarol = client(native.publicUrl, 'carol@alpha.test');
   rustDave = client(native.publicUrl, 'dave@alpha.test');

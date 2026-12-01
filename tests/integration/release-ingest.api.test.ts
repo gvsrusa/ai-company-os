@@ -3,8 +3,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createLocalJWKSet, jwtVerify, SignJWT } from 'jose';
 import { Build, Deployment, ServiceCredentialIssued } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import {
+  compareApiRead,
+  startNative,
+  stopNative,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -15,7 +21,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * Everything is real: PostgreSQL with RLS, Keycloak tokens for people, our own signing key.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let nativeAnon: ApiClient;
 let alice: ApiClient; // owner
@@ -110,7 +116,7 @@ beforeAll(async () => {
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
   nativeAnon = client(native.publicUrl);
-  api = await startApi(db);
+  api = await startRustApi(db);
   alice = await api.as('alice@alpha.test');
   bob = await api.as('bob@beta.test');
   const tenant = await createTenant(alice, 'ingest-tenant');

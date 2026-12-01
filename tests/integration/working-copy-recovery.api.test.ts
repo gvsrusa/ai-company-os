@@ -14,9 +14,9 @@ import { createPoolClient } from '../../apps/worker/src/pool-client.js';
 import { firstIssue, PoolWorkspaceToolInput } from '../../apps/worker/src/pool-contract.js';
 import { beginWrite } from '../../apps/worker/src/working-copy.js';
 import { workspaceDir, writeText } from '../../apps/worker/src/workspace.js';
-import type { AddressInfo } from 'node:net';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { git } from '../support/git.js';
 import {
@@ -46,7 +46,7 @@ import { fileRevision } from '../../apps/worker/src/workspace-edit.js';
 const dockerUp = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0;
 
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let worker: TestWorker;
 let alice: ApiClient;
 let p: Portfolio;
@@ -215,7 +215,7 @@ async function pool(
     ? { ...acts, poolWorkspaceTool: wrap(acts.poolWorkspaceTool) as typeof acts.poolWorkspaceTool }
     : acts;
   const client = createPoolClient({
-    apiUrl: `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`,
+    apiUrl: api.server,
     token: issued.token!,
     version: 'test-pool/1',
     activities,
@@ -233,8 +233,7 @@ async function pool(
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { taskQueue });
-  await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
+  api = await startRustApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, modelFor, { repoFor });
   alice = await api.as('alice@alpha.test');
   tenant = await createTenant(alice, 'working-copy-tenant');
@@ -268,6 +267,7 @@ beforeAll(async () => {
     .expect(200);
   const ref = `env:${tenantSecretPrefix(tenant)}WC_GH_TOKEN`;
   process.env[ref.slice(4)] = 'test-only-repo-token';
+  await api.restart();
   connection = (
     await alice
       .post(
@@ -474,9 +474,10 @@ describe.skipIf(!dockerUp)('the working copy is reproduced from durable records 
         try {
           if (damage === 'missing') await q('DELETE FROM artifacts WHERE id = $1', [w!.id]);
           else
-            await q(`UPDATE artifacts SET bytes = convert_to(repeat('x', size_bytes), 'UTF8') WHERE id = $1`, [
-              w!.id,
-            ]);
+            await q(
+              `UPDATE artifacts SET bytes = convert_to(repeat('x', size_bytes), 'UTF8') WHERE id = $1`,
+              [w!.id],
+            );
         } finally {
           await q('ALTER TABLE artifacts ENABLE TRIGGER artifacts_immutable');
         }

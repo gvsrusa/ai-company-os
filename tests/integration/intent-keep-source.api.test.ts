@@ -10,7 +10,8 @@ import {
 } from '@aicos/contracts';
 import { tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
 import { fileRevision } from '../../apps/worker/src/workspace-edit.js';
@@ -35,7 +36,7 @@ import {
  * - A stale form (a teammate's replacement, a changed task) creates neither an intent nor a run.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member: authorizes
 let carol: ApiClient; // auditor
@@ -202,7 +203,7 @@ async function started(taskId: string, attempts: string[]) {
 }
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { taskQueue });
+  api = await startRustApi(db, { taskQueue });
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
   carol = await api.as('carol@alpha.test');

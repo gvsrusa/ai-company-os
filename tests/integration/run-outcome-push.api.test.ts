@@ -2,8 +2,6 @@ import { checkOutcome, fenceRun, seedUndispatchedRun } from '../support/run-outc
 import { runNativeJob } from '../support/native-api.js';
 import { createECDH, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { pino } from 'pino';
-import type { Kysely } from 'kysely';
 import {
   InvitationCreated,
   MemberList,
@@ -12,10 +10,10 @@ import {
   RunAbandonmentReview,
   Task,
 } from '@aicos/contracts';
-import { createDb, type DB } from '@aicos/database';
-import { createOutboxRelay } from '../../apps/worker/src/relay.js';
+import { nativeRelay } from '../support/native-relay.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { browser, startPushReceiver, type PushReceiver } from '../support/push-receiver.js';
 
@@ -30,8 +28,7 @@ import { browser, startPushReceiver, type PushReceiver } from '../support/push-r
  * server. Only a healthy or ended workflow is a stub of Temporal's describe answer.
  */
 let db: TestDatabase;
-let api: TestApi;
-let relayDb: Kysely<DB>;
+let api: RustTestApi;
 let push: PushReceiver;
 let alice: ApiClient; // owner
 let carol: ApiClient; // second owner (an admin promoted in the database: no role-change route)
@@ -46,8 +43,7 @@ const ids: Record<string, string> = {};
 const key = browser();
 let n = 0;
 
-const relay = () =>
-  createOutboxRelay({ db: relayDb, log: pino({ level: 'silent' }), loopbackTargets: true });
+const relay = () => nativeRelay(db.runtimeUrl);
 async function drain() {
   const r = relay();
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
@@ -172,7 +168,7 @@ beforeAll(async () => {
   const vapid = createECDH('prime256v1');
   vapid.generateKeys();
   db = await createTestDatabase();
-  api = await startApi(db, {
+  api = await startRustApi(db, {
     taskQueue: `test-outcome-push-${randomUUID()}`,
     env: {
       VAPID_PUBLIC_KEY: vapid.getPublicKey().toString('base64url'),
@@ -181,7 +177,6 @@ beforeAll(async () => {
       ALLOW_LOOPBACK_INTEGRATION_TARGETS: 'true',
     },
   });
-  relayDb = createDb(db.runtimeUrl, { max: 2 });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -237,7 +232,6 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
-  await relayDb?.destroy();
   await api?.close();
   await db?.drop();
   await push?.close();

@@ -10,8 +10,8 @@ import {
   TaskEvidence,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -21,7 +21,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * the public API, and the pull request as the reviewer saw it is read through the API too.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let alice: ApiClient; // owner, creates the work
 let dave: ApiClient; // member, reviews it
@@ -184,7 +184,7 @@ beforeAll(async () => {
   db = await createTestDatabase();
   const taskQueue = `test-pr-selection-${randomUUID()}`;
   native = await startNative(db.runtimeUrl, { TEMPORAL_TASK_QUEUE: taskQueue });
-  api = await startApi(db, { taskQueue });
+  api = await startRustApi(db, { taskQueue });
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
   bob = await api.as('bob@beta.test');

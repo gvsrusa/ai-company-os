@@ -1,10 +1,12 @@
+import { githubTransport } from '../support/github-transport.js';
+import { temporalRpc } from '../support/temporal-rpc.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { InvitationCreated, RunFilesWritten, Task } from '@aicos/contracts';
 import { workspaceRevision } from '../../apps/worker/src/publication.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -16,7 +18,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * Keycloak user under RLS, and none reaches Temporal, a pool or GitHub.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -113,15 +115,24 @@ async function write(runId: string, seq: number, tool: string, path: string, con
   return id;
 }
 
+let deniedTemporal: Awaited<ReturnType<typeof temporalRpc>> | undefined;
+const workflowCalls: string[] = [];
+
+let deniedGitHub: Awaited<ReturnType<typeof githubTransport>> | undefined;
+
 beforeAll(async () => {
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
-  api = await startApi(db, {
-    github: () => {
-      githubBuilt += 1;
-      throw new Error('GitHub must not be called by an inspection read');
-    },
+  deniedGitHub = await githubTransport((_, response) => {
+    githubBuilt++;
+    response.writeHead(503).end();
   });
+  deniedTemporal = await temporalRpc((method) => {
+    workflowCalls.push(method);
+    return { code: 12 };
+  });
+  const env = { ...deniedGitHub.env, TEMPORAL_ADDRESS: deniedTemporal.address };
+  native = await startNative(db.runtimeUrl, env);
+  api = await startRustApi(db, { env });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   bob = await api.as('bob@beta.test');
@@ -259,6 +270,8 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await deniedGitHub?.close();
+  await deniedTemporal?.close();
   await stopNative(native?.child);
   await api?.close();
   await db?.drop();
@@ -408,27 +421,17 @@ describe('files written (ADR-0152)', () => {
   });
 
   it('opening the view makes no worker, pool or GitHub call', async () => {
-    const wf = api.deps.temporal.workflow;
-    const spies = [
-      vi.spyOn(wf, 'start'),
-      vi.spyOn(wf, 'execute'),
-      vi.spyOn(wf, 'getHandle'),
-      vi.spyOn(wf, 'signalWithStart'),
-    ];
+    const beforeCalls = [...workflowCalls];
     const jobs = async () =>
       Number((await db.su.query<{ n: string }>('SELECT count(*) AS n FROM pool_jobs')).rows[0]!.n);
     const before = { jobs: await jobs(), github: githubBuilt };
-    try {
-      for (const [k, r] of Object.entries(runs)) {
-        if (k === 'foreign') continue;
-        const res = await alice.get(`/v1/agent-runs/${r}/files`, h());
-        expect([200]).toContain(res.status);
-      }
-      for (const s of spies) expect(s).not.toHaveBeenCalled();
-      expect(githubBuilt).toBe(before.github);
-      expect(await jobs()).toBe(before.jobs);
-    } finally {
-      for (const s of spies) s.mockRestore();
+    for (const [k, r] of Object.entries(runs)) {
+      if (k === 'foreign') continue;
+      const res = await alice.get(`/v1/agent-runs/${r}/files`, h());
+      expect([200]).toContain(res.status);
     }
+    expect(workflowCalls).toEqual(beforeCalls);
+    expect(githubBuilt).toBe(before.github);
+    expect(await jobs()).toBe(before.jobs);
   });
 });

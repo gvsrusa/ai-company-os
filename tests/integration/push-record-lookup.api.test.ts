@@ -1,8 +1,13 @@
-import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
+import { queueItem } from '../support/queue-parity.js';
+import {
+  runNativeJob,
+  startNative,
+  stopNative,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
 import { createECDH } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { pino } from 'pino';
-import type { Kysely } from 'kysely';
 import {
   InvitationCreated,
   MemberList,
@@ -11,11 +16,9 @@ import {
   Task,
   WorkQueuePage,
 } from '@aicos/contracts';
-import { createDb, type DB } from '@aicos/database';
-import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { WorkQueueService } from '../reference-api/src/operations/work-queue.service.js';
+import { nativeRelay } from '../support/native-relay.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { browser, startPushReceiver, type PushReceiver } from '../support/push-receiver.js';
 
 /**
@@ -30,8 +33,7 @@ import { browser, startPushReceiver, type PushReceiver } from '../support/push-r
  */
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
-let api: TestApi;
-let relayDb: Kysely<DB>;
+let api: RustTestApi;
 let push: PushReceiver;
 let alice: ApiClient; // owner: creates tasks
 let carol: ApiClient; // member: another reviewer
@@ -48,8 +50,7 @@ let aliceId: string;
 const dv = browser();
 const BACKLOG = 2050;
 
-const relay = () =>
-  createOutboxRelay({ db: relayDb, log: pino({ level: 'silent' }), loopbackTargets: true });
+const relay = () => nativeRelay(db.runtimeUrl);
 async function drain() {
   const r = relay();
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
@@ -134,7 +135,7 @@ beforeAll(async () => {
   vapid.generateKeys();
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
-  api = await startApi(db, {
+  api = await startRustApi(db, {
     env: {
       VAPID_PUBLIC_KEY: vapid.getPublicKey().toString('base64url'),
       VAPID_PRIVATE_KEY: vapid.getPrivateKey().toString('base64url'),
@@ -142,7 +143,6 @@ beforeAll(async () => {
       ALLOW_LOOPBACK_INTEGRATION_TARGETS: 'true',
     },
   });
-  relayDb = createDb(db.runtimeUrl, { max: 2 });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -188,7 +188,6 @@ beforeAll(async () => {
   await drain();
 }, 180_000);
 afterAll(async () => {
-  await relayDb?.destroy();
   await stopNative(native?.child);
   await api?.close();
   await db?.drop();
@@ -236,9 +235,7 @@ describe('an eligible record past position 2,000', () => {
     expect(position).toBe(BACKLOG + 1);
     expect(position).toBeGreaterThan(2000);
 
-    const direct = await api.app
-      .get(WorkQueueService)
-      .item({ tenantId: tenant, userId: daveId }, 'member', 'task_review', s.task);
+    const direct = await queueItem(dave, tenant, 'task_review', s.task);
     expect(direct).toMatchObject({
       kind: 'task_review',
       record: { id: s.task },
@@ -353,10 +350,6 @@ describe('tenant isolation', () => {
     ]);
     expect(hits(name)).toHaveLength(0);
     // The record lookup under the other tenant does not see the task at all.
-    expect(
-      await api.app
-        .get(WorkQueueService)
-        .item({ tenantId: other, userId: daveId }, 'member', 'task_review', s.task),
-    ).toBeNull();
+    expect(await queueItem(dave, other, 'task_review', s.task)).toBeNull();
   });
 });

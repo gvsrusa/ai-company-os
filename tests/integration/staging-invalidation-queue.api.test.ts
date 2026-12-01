@@ -1,8 +1,8 @@
+import { githubTransport } from '../support/github-transport.js';
 import { compareTrace } from '../support/deployment-verification.js';
-import { startNative, stopNative } from '../support/native-api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   ApprovalRequest,
@@ -15,9 +15,9 @@ import {
   SignalIntake,
   WorkQueuePage,
 } from '@aicos/contracts';
-import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
+import { tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -32,7 +32,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
-let api: TestApi;
+let api: RustTestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin
 let dave: ApiClient; // member, on call
@@ -224,6 +224,8 @@ const items = async (who: ApiClient, t = p.tenant) =>
     ).body,
   ).items;
 
+let transport: Awaited<ReturnType<typeof githubTransport>> | undefined;
+
 beforeAll(async () => {
   github.server = createServer((req, res) => {
     const [path] = (req.url ?? '').split('?') as [string];
@@ -281,11 +283,13 @@ beforeAll(async () => {
     });
   });
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
-  github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
-  api = await startApi(db, {
-    github: (token) => new GitHubRepositoryService(token, fetch, github.url),
+  transport = await githubTransport((req, res) => {
+    github.server!.emit('request', req, res);
+  });
+  native = await startNative(db.runtimeUrl, transport.env);
+  api = await startRustApi(db, {
+    env: transport.env,
   });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -310,6 +314,7 @@ beforeAll(async () => {
   ids.dave = (await dave.get('/v1/me').expect(200)).body.id;
   ids.ghVar = `${tenantSecretPrefix(tenant)}GH_TOKEN`;
   process.env[ids.ghVar] = 'test-only-token';
+  await api.restart();
   ids.connection = (
     await alice
       .post(
@@ -362,6 +367,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await transport?.close();
   await stopNative(native?.child);
   await api?.close();
   await db?.drop();

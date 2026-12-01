@@ -1,6 +1,6 @@
 import pg from 'pg';
 import request from 'supertest';
-import { startNative, stopNative } from '../support/native-api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   AgentRun,
@@ -14,14 +14,7 @@ import {
 } from '@aicos/contracts';
 import { PRIVATE_WORKER_REQUIRED } from '@aicos/domain';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import {
-  client,
-  createTenant,
-  startApi,
-  type ApiClient,
-  type TestApi,
-  type TestUser,
-} from '../support/api.js';
+import { client, createTenant, type ApiClient, type TestUser } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -37,7 +30,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
 const poolPost = (path: string, body: object) => request(native.publicUrl).post(path).send(body);
-let api: TestApi;
+let api: RustTestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
 let bob: ApiClient; // another tenant
@@ -162,7 +155,7 @@ async function fresh(slug: string) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { env });
+  api = await startRustApi(db, { env });
   native = await startNative(db.runtimeUrl, { ...env, WORKER_POOLS_ENABLED: 'true' });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');

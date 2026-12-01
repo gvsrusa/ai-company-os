@@ -9,7 +9,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AgentRun, ExecutionPolicy, WorkerPoolIssued, WorkerPoolJob } from '@aicos/contracts';
 import { PRIVATE_WORKER_REQUIRED } from '@aicos/domain';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -24,7 +25,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 const ROOT = path.resolve(import.meta.dirname, '../..');
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let alice: ApiClient;
 let p: Portfolio;
 let tenant: string;
@@ -131,11 +132,10 @@ function workerA(url: string, pool: { id: string; token: string }, stateDir: str
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, {
+  api = await startRustApi(db, {
     env: { POOL_HEARTBEAT_LIMIT_PER_MIN: '5000', POOL_HEARTBEAT_IP_LIMIT_PER_MIN: '20000' },
   });
-  await new Promise<void>((r) => api.server.listen(0, '127.0.0.1', r));
-  apiUrl = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+  apiUrl = api.server;
   alice = await api.as('alice@alpha.test');
   tenant = await createTenant(alice, 'stop-report-restart');
   p = await seedPortfolio(alice, tenant);

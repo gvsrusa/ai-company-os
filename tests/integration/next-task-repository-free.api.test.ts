@@ -1,4 +1,4 @@
-import { startNative, stopNative } from '../support/native-api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -13,7 +13,7 @@ import {
   WorkerPoolIssued,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 
 /**
  * ADR-0191: start the chosen Next task without connecting a repository. A chosen task naming no
@@ -27,7 +27,7 @@ import { createTenant, startApi, type ApiClient, type TestApi } from '../support
  */
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
-let api: TestApi;
+let api: RustTestApi;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
 let bob: ApiClient; // owner of another tenant
@@ -194,7 +194,7 @@ async function projectWithRepo(company: string, slug: string) {
 beforeAll(async () => {
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
-  api = await startApi(db);
+  api = await startRustApi(db);
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
   bob = await api.as('bob@beta.test');

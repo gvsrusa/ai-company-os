@@ -10,8 +10,8 @@ import {
 } from '@aicos/contracts';
 import { tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
 import { fileRevision } from '../../apps/worker/src/workspace-edit.js';
@@ -31,7 +31,7 @@ import { renewIntentRequest } from '../../apps/web/src/app/run-terms.js';
  * - Negative paths: another tenant (404), an auditor (403), an expiry out of range (400).
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let rustDave: ApiClient;
 let alice: ApiClient; // owner
@@ -194,7 +194,7 @@ beforeAll(async () => {
     WORKER_POOLS_ENABLED: 'true',
   });
   rustDave = client(native.publicUrl, 'dave@alpha.test');
-  api = await startApi(db, { taskQueue });
+  api = await startRustApi(db, { taskQueue });
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
   carol = await api.as('carol@alpha.test');

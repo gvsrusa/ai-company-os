@@ -9,12 +9,6 @@ export default async function setup(): Promise<() => Promise<void>> {
   });
   try {
     await c.connect();
-    // Remove databases leaked by interrupted runs.
-    const stale = await c.query<{ datname: string }>(
-      `SELECT datname FROM pg_database WHERE datname LIKE 'aicos_t_%'`,
-    );
-    for (const { datname } of stale.rows)
-      await c.query(`DROP DATABASE IF EXISTS ${datname} WITH (FORCE)`);
   } catch (err) {
     throw new Error('PostgreSQL unavailable. Run `pnpm infra:up` first.', { cause: err });
   } finally {

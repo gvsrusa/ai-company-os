@@ -1,3 +1,4 @@
+import { startRuntimeApi, type RuntimeApi } from '../support/runtime-api.js';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { randomUUID } from 'node:crypto';
@@ -18,7 +19,7 @@ import { modelRegistry } from '../../apps/worker/src/models.js';
 import { asRuntime, createTestDatabase, type TestDatabase } from '../support/db.js';
 import { pgUrl } from '../support/env.js';
 import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import {
   UnboundedModel,
@@ -38,7 +39,7 @@ import {
  * a settled call costs its completion tokens (10 micros).
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RuntimeApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let rustAlice: ApiClient;
 let worker: TestWorker;
@@ -194,7 +195,7 @@ beforeAll(async () => {
     WORKER_POOLS_ENABLED: 'true',
   });
   rustAlice = client(native.publicUrl, 'alice@alpha.test');
-  api = await startApi(db, { taskQueue });
+  api = await startRuntimeApi(db, { taskQueue });
   // TEST-ONLY: `unbounded` is a paid endpoint served by the scripted model, which cannot bound
   // its usage; every other route goes to the production registry (real adapter, local stand-in).
   worker = await startTestWorker(
@@ -383,7 +384,7 @@ describe('admission before any network I/O', () => {
       if (existingLimit) await setLimit(pr, RESERVATION);
       const before = await limit(pr);
       // A queued run on a dedicated, unpolled queue lets the test control its reservations.
-      const manualApi = await startApi(db, { taskQueue: `manual-spend-${randomUUID()}` });
+      const manualApi = await startRuntimeApi(db, { taskQueue: `manual-spend-${randomUUID()}` });
       let runId: string | undefined;
       try {
         const run = await start(
@@ -443,7 +444,7 @@ describe('admission before any network I/O', () => {
           expect(view.settledMicros + view.heldMicros).toBeLessThanOrEqual(view.limitMicros);
       } finally {
         if (runId)
-          await manualApi.deps.temporal.workflow
+          await manualApi.temporal.workflow
             .getHandle(`agent-run-${runId}`)
             .terminate('test cleanup')
             .catch(() => undefined);

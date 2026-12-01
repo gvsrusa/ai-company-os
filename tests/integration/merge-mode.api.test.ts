@@ -1,7 +1,6 @@
 import { githubTransport } from '../support/github-transport.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   ApprovalRequest,
@@ -12,12 +11,12 @@ import {
   RepositoryMergeMode,
 } from '@aicos/contracts';
 import { createDb, withRunTx } from '@aicos/database';
-import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
+import { tenantSecretPrefix } from '@aicos/integrations';
 import type { WorkEnvelope } from '@aicos/agent-runtime';
 import { requestPullRequestMerge } from '../../apps/worker/src/approvals.js';
 import { asRuntime, createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { pgUrl } from '../support/env.js';
 
@@ -32,7 +31,7 @@ import { pgUrl } from '../support/env.js';
  * else is real: PostgreSQL with RLS, Keycloak tokens, the worker role.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let transport: Awaited<ReturnType<typeof githubTransport>>;
 let native: Awaited<ReturnType<typeof startNative>>;
 let nativeAlice: ApiClient;
@@ -137,10 +136,12 @@ beforeAll(async () => {
     });
   });
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
-  github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase(process.env.R8A_MIGRATE_TO ?? 'latest');
-  api = await startApi(db, {
-    github: (token) => new GitHubRepositoryService(token, fetch, github.url),
+  transport = await githubTransport((req, res) => {
+    github.server!.emit('request', req, res);
+  });
+  api = await startRustApi(db, {
+    env: transport.env,
   });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -165,9 +166,7 @@ beforeAll(async () => {
 
   const ref = `env:${tenantSecretPrefix(tenant)}GH_TOKEN`;
   process.env[ref.slice(4)] = 'test-only-token';
-  transport = await githubTransport((req, res) => {
-    github.server!.emit('request', req, res);
-  });
+  await api.restart();
   native = await startNative(db.runtimeUrl, transport.env);
   nativeAlice = client(native.publicUrl, 'alice@alpha.test');
   ids.secretVar = ref.slice(4);

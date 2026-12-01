@@ -1,0 +1,612 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "lost"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "published"
+        },
+        "sandbox": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "exitCode": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "stdout": {
+                  "type": "string",
+                  "maxLength": 200000
+                },
+                "stderr": {
+                  "type": "string",
+                  "maxLength": 200000
+                },
+                "timedOut": {
+                  "type": "boolean"
+                },
+                "durationMs": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 100000000
+                }
+              },
+              "required": [
+                "exitCode",
+                "stdout",
+                "stderr",
+                "timedOut",
+                "durationMs"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "testRunner": {
+          "type": "string",
+          "enum": [
+            "node_test",
+            "python_unittest"
+          ]
+        },
+        "draft": {
+          "type": "boolean"
+        },
+        "commitSha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "pr": {
+          "type": "object",
+          "properties": {
+            "number": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "url": {
+              "type": "string",
+              "maxLength": 500,
+              "pattern": "^https:\\/\\/[^\\s/]+\\/[^\\s]+\\/pull\\/[0-9]+$"
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "open",
+                "closed",
+                "merged"
+              ]
+            }
+          },
+          "required": [
+            "number",
+            "url",
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        "treeSha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "recovered": {
+          "type": "boolean"
+        },
+        "deleted": {
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 300
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            },
+            "required": [
+              "path",
+              "sha256"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "status",
+        "sandbox",
+        "testRunner",
+        "draft",
+        "commitSha",
+        "pr"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "repair"
+        },
+        "sandbox": {
+          "type": "object",
+          "properties": {
+            "exitCode": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "stdout": {
+              "type": "string",
+              "maxLength": 200000
+            },
+            "stderr": {
+              "type": "string",
+              "maxLength": 200000
+            },
+            "timedOut": {
+              "type": "boolean"
+            },
+            "durationMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100000000
+            }
+          },
+          "required": [
+            "exitCode",
+            "stdout",
+            "stderr",
+            "timedOut",
+            "durationMs"
+          ],
+          "additionalProperties": false
+        },
+        "testRunner": {
+          "type": "string",
+          "enum": [
+            "node_test",
+            "python_unittest"
+          ]
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "deleted": {
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 300
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            },
+            "required": [
+              "path",
+              "sha256"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "status",
+        "sandbox",
+        "testRunner",
+        "revision"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "withheld"
+        },
+        "sandbox": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "exitCode": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "stdout": {
+                  "type": "string",
+                  "maxLength": 200000
+                },
+                "stderr": {
+                  "type": "string",
+                  "maxLength": 200000
+                },
+                "timedOut": {
+                  "type": "boolean"
+                },
+                "durationMs": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 100000000
+                }
+              },
+              "required": [
+                "exitCode",
+                "stdout",
+                "stderr",
+                "timedOut",
+                "durationMs"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "testRunner": {
+          "type": "string",
+          "enum": [
+            "node_test",
+            "python_unittest"
+          ]
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "deleted": {
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 300
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            },
+            "required": [
+              "path",
+              "sha256"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "status",
+        "sandbox",
+        "testRunner",
+        "revision"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "unchanged"
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "status",
+        "revision"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "conflict"
+        },
+        "sandbox": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "exitCode": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "stdout": {
+                  "type": "string",
+                  "maxLength": 200000
+                },
+                "stderr": {
+                  "type": "string",
+                  "maxLength": 200000
+                },
+                "timedOut": {
+                  "type": "boolean"
+                },
+                "durationMs": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 100000000
+                }
+              },
+              "required": [
+                "exitCode",
+                "stdout",
+                "stderr",
+                "timedOut",
+                "durationMs"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "testRunner": {
+          "type": "string",
+          "enum": [
+            "node_test",
+            "python_unittest"
+          ]
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "deleted": {
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 300
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            },
+            "required": [
+              "path",
+              "sha256"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "conflict": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "branch_other_parent",
+                "branch_other_tree",
+                "pull_request_head_moved",
+                "pull_request_retargeted",
+                "pull_request_closed",
+                "pull_request_other_repository"
+              ]
+            },
+            "branch": {
+              "type": "string",
+              "maxLength": 255
+            },
+            "expected": {
+              "type": "object",
+              "properties": {
+                "baseSha": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{40}$"
+                },
+                "treeSha": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{40}$"
+                },
+                "baseBranch": {
+                  "type": "string",
+                  "maxLength": 255
+                }
+              },
+              "required": [
+                "baseSha",
+                "treeSha",
+                "baseBranch"
+              ],
+              "additionalProperties": false
+            },
+            "observed": {
+              "type": "object",
+              "properties": {
+                "branchSha": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{40}$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "treeSha": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{40}$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "parents": {
+                  "anyOf": [
+                    {
+                      "maxItems": 20,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{40}$"
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "pullRequest": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "number": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "url": {
+                          "type": "string",
+                          "maxLength": 500,
+                          "pattern": "^https:\\/\\/[^\\s/]+\\/[^\\s]+\\/pull\\/[0-9]+$"
+                        },
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "open",
+                            "closed",
+                            "merged"
+                          ]
+                        },
+                        "headSha": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{40}$"
+                        },
+                        "baseBranch": {
+                          "type": "string",
+                          "maxLength": 255
+                        }
+                      },
+                      "required": [
+                        "number",
+                        "url",
+                        "state",
+                        "headSha",
+                        "baseBranch"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "branchSha",
+                "treeSha",
+                "parents",
+                "pullRequest"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "kind",
+            "branch",
+            "expected",
+            "observed"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "status",
+        "sandbox",
+        "testRunner",
+        "revision",
+        "conflict"
+      ],
+      "additionalProperties": false
+    }
+  ]
+}

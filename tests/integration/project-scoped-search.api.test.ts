@@ -1,9 +1,10 @@
-import { startNative, stopNative } from '../support/native-api.js';
+import { githubTransport } from '../support/github-transport.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { InvitationCreated, SearchPage, Task } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -14,7 +15,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
-let api: TestApi;
+let api: RustTestApi;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
 let bob: ApiClient; // owner of another tenant
@@ -24,7 +25,6 @@ let tenant: string;
 let bobTenant: string;
 const ids: Record<string, string> = {};
 let githubCalls = 0;
-const realFetch = globalThis.fetch;
 const TITLE = 'Reconcile ledger totals';
 
 const search = (c: ApiClient, q: string, extra: Record<string, string> = {}, t = tenant) =>
@@ -91,20 +91,17 @@ async function pullRequest(repositoryId: string, path: string, project: string, 
   ).rows[0]!.id;
 }
 
+let deniedGitHub: Awaited<ReturnType<typeof githubTransport>> | undefined;
+
 beforeAll(async () => {
-  globalThis.fetch = ((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    if (/github/i.test(new URL(url).hostname)) githubCalls++;
-    return realFetch(input, init);
-  }) as typeof fetch;
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
-  api = await startApi(db, {
-    github: () => {
-      githubCalls++;
-      throw new Error('search must not read GitHub');
-    },
+  deniedGitHub = await githubTransport((_, response) => {
+    githubCalls++;
+    response.writeHead(503).end();
   });
+  const env = { ...deniedGitHub.env };
+  native = await startNative(db.runtimeUrl, env);
+  api = await startRustApi(db, { env });
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
   bob = await api.as('bob@beta.test');
@@ -149,8 +146,8 @@ beforeAll(async () => {
   );
 }, 120_000);
 afterAll(async () => {
+  await deniedGitHub?.close();
   await stopNative(native?.child);
-  globalThis.fetch = realFetch;
   await api?.close();
   await db?.drop();
 });

@@ -2,7 +2,6 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import pg from 'pg';
-import { pino } from 'pino';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   AgentRun,
@@ -16,13 +15,11 @@ import {
   InvitationCreated,
 } from '@aicos/contracts';
 import { tenantSecretPrefix, verifyEventSignature } from '@aicos/integrations';
-import { createDb, type DB } from '@aicos/database';
-import type { Kysely } from 'kysely';
-import { createOutboxRelay } from '../../apps/worker/src/relay.js';
+import { nativeRelay } from '../support/native-relay.js';
 import { pgUrl } from '../support/env.js';
-import { startNative, stopNative } from '../support/native-api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { startMcpServer, type TestMcpServer } from '../support/mcp-server.js';
 import {
@@ -45,14 +42,13 @@ import {
  * local HTTP services on loopback (allowed by the test deployment flag and the owner).
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let nativeAlice: ApiClient;
 let nativeCarol: ApiClient;
 let nativeBob: ApiClient;
 let worker: TestWorker;
 let model: ScriptedModel;
-let relayDb: Kysely<DB>;
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin
 let dave: ApiClient; // member
@@ -119,13 +115,8 @@ const ro = {
 const readonlyDsn = () =>
   `postgres://${ro.role}:${ro.password}@${process.env.TEST_PG_HOST ?? '127.0.0.1'}:${process.env.POSTGRES_PORT ?? '55432'}/${ro.db}?sslmode=disable`;
 
-const relay = (backoff?: (n: number) => number) =>
-  createOutboxRelay({
-    db: relayDb,
-    log: pino({ level: 'silent' }),
-    loopbackTargets: true,
-    ...(backoff ? { backoffMs: backoff } : {}),
-  });
+const relay = (retryImmediately = false) =>
+  nativeRelay(db.runtimeUrl, retryImmediately ? { AICOS_RELAY_TEST_RETRY_BASE_MS: '0' } : {});
 async function drain(r: ReturnType<typeof relay>) {
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
   throw new Error('relay did not drain');
@@ -198,9 +189,7 @@ beforeAll(async () => {
     SECRET_STORE_MASTER_KEY_REF: 'env:TEST_QUERY_KEY',
     TEST_QUERY_KEY: randomBytes(32).toString('base64'),
   };
-  api = await startApi(db, { taskQueue, env: keyEnv });
-  worker = await startTestWorker(db, taskQueue, () => model);
-  relayDb = createDb(db.runtimeUrl, { max: 4 });
+  api = await startRustApi(db, { taskQueue, env: keyEnv });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -250,6 +239,23 @@ beforeAll(async () => {
   await rdb.query(`CREATE SEQUENCE ticket_seq`);
   await rdb.query(`GRANT USAGE ON SEQUENCE ticket_seq TO ${ro.role}`);
   await rdb.end();
+  const host = `${process.env.TEST_PG_HOST ?? '127.0.0.1'}:${process.env.POSTGRES_PORT ?? '55432'}`;
+  secret(tenant, 'WAREHOUSE_URL', readonlyDsn());
+  secret(tenant, 'SU_URL', `${pgUrl('postgres', ro.db)}?sslmode=disable`);
+  secret(
+    tenant,
+    'WRITER_URL',
+    `postgres://${ro.writer}:${ro.password}@${host}/${ro.db}?sslmode=disable`,
+  );
+  secret(
+    tenant,
+    'FILES_URL',
+    `postgres://${ro.files}:${ro.password}@${host}/${ro.db}?sslmode=disable`,
+  );
+  secret(tenant, 'ORDERS_TOKEN', 'orders-token-123');
+  secret(tenant, 'MCP_TOKEN', 'mcp-token-0123456789');
+  await api.restart();
+  worker = await startTestWorker(db, taskQueue, () => model);
   native = await startNative(db.runtimeUrl, {
     ...keyEnv,
     ALLOW_LOOPBACK_INTEGRATION_TARGETS: 'true',
@@ -266,7 +272,6 @@ afterAll(async () => {
   await stopNative(native?.child);
   await worker?.stop();
   await api?.close();
-  await relayDb?.destroy();
   await db?.drop();
   await mcp?.close();
   await new Promise((r) => rest.server?.close(r));
@@ -432,7 +437,7 @@ describe('connections (INT-001)', () => {
     });
   });
 
-  it('keeps a revocation made through Nest while Rust is waiting for a remote verification', async () => {
+  it('keeps a revocation made on one server while another waits for remote verification', async () => {
     const started = Promise.withResolvers<undefined>();
     const release = Promise.withResolvers<undefined>();
     const server = createServer((_req, res) => {
@@ -865,7 +870,7 @@ describe('read-only database connector and approved export (INT-007)', () => {
     expect(audit.rows[0].event_metadata).toEqual(audit.rows[1].event_metadata);
   });
 
-  it('uses an encrypted credential written in Nest and enforces its revocation on the next native query', async () => {
+  it('reads an encrypted credential across server processes and enforces its revocation', async () => {
     const path = `/v1/companies/${p.company}/secrets/QUERY_WAREHOUSE`;
     await alice.put(path, { value: readonlyDsn() }, h).expect(201);
     const c = Connection.parse(
@@ -1219,7 +1224,7 @@ describe('event subscriptions and the outbox relay (INT-012)', () => {
     expect(unpublished.rows[0].next_attempt_at.getTime()).toBeGreaterThan(Date.now());
     // Zero backoff (and a due time in the past) to reach the last attempt quickly.
     await db.su.query(`UPDATE outbox_events SET next_attempt_at = now() WHERE id = $1`, [eventId]);
-    const fast = relay(() => 0);
+    const fast = relay(true);
     const fails = () => hook.got.filter((g) => g.path === '/fail').length;
     for (let i = 0; i < 100 && fails() < 8; i += 1) {
       await fast.runOnce();
@@ -1291,7 +1296,7 @@ describe('event subscriptions and the outbox relay (INT-012)', () => {
     // The receiver recovered: the relay delivers round 2, attempt 1, exactly once.
     hook.failing = false;
     hook.got.length = 0;
-    await drain(relay(() => 0));
+    await drain(relay(true));
     expect(hook.got).toEqual([
       expect.objectContaining({
         id: eventId,

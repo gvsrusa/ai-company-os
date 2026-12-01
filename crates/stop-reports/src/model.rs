@@ -5,7 +5,7 @@ use uuid::{Uuid, Variant};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub(crate) struct Entry {
+pub struct Entry {
     pub v: u8,
     pub platform: String,
     pub pool_id: String,

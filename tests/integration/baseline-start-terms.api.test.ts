@@ -1,6 +1,7 @@
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
+import { githubRepositoryTransport } from '../support/github-transport.js';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import type { AddressInfo } from 'node:net';
 import type pg from 'pg';
 import { pino } from 'pino';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -17,7 +18,7 @@ import { tenantSecretPrefix, type RepositoryService } from '@aicos/integrations'
 import { createPoolActivities } from '../../apps/worker/src/pool.js';
 import { createPoolClient } from '../../apps/worker/src/pool-client.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { git } from '../support/git.js';
 import {
@@ -45,7 +46,7 @@ import { BASELINE_START_FIELDS, baselineStartBody } from '../../apps/web/src/app
 const dockerUp = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0;
 
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let worker: TestWorker;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -234,11 +235,13 @@ const prepared = async (runId: string) =>
     )
   )[0]?.payload;
 
+let transport: Awaited<ReturnType<typeof githubRepositoryTransport>> | undefined;
+
 beforeAll(async () => {
   db = await createTestDatabase();
   // The API reads the provider head through the same GitHub stand-in.
-  api = await startApi(db, { taskQueue, github: repoFor as never });
-  await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
+  transport = await githubRepositoryTransport(repoFor);
+  api = await startRustApi(db, { taskQueue, env: transport.env });
   worker = await startTestWorker(db, taskQueue, modelFor, { repoFor });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -272,6 +275,7 @@ beforeAll(async () => {
     .expect(200);
   const ref = `env:${tenantSecretPrefix(tenant)}BASELINE_TERMS_GH_TOKEN`;
   process.env[ref.slice(4)] = 'test-only-repo-token';
+  await api.restart();
   connection = (
     await alice
       .post(
@@ -295,7 +299,7 @@ beforeAll(async () => {
     .set('Authorization', `Bearer ${pool.token}`)
     .expect(200);
   const client = createPoolClient({
-    apiUrl: `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`,
+    apiUrl: api.server,
     token: pool.token ?? '',
     version: OLDER,
     activities: createPoolActivities({
@@ -352,6 +356,7 @@ beforeAll(async () => {
 }, 240_000);
 
 afterAll(async () => {
+  await transport?.close();
   hooks = {};
   for (const stop of stops.reverse()) await stop().catch(() => undefined);
   await worker?.stop();

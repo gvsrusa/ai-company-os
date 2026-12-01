@@ -1,3 +1,4 @@
+import { githubRepositoryTransport } from '../support/github-transport.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   CodingSetup,
@@ -14,8 +15,14 @@ import {
   type GitHubRepositoryService,
 } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import {
+  compareApiRead,
+  startNative,
+  stopNative,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { gitRoot, type GitRoot } from '../support/git.js';
 import { actionHref, setupLink } from '../../apps/web/src/components/setup-actions.js';
 import { repositoryFix } from '../../apps/web/src/components/repository-blocker.js';
@@ -31,7 +38,7 @@ import { repositoryFix } from '../../apps/web/src/components/repository-blocker.
  * scripted stand-in for its repository read.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let repos: GitRoot;
 let alice: ApiClient; // owner
@@ -130,6 +137,8 @@ const versionOf = async (id: string) =>
 const start = (taskId: string, agentId: string, who = alice) =>
   who.post(`/v1/tasks/${taskId}/runs`, { agentId }, h);
 
+let transport: Awaited<ReturnType<typeof githubRepositoryTransport>> | undefined;
+
 beforeAll(async () => {
   db = await createTestDatabase();
   repos = gitRoot();
@@ -138,7 +147,8 @@ beforeAll(async () => {
     TEMPORAL_TASK_QUEUE: 'agent-runs-unused-in-test',
     WORKER_POOLS_ENABLED: 'true',
   });
-  api = await startApi(db, { env: { LOCAL_GIT_ROOT: repos.root }, github });
+  transport = await githubRepositoryTransport(github);
+  api = await startRustApi(db, { env: { ...transport.env, LOCAL_GIT_ROOT: repos.root } });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   bob = await api.as('bob@beta.test');
@@ -151,6 +161,7 @@ beforeAll(async () => {
   ids.alice = (await alice.get('/v1/me').expect(200)).body.id as string;
   ids.ghVar = `${tenantSecretPrefix(tenant)}GH_TOKEN`;
   process.env[ids.ghVar] = 'test-only-token';
+  await api.restart();
   ids.company = (
     await alice.post(`/v1/tenants/${tenant}/companies`, { slug: 'acme', name: 'Acme' }).expect(201)
   ).body.id as string;
@@ -195,6 +206,7 @@ beforeAll(async () => {
   ids.nora = await agent('nora', ['task_details']);
 }, 120_000);
 afterAll(async () => {
+  await transport?.close();
   await stopNative(native?.child);
   await api?.close();
   await db?.drop();

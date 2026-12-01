@@ -9,6 +9,7 @@ pub fn sign(json: &str, key: &[u8]) -> String {
     format!("{body}.{}", URL_SAFE_NO_PAD.encode(mac))
 }
 
+#[derive(Clone)]
 pub struct WorkEnvelope {
     pub run_id: String,
     pub tenant_id: String,

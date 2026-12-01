@@ -2,8 +2,8 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { BlueprintPlan, BlueprintVersionSummary, InvitationCreated } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 
 /**
  * ADR-0154: a blueprint is applied exactly as the founder previewed it. The dry run returns a
@@ -12,7 +12,7 @@ import { client, createTenant, startApi, type ApiClient, type TestApi } from '..
  * and changes nothing unless the digest matches. Real PostgreSQL (RLS) and Keycloak.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let nativeOwner: ApiClient;
 let alice: ApiClient; // owner
@@ -76,7 +76,7 @@ beforeAll(async () => {
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
   nativeOwner = client(native.publicUrl, 'alice@alpha.test');
-  api = await startApi(db);
+  api = await startRustApi(db);
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
   bob = await api.as('bob@beta.test');

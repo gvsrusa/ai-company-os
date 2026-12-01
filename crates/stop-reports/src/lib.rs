@@ -1,7 +1,8 @@
 //! Durable private-worker stop reports, including files written by the original Node worker.
 mod model;
 use anyhow::{Result, ensure};
-use model::{Body, Entry, iso, timestamp};
+pub use model::{Body, Entry};
+use model::{iso, timestamp};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use std::{
@@ -51,9 +52,9 @@ pub enum Operation {
 
 #[derive(Default, Serialize)]
 pub struct Outcome {
-    entries: Vec<Entry>,
+    pub entries: Vec<Entry>,
     warnings: Vec<Warning>,
-    full: bool,
+    pub full: bool,
 }
 
 #[derive(Serialize)]

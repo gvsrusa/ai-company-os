@@ -5,17 +5,9 @@ import { describe, expect, it } from 'vitest';
 // Session-level settings survive on pooled connections and would leak tenant context
 // across requests (security review L4). Only transaction-local set_config(..., true) is allowed.
 describe('tenant context is only ever transaction-local', () => {
-  const files = globSync(
-    [
-      '{apps,packages}/*/src/**/*.ts',
-      'crates/**/*.rs',
-      'crates/**/*.sql',
-      'tests/reference-api/src/**/*.ts',
-    ],
-    {
-      exclude: (f) => f.includes('node_modules'),
-    },
-  );
+  const files = globSync(['{apps,packages}/*/src/**/*.ts', 'crates/**/*.rs', 'crates/**/*.sql'], {
+    exclude: (f) => f.includes('node_modules'),
+  });
   it('scans real source files', () => {
     expect(files.length).toBeGreaterThan(10);
   });

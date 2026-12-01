@@ -1,4 +1,5 @@
-import { startNative, stopNative } from '../support/native-api.js';
+import { queueItem } from '../support/queue-parity.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -10,9 +11,8 @@ import {
   TaskDetail,
   WorkQueuePage,
 } from '@aicos/contracts';
-import { WorkQueueService } from '../reference-api/src/operations/work-queue.service.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -27,8 +27,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
-let api: TestApi;
-let apiDown: TestApi;
+let api: RustTestApi;
+let apiDown: RustTestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
 let dave: ApiClient; // member
@@ -149,8 +149,8 @@ async function evidence(subjectId: string) {
 beforeAll(async () => {
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
-  api = await startApi(db, { taskQueue });
-  apiDown = await startApi(db, { taskQueue, env: { TEMPORAL_ADDRESS: '127.0.0.1:9' } });
+  api = await startRustApi(db, { taskQueue });
+  apiDown = await startRustApi(db, { taskQueue, env: { TEMPORAL_ADDRESS: '127.0.0.1:9' } });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -260,9 +260,7 @@ describe('requested rework in the work queue (ADR-0112)', () => {
     expect(await audits()).toBe(before);
 
     // The record lookup the push sender uses gives the same item (ADR-0112).
-    const one = await api.app
-      .get(WorkQueueService)
-      .item({ tenantId: tenant, userId: ids.dave }, 'member', 'rework_requested', r.id);
+    const one = await queueItem(dave, tenant, 'rework_requested', r.id);
     expect(one).toEqual(item);
 
     // Starting the replacement run answers it.
@@ -449,11 +447,6 @@ describe('requested rework in the work queue (ADR-0112)', () => {
       (await queue(bob, 'rework_requested', bobTenant)).some((i) => i.record.id === r.id),
     ).toBe(false);
     // The record lookup under the other tenant finds nothing either.
-    const bobId = await me(bob);
-    expect(
-      await api.app
-        .get(WorkQueueService)
-        .item({ tenantId: bobTenant, userId: bobId }, 'owner', 'rework_requested', r.id),
-    ).toBeNull();
+    expect(await queueItem(bob, bobTenant, 'rework_requested', r.id)).toBeNull();
   });
 });

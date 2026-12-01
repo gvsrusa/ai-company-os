@@ -30,7 +30,7 @@ try {
       ...process.argv.slice(2),
     ],
     {
-      env: { ...serverEnv, ...fixture.env },
+      env: { ...serverEnv, ...fixture.env, AICOS_E2E_REQUIRE_PULL_REQUEST: 'true' },
       stdio: 'inherit',
     },
   );

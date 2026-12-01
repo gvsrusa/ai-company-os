@@ -1,3 +1,4 @@
+import { startRuntimeApi, type RuntimeApi } from '../support/runtime-api.js';
 import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -14,7 +15,7 @@ import {
 } from '@aicos/contracts';
 import { observingPlanOutcome, planOutcomes } from '../support/plan-handoff.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runtime.js';
 
@@ -27,7 +28,7 @@ import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runt
  */
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
-let api: TestApi;
+let api: RuntimeApi;
 let worker: TestWorker;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -97,7 +98,7 @@ async function usage(m: string) {
   );
   return u.items.find((i) => i.projectId === p.commerceProject)!;
 }
-const nativePass = (namespace = api.deps.env.TEMPORAL_NAMESPACE) =>
+const nativePass = (namespace = api.namespace) =>
   planOutcomes(db, { TEMPORAL_NAMESPACE: namespace });
 /**
  * A draft the API recorded as generating whose workflow never started (the API stopped between
@@ -128,7 +129,7 @@ beforeAll(async () => {
     WORKER_POOLS_ENABLED: 'true',
     TEMPORAL_TASK_QUEUE: taskQueue,
   });
-  api = await startApi(db, { taskQueue });
+  api = await startRuntimeApi(db, { taskQueue });
   const models = { [SCRIPTED]: free, [PAID]: paid, [TIMEOUT]: timeout } as const;
   worker = await startTestWorker(db, taskQueue, (route) => {
     const m = models[route as keyof typeof models];

@@ -19,7 +19,8 @@ import {
 } from '../../apps/worker/src/pool.js';
 import { PRIVATE_WORKER_VERSION } from '../../apps/worker/src/private-env.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { git } from '../support/git.js';
 import {
@@ -47,7 +48,7 @@ import { fileRevision } from '../../apps/worker/src/workspace-edit.js';
 const dockerUp = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0;
 
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let worker: TestWorker;
 let alice: ApiClient;
 let p: Portfolio;
@@ -252,8 +253,7 @@ const succeededTools = async (runId: string, tool: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { taskQueue });
-  await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
+  api = await startRustApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, modelFor, { repoFor, poolPickupSeconds: 8 });
   alice = await api.as('alice@alpha.test');
   tenant = await createTenant(alice, 'same-worker-tenant');

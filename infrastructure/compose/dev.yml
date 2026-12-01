@@ -85,7 +85,7 @@ services:
     environment:
       # Not `:?`: compose interpolates every service, profiled or not, so a required variable here
       # broke every `docker compose` command (infra:up, backup, restore drill). The private worker
-      # refuses to start without a valid aicos_pool_ token (private-env.ts).
+      # refuses to start without a valid aicos_pool_ token.
       PRIVATE_POOL_TOKEN: ${PRIVATE_POOL_TOKEN:-}
       AICOS_API_URL: ${AICOS_API_URL:-http://host.docker.internal:4000}
       OLLAMA_URL: ${POOL_OLLAMA_URL:-http://host.docker.internal:11434}

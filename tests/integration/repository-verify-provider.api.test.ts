@@ -1,13 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CodingSetup, Repository } from '@aicos/contracts';
-import {
-  ProviderError,
-  tenantSecretPrefix,
-  type GitHubRepositoryService,
-} from '@aicos/integrations';
+import { tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { githubTransport } from '../support/github-transport.js';
 import { gitRoot, type GitRoot } from '../support/git.js';
 import { repositoryRowHref, setupLink } from '../../apps/web/src/components/setup-actions.js';
@@ -22,7 +18,7 @@ import { repositoryRowHref, setupLink } from '../../apps/web/src/components/setu
  * scripted stand-in for its repository read.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let rustAlice: ApiClient;
 let transport: Awaited<ReturnType<typeof githubTransport>>;
@@ -34,23 +30,6 @@ const ids: Record<string, string> = {};
 /** Repositories the GitHub stand-in knows (owner/name); anything else is a 404. */
 const onGitHub = new Set<string>();
 let githubReads = 0;
-
-const github = (() =>
-  ({
-    provider: 'github',
-    getRepository: async (owner: string, name: string) => {
-      githubReads += 1;
-      if (!onGitHub.has(`${owner}/${name}`)) throw new ProviderError('Not Found', 404, false);
-      return {
-        providerRepoId: '4242',
-        owner,
-        name,
-        defaultBranch: 'main',
-        visibility: 'private' as const,
-        headSha: 'a'.repeat(40),
-      };
-    },
-  }) as unknown as GitHubRepositoryService) satisfies (token: string) => GitHubRepositoryService;
 
 const setup = async (project: string) =>
   CodingSetup.parse(
@@ -115,13 +94,6 @@ beforeAll(async () => {
   repos = gitRoot();
   repos.create('acme', 'shop', { 'README.md': '# shop\n' });
   repos.create('acme', 'admin', { 'README.md': '# admin\n' });
-  api = await startApi(db, { env: { LOCAL_GIT_ROOT: repos.root }, github });
-  alice = await api.as('alice@alpha.test');
-  tenant = await createTenant(alice, 'verify-provider');
-  h = { 'X-Tenant-Id': tenant };
-  ids.alice = (await alice.get('/v1/me').expect(200)).body.id as string;
-  ids.ghVar = `${tenantSecretPrefix(tenant)}GH_TOKEN`;
-  process.env[ids.ghVar] = 'test-only-token';
   transport = await githubTransport((req, res) => {
     const m = /^\/repos\/([^/]+)\/([^/]+)(\/git\/ref\/heads\/main)?$/.exec(req.url ?? '');
     githubReads++;
@@ -142,6 +114,14 @@ beforeAll(async () => {
       ),
     );
   });
+  api = await startRustApi(db, { env: { ...transport.env, LOCAL_GIT_ROOT: repos.root } });
+  alice = await api.as('alice@alpha.test');
+  tenant = await createTenant(alice, 'verify-provider');
+  h = { 'X-Tenant-Id': tenant };
+  ids.alice = (await alice.get('/v1/me').expect(200)).body.id as string;
+  ids.ghVar = `${tenantSecretPrefix(tenant)}GH_TOKEN`;
+  process.env[ids.ghVar] = 'test-only-token';
+  await api.restart();
   native = await startNative(db.runtimeUrl, {
     ...transport.env,
     LOCAL_GIT_ROOT: repos.root,

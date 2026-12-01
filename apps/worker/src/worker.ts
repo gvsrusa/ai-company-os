@@ -35,6 +35,12 @@ export async function createWorker(opts: {
   ledgerTaskQueue?: string;
   /** The Rust workflow worker owns workflow tasks on this dedicated queue. */
   planningTaskQueue?: string;
+  /** The native workflow host polls the base and ledger queues. */
+  nativeWorkflows?: boolean;
+  /** In-process model activity used by scripted Temporal integration fixtures. */
+  scriptedModel?: boolean;
+  scriptedRepository?: boolean;
+  scriptedPlanning?: boolean;
   deps: Deps;
   /** Temporal TLS/mTLS (ADR-0035); null or absent = plain connection. */
   tls?: TemporalTls | null;
@@ -54,7 +60,7 @@ export async function createWorker(opts: {
   };
   const activities = { ...createActivities(opts.deps), ...planningActivities };
   const workers = await Promise.all(
-    taskQueues.map((taskQueue) =>
+    (opts.nativeWorkflows ? [] : taskQueues).map((taskQueue) =>
       Worker.create({
         connection,
         namespace: opts.namespace,
@@ -67,6 +73,52 @@ export async function createWorker(opts: {
       }),
     ),
   );
+  if (opts.nativeWorkflows && opts.scriptedModel) {
+    for (const queue of taskQueues) {
+      workers.push(
+        await Worker.create({
+          connection,
+          namespace: opts.namespace,
+          taskQueue: `${queue}-model-activities-v1`,
+          activities: { modelStep: activities.modelStep, startRun: activities.startRun },
+          maxConcurrentActivityTaskExecutions: 8,
+          shutdownGraceTime: '10 seconds',
+        }),
+      );
+    }
+  }
+  if (opts.scriptedPlanning) {
+    for (const taskQueue of taskQueues) {
+      workers.push(
+        await Worker.create({
+          connection,
+          namespace: opts.namespace,
+          taskQueue: `${taskQueue}-planning-activities-v1`,
+          activities: planningActivities,
+          maxConcurrentActivityTaskExecutions: 8,
+          shutdownGraceTime: '10 seconds',
+        }),
+      );
+    }
+  }
+  if (opts.nativeWorkflows && opts.scriptedRepository) {
+    for (const queue of taskQueues) {
+      workers.push(
+        await Worker.create({
+          connection,
+          namespace: opts.namespace,
+          taskQueue: `${queue}-repository-activities-v1`,
+          activities: {
+            prepareWorkspace: activities.prepareWorkspace,
+            publishChanges: activities.publishChanges,
+            runTool: activities.runTool,
+          },
+          maxConcurrentActivityTaskExecutions: 8,
+          shutdownGraceTime: '10 seconds',
+        }),
+      );
+    }
+  }
   const group: WorkerGroup = {
     taskQueues,
     async run() {

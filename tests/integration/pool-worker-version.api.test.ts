@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import type { AddressInfo } from 'node:net';
 import type pg from 'pg';
 import { pino } from 'pino';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -23,8 +22,14 @@ import { createPoolClient } from '../../apps/worker/src/pool-client.js';
 import { firstIssue, PoolModelInput } from '../../apps/worker/src/pool-contract.js';
 import { PRIVATE_WORKER_VERSION } from '../../apps/worker/src/private-env.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import {
+  compareApiRead,
+  startNative,
+  stopNative,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { startTestWorker, waitForRun } from '../support/runtime.js';
 import { startOllamaStub, type OllamaStub } from '../support/ollama-stub.js';
@@ -40,7 +45,7 @@ import { startOllamaStub, type OllamaStub } from '../support/ollama-stub.js';
  * only the Ollama server is a stand-in so that any model call would be seen.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let rustAlice: ApiClient;
 let apiUrl: string;
@@ -151,11 +156,12 @@ beforeAll(async () => {
     WORKER_POOLS_ENABLED: 'true',
   });
   rustAlice = client(native.publicUrl, 'alice@alpha.test');
-  api = await startApi(db, { taskQueue });
-  await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
-  apiUrl = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+  api = await startRustApi(db, { taskQueue });
+  apiUrl = api.server;
   stub = await startOllamaStub(() => ({ content: 'Done.' }));
   stops.push(() => stub.close());
+  const worker = await startTestWorker(db, taskQueue, modelRegistry(stub.url));
+  stops.push(() => worker.stop());
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   bob = await api.as('bob@beta.test');
@@ -187,8 +193,6 @@ beforeAll(async () => {
       ifm(cur.version),
     )
     .expect(200);
-  const worker = await startTestWorker(db, taskQueue, modelRegistry(stub.url));
-  stops.push(() => worker.stop());
 }, 180_000);
 
 afterAll(async () => {

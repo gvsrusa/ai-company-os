@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
-import { startNative, stopNative } from '../support/native-api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
 import pg from 'pg';
 import { pino } from 'pino';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -25,7 +25,7 @@ import {
 import { createPoolClient } from '../../apps/worker/src/pool-client.js';
 import { firstIssue, PoolModelInput } from '../../apps/worker/src/pool-contract.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, tokenFor, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, tokenFor, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { startTestWorker, waitForRun } from '../support/runtime.js';
 import { startOllamaStub, type OllamaStub } from '../support/ollama-stub.js';
@@ -44,8 +44,8 @@ import { startOllamaStub, type OllamaStub } from '../support/ollama-stub.js';
  * `wapi` dispatches to a real platform worker.
  */
 let db: TestDatabase;
-let api: TestApi;
-let wapi: TestApi;
+let api: RustTestApi;
+let wapi: RustTestApi;
 let poolUrl: string;
 let alice: ApiClient; // owner (api)
 let walice: ApiClient; // owner (wapi)
@@ -238,8 +238,8 @@ async function until<T>(f: () => Promise<T | null | undefined | false>, ms = 30_
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { taskQueue: idleQueue, env });
-  wapi = await startApi(db, { taskQueue, env });
+  api = await startRustApi(db, { taskQueue: idleQueue, env });
+  wapi = await startRustApi(db, { taskQueue, env });
   const native = await startNative(db.runtimeUrl, { ...env, WORKER_POOLS_ENABLED: 'true' });
   poolUrl = native.publicUrl;
   stops.push(() => stopNative(native.child));
@@ -947,7 +947,7 @@ it('keeps the pool address limit ahead of authentication and scopes lease limits
   }
 });
 
-it('matches Nest validation messages and the disabled private-worker response', async () => {
+it('preserves validation messages and the disabled private-worker response', async () => {
   const pl = await pool('Private validation');
   const path = '/v1/worker-pools/jobs/' + randomUUID();
   const cases: [string, object][] = [

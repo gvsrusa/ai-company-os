@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import type pg from 'pg';
 import { pino } from 'pino';
@@ -18,13 +17,8 @@ import { createPoolActivities } from '../../apps/worker/src/pool.js';
 import { createPoolClient } from '../../apps/worker/src/pool-client.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { pgUrl } from '../support/env.js';
-import {
-  createTenant,
-  startApi,
-  TEST_ENVELOPE_KEY,
-  type ApiClient,
-  type TestApi,
-} from '../support/api.js';
+import { createTenant, TEST_ENVELOPE_KEY, type ApiClient } from '../support/api.js';
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 import { fetchHistory } from '../support/history.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { call, ScriptedModel, waitForRun } from '../support/runtime.js';
@@ -44,7 +38,7 @@ import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
  *    A workflow history recorded before the change replays unchanged.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let apiUrl: string;
 let alice: ApiClient;
 let p: Portfolio;
@@ -225,9 +219,8 @@ async function startWorker() {
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { taskQueue });
-  await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
-  apiUrl = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+  api = await startRustApi(db, { taskQueue });
+  apiUrl = api.server;
   alice = await api.as('alice@alpha.test');
   tenant = await createTenant(alice, 'prompt-pin');
   p = await seedPortfolio(alice, tenant);

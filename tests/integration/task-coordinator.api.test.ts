@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { InvitationCreated, Task, TaskCoordinator, TaskDetail, TaskPage } from '@aicos/contracts';
-import { startNative, stopNative } from '../support/native-api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 
 /**
  * ADR-0192: a task's coordinator, the person who agreed to move it forward. An append-only
@@ -14,7 +14,7 @@ import { client, createTenant, startApi, type ApiClient, type TestApi } from '..
  * PostgreSQL with RLS and Keycloak.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
@@ -38,20 +38,22 @@ function rust(who: ApiClient) {
 }
 const read = async (taskId: string, who = alice) => {
   const path = `/v1/tasks/${taskId}/coordinator`;
-  const [nest, response] = await Promise.all([
+  const [firstApiResponse, response] = await Promise.all([
     who.get(path, h).expect(200),
     rust(who).get(path, h).expect(200),
   ]);
-  expect(response.body).toEqual(nest.body);
-  expect(response.headers.etag).toBe(nest.headers.etag);
+  expect(response.body).toEqual(firstApiResponse.body);
+  expect(response.headers.etag).toBe(firstApiResponse.headers.etag);
   return TaskCoordinator.parse(response.body);
 };
 const assign = (taskId: string, coordinatorId: string, v: number, who = alice) =>
   rust(who).put(`/v1/tasks/${taskId}/coordinator`, { coordinatorId }, ifm(v));
 const page = async (q: string, who = alice) => {
   const path = `/v1/projects/${ids.project}/tasks?${q}`;
-  const [nest, native] = await Promise.all([who, rust(who)].map((s) => s.get(path, h).expect(200)));
-  expect(native.body).toEqual(nest.body);
+  const [firstApiResponse, native] = await Promise.all(
+    [who, rust(who)].map((s) => s.get(path, h).expect(200)),
+  );
+  expect(native.body).toEqual(firstApiResponse.body);
   return TaskPage.parse(native.body);
 };
 async function all(q: string, who = alice) {
@@ -88,7 +90,7 @@ const suspend = (userId: string, state: 'suspended' | 'active') =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db);
+  api = await startRustApi(db);
   native = await startNative(db.runtimeUrl);
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');

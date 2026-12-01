@@ -2,7 +2,6 @@ import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { AddressInfo } from 'node:net';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { pino } from 'pino';
@@ -23,7 +22,8 @@ import { modelRegistry } from '../../apps/worker/src/models.js';
 import { workspaceDir } from '../../apps/worker/src/workspace.js';
 import { PRIVATE_WORKER_VERSION } from '../../apps/worker/src/private-env.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import {
   call,
@@ -38,7 +38,7 @@ import {
  * RUN-012: private outbound-only worker pools over the HTTPS job protocol (ADR-0046). Real
  * PostgreSQL, Keycloak tokens, Temporal and platform worker (aicos_worker role, production model
  * registry only). The private worker is started as a SEPARATE OS PROCESS
- * (`apps/worker/src/private-main.ts`) without any database URL, envelope key or Temporal
+ * (`aicos-private-worker`) without any database URL, envelope key or Temporal
  * setting; it leases its pool's jobs over HTTP(S) and serves the run's model step with its
  * TEST-ONLY scripted model (AICOS_PRIVATE_POOL_TEST_MODEL), and, when Ollama is up, with real
  * local inference.
@@ -60,7 +60,7 @@ const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const PRIVATE_ANSWER = 'Answer from the private pool.';
 
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let apiUrl: string;
 let worker: TestWorker;
 let alice: ApiClient; // owner
@@ -191,8 +191,8 @@ async function startPoolRun(slug: string, poolId: string) {
 /** The separate private worker process: an environment built from scratch (no database URL). */
 function startPrivateWorker(token: string, extra: Record<string, string> = {}) {
   const child = spawn(
-    process.execPath,
-    ['--import', 'tsx', path.join(ROOT, 'apps/worker/src/private-main.ts')],
+    process.env.AICOS_PRIVATE_WORKER_BIN ?? path.join(ROOT, 'target/debug/aicos-private-worker'),
+    [],
     {
       cwd: ROOT,
       env: {
@@ -255,9 +255,8 @@ async function putPolicy(over: Record<string, unknown>) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { taskQueue });
-  await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
-  apiUrl = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+  api = await startRustApi(db, { taskQueue });
+  apiUrl = api.server;
   // The platform worker has no scripted model: `test:scripted` can only be served by a pool.
   worker = await startTestWorker(db, taskQueue, modelRegistry(OLLAMA));
   alice = await api.as('alice@alpha.test');
@@ -949,11 +948,11 @@ describe('pool job protocol over HTTPS (ADR-0046)', () => {
 describe('a pool that goes offline mid-run (pool_offline after the pickup timeout)', () => {
   // A platform worker with a 3-second pickup timeout, on its own task queue and API.
   const queue = `test-pool-pickup-${randomUUID()}`;
-  let api2: TestApi;
+  let api2: RustTestApi;
   let worker2: TestWorker;
   let alice2: ApiClient;
   beforeAll(async () => {
-    api2 = await startApi(db, { taskQueue: queue });
+    api2 = await startRustApi(db, { taskQueue: queue });
     worker2 = await startTestWorker(db, queue, modelRegistry(OLLAMA), { poolPickupSeconds: 3 });
     alice2 = await api2.as('alice@alpha.test');
   });
@@ -1008,10 +1007,10 @@ describe('a pool that goes offline mid-run (pool_offline after the pickup timeou
 });
 
 describe('WORKER_POOLS_ENABLED=false (operator switch; the production default)', () => {
-  let off: TestApi;
+  let off: RustTestApi;
   let offAlice: ApiClient;
   beforeAll(async () => {
-    off = await startApi(db, {
+    off = await startRustApi(db, {
       taskQueue,
       env: { WORKER_POOLS_ENABLED: 'false', POOL_HEARTBEAT_IP_LIMIT_PER_MIN: '2' },
     });
@@ -1096,15 +1095,15 @@ describe('WORKER_POOLS_ENABLED=false (operator switch; the production default)',
 });
 
 describe('heartbeat rate limits', () => {
-  let limited: TestApi;
+  let limited: RustTestApi;
   beforeAll(async () => {
-    limited = await startApi(db, {
+    limited = await startRustApi(db, {
       taskQueue,
       env: { POOL_HEARTBEAT_IP_LIMIT_PER_MIN: '150', POOL_HEARTBEAT_LIMIT_PER_MIN: '3' },
     });
   });
   afterAll(async () => limited?.close());
-  const beat = (target: TestApi, token: string) =>
+  const beat = (target: RustTestApi, token: string) =>
     target.anon
       .post('/v1/worker-pools/heartbeat', { version: 'v1' })
       .set('Authorization', `Bearer ${token}`);
@@ -1140,7 +1139,7 @@ describe('heartbeat rate limits', () => {
 
   it('200 requests with a different well-formed fake token each are cut off per address (429)', async () => {
     // A fresh API instance: its limiter buckets start empty, whatever earlier tests sent.
-    const fresh = await startApi(db, {
+    const fresh = await startRustApi(db, {
       taskQueue,
       env: { POOL_HEARTBEAT_IP_LIMIT_PER_MIN: '150', POOL_HEARTBEAT_LIMIT_PER_MIN: '3' },
     });

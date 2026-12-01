@@ -1,10 +1,15 @@
-import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
+import { githubTransport } from '../support/github-transport.js';
+import {
+  runNativeJob,
+  startNative,
+  stopNative,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
 import { createDecipheriv, createECDH, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { pino } from 'pino';
-import type { Kysely } from 'kysely';
 import {
   ApprovalRequest,
   Build,
@@ -19,11 +24,10 @@ import {
   SignalIntake,
   WorkQueuePage,
 } from '@aicos/contracts';
-import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
-import { createDb, type DB } from '@aicos/database';
-import { createOutboxRelay } from '../../apps/worker/src/relay.js';
+import { tenantSecretPrefix } from '@aicos/integrations';
+import { nativeRelay } from '../support/native-relay.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { expectQueueParity } from '../support/queue-parity.js';
 
@@ -37,7 +41,7 @@ import { expectQueueParity } from '../support/queue-parity.js';
  */
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
-let api: TestApi;
+let api: RustTestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin
 let dave: ApiClient; // member, on call
@@ -45,7 +49,6 @@ let bob: ApiClient; // owner of another tenant
 let p: Portfolio;
 let h: Record<string, string>;
 let bh: Record<string, string>;
-let relayDb: Kysely<DB>;
 const ids: Record<string, string> = {};
 const sha = (c: string) => c.repeat(40);
 const dg = (c: string) => `sha256:${c.repeat(64)}`;
@@ -264,8 +267,7 @@ function browser() {
 type Browser = ReturnType<typeof browser>;
 const [dv, al, cb, cb2, bb] = [browser(), browser(), browser(), browser(), browser()];
 const subs: Record<string, string> = {};
-const relay = () =>
-  createOutboxRelay({ db: relayDb, log: pino({ level: 'silent' }), loopbackTargets: true });
+const relay = () => nativeRelay(db.runtimeUrl);
 async function drain() {
   const r = relay();
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
@@ -328,6 +330,8 @@ const setMembership = (user: string, state: 'active' | 'suspended') =>
     state,
   ]);
 
+let transport: Awaited<ReturnType<typeof githubTransport>> | undefined;
+
 beforeAll(async () => {
   github.server = createServer((req, res) => {
     const [path] = (req.url ?? '').split('?') as [string];
@@ -385,7 +389,6 @@ beforeAll(async () => {
     });
   });
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
-  github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   push.server = createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on('data', (c: Buffer) => chunks.push(c));
@@ -400,17 +403,19 @@ beforeAll(async () => {
   const vapid = createECDH('prime256v1');
   vapid.generateKeys();
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
-  api = await startApi(db, {
-    github: (token) => new GitHubRepositoryService(token, fetch, github.url),
+  transport = await githubTransport((req, res) => {
+    github.server!.emit('request', req, res);
+  });
+  native = await startNative(db.runtimeUrl, transport.env);
+  api = await startRustApi(db, {
     env: {
+      ...transport.env,
       VAPID_PUBLIC_KEY: vapid.getPublicKey().toString('base64url'),
       VAPID_PRIVATE_KEY: vapid.getPrivateKey().toString('base64url'),
       VAPID_SUBJECT: 'mailto:ops@example.test',
       ALLOW_LOOPBACK_INTEGRATION_TARGETS: 'true',
     },
   });
-  relayDb = createDb(db.runtimeUrl, { max: 2 });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -434,6 +439,7 @@ beforeAll(async () => {
   ids.dave = (await dave.get('/v1/me').expect(200)).body.id;
   ids.ghVar = `${tenantSecretPrefix(tenant)}GH_TOKEN`;
   process.env[ids.ghVar] = 'test-only-token';
+  await api.restart();
   ids.connection = (
     await alice
       .post(
@@ -503,7 +509,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
-  await relayDb?.destroy();
+  await transport?.close();
   await stopNative(native?.child);
   await api?.close();
   await db?.drop();

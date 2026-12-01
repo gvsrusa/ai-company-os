@@ -1,9 +1,17 @@
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { pgUrl } from '../support/env.js';
 import { githubRepositoryTransport } from '../support/github-transport.js';
-import { compareApiRead, startNative, stopNative as stopNativeApi } from '../support/native-api.js';
+import {
+  compareApiRead,
+  startNative,
+  stopNative as stopNativeApi,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
 import { startNativeWorkflows } from '../support/native-workflows.js';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import type { AddressInfo } from 'node:net';
 import { pino } from 'pino';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -17,16 +25,8 @@ import { tenantSecretPrefix, type RepositoryService } from '@aicos/integrations'
 import { createPoolActivities } from '../../apps/worker/src/pool.js';
 import { createPoolClient } from '../../apps/worker/src/pool-client.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import {
-  client,
-  createTenant,
-  startApi,
-  TEST_ENVELOPE_KEY,
-  type ApiClient,
-  type TestApi,
-} from '../support/api.js';
+import { client, createTenant, TEST_ENVELOPE_KEY, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
-import { startTestWorker, type TestWorker } from '../support/runtime.js';
 import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
 import { git } from '../support/git.js';
 
@@ -41,10 +41,9 @@ const dockerUp = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0
 
 let transport: Awaited<ReturnType<typeof githubRepositoryTransport>>;
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let nativeApi: Awaited<ReturnType<typeof startNative>>;
 let nativeAlice: ApiClient;
-let worker: TestWorker;
 let stopNative: (() => Promise<void>) | undefined;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -62,6 +61,10 @@ const standIns = new Map<string, RepoStandIn>();
 /** Every provider call made through the stand-in (API, worker and pool), by method name. */
 const providerCalls: string[] = [];
 let modelCalls = 0;
+const forbiddenModel = createServer((_req, res) => {
+  modelCalls++;
+  res.writeHead(503).end();
+});
 
 const repoFor = (token: string): RepositoryService =>
   new Proxy({} as RepositoryService, {
@@ -209,15 +212,12 @@ async function sideEffects(taskId: string) {
 beforeAll(async () => {
   db = await createTestDatabase();
   const planningTaskQueue = taskQueue + '-rust';
-  stopNative = await startNativeWorkflows(planningTaskQueue);
-  api = await startApi(db, {
+  transport = await githubRepositoryTransport(repoFor);
+  api = await startRustApi(db, {
     taskQueue,
-    env: { TEMPORAL_PLANNING_TASK_QUEUE: planningTaskQueue },
+    env: { ...transport.env, TEMPORAL_PLANNING_TASK_QUEUE: planningTaskQueue },
     // The API pins the head through the same GitHub stand-in.
-    github: repoFor as never,
   });
-  await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
-  worker = await startTestWorker(db, taskQueue, modelFor as never, { repoFor, planningTaskQueue });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -237,7 +237,21 @@ beforeAll(async () => {
   bh = { 'X-Tenant-Id': await createTenant(bob, 'baseline-other') };
   const ref = `env:${tenantSecretPrefix(tenant)}BASELINE_GH_TOKEN`;
   process.env[ref.slice(4)] = 'test-only-repo-token';
-  transport = await githubRepositoryTransport(repoFor);
+  forbiddenModel.listen(0, '127.0.0.1');
+  await once(forbiddenModel, 'listening');
+  const modelAddr = forbiddenModel.address();
+  if (!modelAddr || typeof modelAddr === 'string') throw Error('model fixture unavailable');
+  stopNative = await startNativeWorkflows(taskQueue, undefined, undefined, {
+    workerDatabaseUrl: pgUrl('aicos_worker', db.name),
+    envelopeKey: TEST_ENVELOPE_KEY,
+    planningTaskQueue,
+    transportEnv: transport.env,
+    modelTransport: {
+      ollamaUrl: 'http://127.0.0.1:' + modelAddr.port,
+      allowLoopbackEndpoints: true,
+    },
+  });
+  await api.restart();
   nativeApi = await startNative(db.runtimeUrl, {
     ...transport.env,
     WORKER_POOLS_ENABLED: 'true',
@@ -267,7 +281,7 @@ beforeAll(async () => {
       .body,
   );
   ids.pool = pool.id;
-  const apiUrl = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+  const apiUrl = api.server;
   await api.anon
     .post('/v1/worker-pools/heartbeat', { version: 'test-pool/1' })
     .set('Authorization', `Bearer ${pool.token}`)
@@ -299,8 +313,9 @@ beforeAll(async () => {
 afterAll(async () => {
   for (const stop of stops.reverse()) await stop().catch(() => undefined);
   await stopNative?.();
+  forbiddenModel.closeAllConnections();
+  forbiddenModel.close();
   await stopNativeApi(nativeApi?.child);
-  await worker?.stop();
   await transport?.close();
   await api?.close();
   await db?.drop();

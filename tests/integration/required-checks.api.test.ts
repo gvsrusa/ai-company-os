@@ -1,7 +1,6 @@
 import { githubTransport } from '../support/github-transport.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   ApprovalRequest,
@@ -11,12 +10,11 @@ import {
   RequiredChecksState,
 } from '@aicos/contracts';
 import { createDb, withRunTx } from '@aicos/database';
-import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
-import type { WorkEnvelope } from '@aicos/agent-runtime';
-import { requestPullRequestMerge } from '../../apps/worker/src/approvals.js';
+import { tenantSecretPrefix } from '@aicos/integrations';
+import { startNativeTools } from '../support/native-tool.js';
 import { asRuntime, createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { pgUrl } from '../support/env.js';
 
@@ -30,7 +28,7 @@ import { pgUrl } from '../support/env.js';
  * else is real: PostgreSQL with RLS, Keycloak tokens, the worker role.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let transport: Awaited<ReturnType<typeof githubTransport>>;
 let native: Awaited<ReturnType<typeof startNative>>;
 let nativeAlice: ApiClient;
@@ -42,6 +40,8 @@ let p: Portfolio;
 let h: Record<string, string>;
 let bh: Record<string, string>;
 const ids: Record<string, string> = {};
+let tools: Awaited<ReturnType<typeof startNativeTools>>;
+let toolSeq = 10;
 const sha = (c: string) => c.repeat(40);
 
 const ACTIONS = { id: 15368, slug: 'github-actions' };
@@ -127,10 +127,12 @@ beforeAll(async () => {
     });
   });
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
-  github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
-  api = await startApi(db, {
-    github: (token) => new GitHubRepositoryService(token, fetch, github.url),
+  transport = await githubTransport((req, res) => {
+    github.server!.emit('request', req, res);
+  });
+  api = await startRustApi(db, {
+    env: transport.env,
   });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -154,9 +156,7 @@ beforeAll(async () => {
 
   const ref = `env:${tenantSecretPrefix(tenant)}GH_TOKEN`;
   process.env[ref.slice(4)] = 'test-only-token';
-  transport = await githubTransport((req, res) => {
-    github.server!.emit('request', req, res);
-  });
+  await api.restart();
   native = await startNative(db.runtimeUrl, transport.env);
   nativeAlice = client(native.publicUrl, 'alice@alpha.test');
   ids.secretVar = ref.slice(4);
@@ -205,13 +205,15 @@ beforeAll(async () => {
   ids.run = (
     await db.su.query<{ id: string }>(
       `INSERT INTO agent_runs (tenant_id, company_id, project_id, task_id, agent_id, agent_version, instructions_digest, model_provider, model_id, adapter_id, workflow_id, limits, effective_tools, initiated_by, state)
-       SELECT t.tenant_id, t.company_id, t.project_id, t.id, $2, 1, $3, 'test', 'scripted', 'x', $4, '{}', '{}', $5, 'running' FROM tasks t WHERE t.id = $1 RETURNING id`,
+       SELECT t.tenant_id, t.company_id, t.project_id, t.id, $2, 1, $3, 'test', 'scripted', 'x', $4, '{}', '{request_pull_request_merge}', $5, 'running' FROM tasks t WHERE t.id = $1 RETURNING id`,
       [ids.task, ids.agent, `sha256:${'a'.repeat(64)}`, `wf-${randomUUID()}`, ids.alice],
     )
   ).rows[0]!.id;
+  tools = await startNativeTools(db.name);
 }, 180_000);
 
 afterAll(async () => {
+  await tools?.stop();
   await stopNative(native?.child);
   await transport?.close();
   await api?.close();
@@ -296,19 +298,23 @@ const approved = async (prId: string) => {
 };
 
 async function agentAsks(n: number) {
-  const wdb = createDb(pgUrl('aicos_worker', db.name), { max: 1 });
-  try {
-    return await withRunTx(wdb, { tenantId: p.tenant, runId: ids.run! }, (trx) =>
-      requestPullRequestMerge(
-        trx,
-        { tenantId: p.tenant, runId: ids.run!, exp: 0 } as WorkEnvelope,
-        { company_id: p.company, task_id: ids.task!, agent_id: ids.agent!, correlation_id: null },
-        { pullRequestNumber: n, reason: 'Ready to ship.' },
-      ),
-    );
-  } finally {
-    await wdb.destroy();
-  }
+  const result = await tools.call(
+    p.tenant,
+    ids.run!,
+    (toolSeq += 3),
+    'request_pull_request_merge',
+    {
+      pullRequestNumber: n,
+      reason: 'Ready to ship.',
+    },
+  );
+  expect(result.allowed).toBe(true);
+  const payload = JSON.parse(result.content.split('\n')[1]!) as {
+    message?: string;
+    status?: string;
+  };
+  if (payload.message) throw new Error(payload.message);
+  expect(payload.status).toBe('approval pending');
 }
 const requestsFor = async (prId: string) =>
   (

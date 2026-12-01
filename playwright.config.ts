@@ -5,6 +5,17 @@ import { apiOrigin, appOrigin, serverEnv } from './tests/e2e/origins.js';
 const unlessConfigured = (vars: Record<string, string>) =>
   Object.keys(vars).some((k) => Boolean(serverEnv[k])) ? {} : vars;
 const apiCommand = serverEnv.AICOS_API_BIN ? '"$AICOS_API_BIN"' : 'pnpm --filter @aicos/api start';
+const workerCommand = serverEnv.AICOS_WORKFLOW_WORKER_BIN
+  ? '"$AICOS_WORKFLOW_WORKER_BIN" --hosted'
+  : 'pnpm --filter @aicos/worker start';
+const serviceEnv = {
+  ...serverEnv,
+  ...unlessConfigured({ WORKER_POOLS_ENABLED: 'true' }),
+  ...unlessConfigured({
+    SECRET_STORE_MASTER_KEY_REF: 'env:E2E_SECRET_STORE_MASTER_KEY',
+    E2E_SECRET_STORE_MASTER_KEY: randomBytes(32).toString('base64'),
+  }),
+};
 
 /**
  * Browser acceptance (SAD §19.3). Runs against the real local stack: Keycloak + Postgres
@@ -35,18 +46,11 @@ export default defineConfig({
       // features on for this local API unless the environment or .env already configures them.
       // The master key is fresh random bytes for this run (the published dev key is refused
       // when NODE_ENV is not development or test); secrets stored by e2e runs are throwaway.
-      env: {
-        ...serverEnv,
-        ...unlessConfigured({ WORKER_POOLS_ENABLED: 'true' }),
-        ...unlessConfigured({
-          SECRET_STORE_MASTER_KEY_REF: 'env:E2E_SECRET_STORE_MASTER_KEY',
-          E2E_SECRET_STORE_MASTER_KEY: randomBytes(32).toString('base64'),
-        }),
-      },
+      env: serviceEnv,
     },
     {
-      command: 'node apps/worker/dist/main.js',
-      env: serverEnv,
+      command: workerCommand,
+      env: serviceEnv,
       url: `http://127.0.0.1:${serverEnv.WORKER_HEALTH_PORT ?? '4002'}/health/live`,
       reuseExistingServer: false,
       timeout: 120_000,

@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import type { AddressInfo } from 'node:net';
 import pg from 'pg';
 import { pino } from 'pino';
 import { NativeConnection, Worker } from '@temporalio/worker';
@@ -13,17 +12,10 @@ import { createPlanningActivities } from '../../apps/worker/src/planning.js';
 import { workflowsPath } from '../../apps/worker/src/worker.js';
 import { createPoolActivities } from '../../apps/worker/src/pool.js';
 import { createPoolClient } from '../../apps/worker/src/pool-client.js';
-import { startNative, stopNative } from '../support/native-api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { pgUrl } from '../support/env.js';
-import {
-  client,
-  createTenant,
-  startApi,
-  TEST_ENVELOPE_KEY,
-  type ApiClient,
-  type TestApi,
-} from '../support/api.js';
+import { client, createTenant, TEST_ENVELOPE_KEY, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { call, ScriptedModel, waitForRun } from '../support/runtime.js';
 
@@ -37,7 +29,7 @@ import { call, ScriptedModel, waitForRun } from '../support/runtime.js';
  * Temporal, the run-bound worker role and the real HTTPS pool job loop.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let apiUrl: string;
 let alice: ApiClient;
@@ -224,9 +216,8 @@ async function startWorker() {
 beforeAll(async () => {
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
-  api = await startApi(db, { taskQueue });
-  await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
-  apiUrl = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+  api = await startRustApi(db, { taskQueue });
+  apiUrl = api.server;
   alice = await api.as('alice@alpha.test');
   bob = await api.as('bob@beta.test');
   tenant = await createTenant(alice, 'run-brief');

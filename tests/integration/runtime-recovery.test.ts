@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AgentRun } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
@@ -29,7 +30,9 @@ const taskQueue = `recovery-${randomUUID()}`;
 const workers: ChildProcess[] = [];
 
 function spawnWorker(): ChildProcess {
-  const child = spawn(process.execPath, ['--import', 'tsx', 'apps/worker/src/main.ts'], {
+  const binary =
+    process.env.AICOS_WORKFLOW_WORKER_BIN ?? resolve('target/debug/aicos-workflow-worker');
+  const child = spawn(binary, ['--hosted'], {
     env: {
       ...process.env,
       WORKER_DATABASE_URL: pgUrl('aicos_worker', db.name),
@@ -37,6 +40,7 @@ function spawnWorker(): ChildProcess {
       WORKER_ENVELOPE_KEY: TEST_ENVELOPE_KEY,
       OLLAMA_URL: OLLAMA,
       LOG_LEVEL: 'warn',
+      RELAY_DATABASE_URL: '',
       // Not the default 4002: a developer's running worker holds it, and the spawned worker
       // would exit on EADDRINUSE before polling.
       WORKER_HEALTH_PORT: String(14_000 + Math.floor(Math.random() * 1000)),

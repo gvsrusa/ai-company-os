@@ -1,6 +1,6 @@
-import { startNative, stopNative } from '../support/native-api.js';
+import { githubTransport } from '../support/github-transport.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   InvitationCreated,
@@ -12,12 +12,11 @@ import {
   WorkQueuePage,
   queueLinkPath,
 } from '@aicos/contracts';
-import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
+import { tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
-import { expectQueueParity } from '../support/queue-parity.js';
-import { WorkQueueService } from '../reference-api/src/operations/work-queue.service.js';
+import { expectQueueParity, queueItem } from '../support/queue-parity.js';
 
 /**
  * ADR-0158: an open GitHub Issues sync conflict is a My Work item for owners and admins
@@ -29,7 +28,7 @@ import { WorkQueueService } from '../reference-api/src/operations/work-queue.ser
  */
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
-let api: TestApi;
+let api: RustTestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin
 let dave: ApiClient; // member
@@ -84,15 +83,8 @@ const queue = async (c: ApiClient, q: Record<string, string> = {}, t = tenant) =
   expect(r.status).toBe(200);
   return WorkQueuePage.parse(r.body).items;
 };
-const lookup = async (c: 'alice' | 'carol' | 'dave', conflictId: string) =>
-  api.app
-    .get(WorkQueueService)
-    .item(
-      { tenantId: tenant, userId: ids[c] ?? '' },
-      c === 'alice' ? 'owner' : c === 'carol' ? 'admin' : 'member',
-      'tracker_conflict',
-      conflictId,
-    );
+const lookup = (c: 'alice' | 'carol' | 'dave', conflictId: string) =>
+  queueItem({ alice, carol, dave }[c], tenant, 'tracker_conflict', conflictId);
 /** Change both sides of the linked issue, then sync: the conflict this records. */
 async function conflictOnBothSides(title: string) {
   const t = await task(ids.task ?? '');
@@ -105,6 +97,8 @@ async function conflictOnBothSides(title: string) {
   if (!r.conflict) throw new Error('no conflict');
   return r.conflict;
 }
+
+let transport: Awaited<ReturnType<typeof githubTransport>> | undefined;
 
 beforeAll(async () => {
   gh.server = createServer((req, res) => {
@@ -144,11 +138,13 @@ beforeAll(async () => {
     });
   });
   await new Promise<void>((r) => gh.server?.listen(0, '127.0.0.1', r));
-  gh.url = `http://127.0.0.1:${(gh.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
-  api = await startApi(db, {
-    github: (token) => new GitHubRepositoryService(token, fetch, gh.url),
+  transport = await githubTransport((req, res) => {
+    gh.server!.emit('request', req, res);
+  });
+  native = await startNative(db.runtimeUrl, transport.env);
+  api = await startRustApi(db, {
+    env: transport.env,
   });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -175,6 +171,7 @@ beforeAll(async () => {
   h = { 'X-Tenant-Id': tenant };
   ids.ghVar = `${tenantSecretPrefix(tenant)}GH_TOKEN`;
   process.env[ids.ghVar] = 'test-only-token';
+  await api.restart();
   ids.connection = (
     await alice
       .post(
@@ -225,6 +222,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await transport?.close();
   await stopNative(native?.child);
   await api?.close();
   await db?.drop();

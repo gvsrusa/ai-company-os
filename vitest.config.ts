@@ -25,7 +25,6 @@ export default defineConfig({
             'packages/*/src/**/*.test.ts',
             'apps/worker/src/**/*.test.ts',
             'apps/web/src/**/*.test.ts',
-            'tests/reference-api/src/**/*.test.ts',
             'tests/boundaries/**/*.test.ts',
           ],
           environment: 'node',

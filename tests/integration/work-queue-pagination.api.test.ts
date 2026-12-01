@@ -1,11 +1,10 @@
-import { startNative, stopNative } from '../support/native-api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { InvitationCreated, Task, TaskDetail, WorkQueuePage } from '@aicos/contracts';
-import { WorkQueueService } from '../reference-api/src/operations/work-queue.service.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
-import { expectQueueParity } from '../support/queue-parity.js';
+import { expectQueueParity, queueItem } from '../support/queue-parity.js';
 
 /**
  * ADR-0138: "Needs attention" pages losslessly on the total order (waitingSince, record id,
@@ -15,7 +14,7 @@ import { expectQueueParity } from '../support/queue-parity.js';
  */
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
-let api: TestApi;
+let api: RustTestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
 let dave: ApiClient; // member, the named reviewer who is suspended
@@ -65,7 +64,7 @@ const setState = (userId: string, state: 'active' | 'suspended') =>
 beforeAll(async () => {
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
-  api = await startApi(db);
+  api = await startRustApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -178,23 +177,23 @@ describe('Needs attention pagination (ADR-0138)', () => {
     }
   });
 
-  it('the one-record lookup matches the list before and after reassignment', async () => {
-    const svc = api.app.get(WorkQueueService);
+  it('the kind-filtered queue matches the full list before and after reassignment', async () => {
     const t = await task(p.commerceProject, {
       title: 'Reassigned review',
       reviewerUserId: ids.dave,
     });
     await moveTo(t.id, 'ready', 'running', 'in_review');
     await setState(ids.dave, 'suspended');
-    const scopeOf = (userId: string) => ({ tenantId: tenant, userId });
     try {
       const listed = (await all(alice, { limit: '100' })).filter((i) => i.record.id === t.id);
       expect(listed.map((i) => i.kind)).toEqual(['reviewer_unavailable']);
-      expect(await svc.item(scopeOf(ids.alice), 'owner', 'reviewer_unavailable', t.id)).toEqual(
-        listed[0],
-      );
-      expect(await svc.item(scopeOf(ids.bob), 'member', 'reviewer_unavailable', t.id)).toBeNull();
-      expect(await svc.item(scopeOf(ids.bob), 'member', 'task_review', t.id)).toBeNull();
+      expect(
+        await queueItem(alice.at(native.publicUrl), tenant, 'reviewer_unavailable', t.id),
+      ).toEqual(listed[0]);
+      expect(
+        await queueItem(bob.at(native.publicUrl), tenant, 'reviewer_unavailable', t.id),
+      ).toBeNull();
+      expect(await queueItem(bob.at(native.publicUrl), tenant, 'task_review', t.id)).toBeNull();
       await expectQueueParity(api, db, tenant, native.publicUrl);
 
       const v = TaskDetail.parse((await alice.get(`/v1/tasks/${t.id}`, h).expect(200)).body).task
@@ -204,10 +203,14 @@ describe('Needs attention pagination (ADR-0138)', () => {
       await alice.patch(`/v1/tasks/${t.id}`, { reviewerUserId: ids.bob }, ifm(v)).expect(200);
 
       expect((await all(alice, { limit: '100' })).map((i) => i.record.id)).not.toContain(t.id);
-      expect(await svc.item(scopeOf(ids.alice), 'owner', 'reviewer_unavailable', t.id)).toBeNull();
+      expect(
+        await queueItem(alice.at(native.publicUrl), tenant, 'reviewer_unavailable', t.id),
+      ).toBeNull();
       const bobs = (await all(bob, { limit: '100' })).filter((i) => i.record.id === t.id);
       expect(bobs.map((i) => i.kind)).toEqual(['task_review']);
-      expect(await svc.item(scopeOf(ids.bob), 'member', 'task_review', t.id)).toEqual(bobs[0]);
+      expect(await queueItem(bob.at(native.publicUrl), tenant, 'task_review', t.id)).toEqual(
+        bobs[0],
+      );
       const covered = await expectQueueParity(api, db, tenant, native.publicUrl);
       expect(covered.task_review).toBeGreaterThan(0);
     } finally {

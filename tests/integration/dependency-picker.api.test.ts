@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { InvitationCreated, Task, TaskDependencyCandidatePage } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
-import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -11,7 +11,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * cycles on submit. Real Keycloak users and PostgreSQL; RLS untouched.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let rustAlice: ApiClient;
 let alice: ApiClient; // owner
@@ -37,7 +37,7 @@ const qs = (q: string) => `?q=${encodeURIComponent(q)}`;
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db);
+  api = await startRustApi(db);
   native = await startNative(db.runtimeUrl);
   rustAlice = client(native.publicUrl, 'alice@alpha.test');
   alice = await api.as('alice@alpha.test');
@@ -97,12 +97,12 @@ describe('finding a task to wait for', () => {
     let pages = 0;
     do {
       const query = `?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
-      const [rust, nest] = await Promise.all(
+      const [rust, firstApiResponse] = await Promise.all(
         [rustAlice, alice].map((who) => candidates(source.id, query, who).expect(200)),
       );
-      expect(rust.text).toEqual(nest.text);
-      expect(rust.headers.etag).toEqual(nest.headers.etag);
-      const r = TaskDependencyCandidatePage.parse((pages % 2 === 0 ? rust : nest).body);
+      expect(rust.text).toEqual(firstApiResponse.text);
+      expect(rust.headers.etag).toEqual(firstApiResponse.headers.etag);
+      const r = TaskDependencyCandidatePage.parse((pages % 2 === 0 ? rust : firstApiResponse).body);
       seen.push(...r.items.map((i) => i.id));
       cursor = r.nextCursor;
       pages += 1;

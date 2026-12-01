@@ -1,3 +1,4 @@
+import { startNativeWorkflows } from './native-workflows.js';
 import { randomUUID } from 'node:crypto';
 import { pino, type Logger } from 'pino';
 import { createDb } from '@aicos/database';
@@ -98,7 +99,15 @@ export async function startTestWorker(
   } = {},
 ): Promise<TestWorker> {
   const wdb = createDb(pgUrl('aicos_worker', db.name), { max: 4 });
+  const hosted = process.env.AICOS_TEST_NATIVE_WORKFLOWS === 'true';
+  const scriptedPlanning =
+    Boolean(opts.repoFor) ||
+    (!modelFor.transport && process.env.AICOS_TEST_NATIVE_MODELS !== 'true');
   const { worker, connection } = await createWorker({
+    nativeWorkflows: hosted,
+    scriptedPlanning: scriptedPlanning && (hosted || Boolean(opts.planningTaskQueue)),
+    scriptedRepository: Boolean(opts.repoFor),
+    scriptedModel: !modelFor.transport && process.env.AICOS_TEST_NATIVE_MODELS !== 'true',
     address: process.env.TEMPORAL_ADDRESS ?? '127.0.0.1:7233',
     namespace: 'aicos',
     taskQueue,
@@ -116,10 +125,30 @@ export async function startTestWorker(
       ...(opts.poolWriteLimitBytes ? { poolWriteLimitBytes: opts.poolWriteLimitBytes } : {}),
     },
   });
+  let stopWorkflows: (() => Promise<void>) | undefined;
+  try {
+    if (hosted) {
+      stopWorkflows = await startNativeWorkflows(taskQueue, undefined, undefined, {
+        scriptedPlanning,
+        scriptedRepository: Boolean(opts.repoFor),
+        workerDatabaseUrl: pgUrl('aicos_worker', db.name),
+        ...(opts.poolPickupSeconds ? { poolPickupSeconds: opts.poolPickupSeconds } : {}),
+        envelopeKey: TEST_ENVELOPE_KEY,
+        ...(modelFor.transport ? { modelTransport: modelFor.transport } : {}),
+        ...(opts.modelTimeoutMs ? { modelTimeoutMs: opts.modelTimeoutMs } : {}),
+        ...(opts.planningTaskQueue ? { planningTaskQueue: opts.planningTaskQueue } : {}),
+      });
+    }
+  } catch (error) {
+    await connection.close();
+    await wdb.destroy();
+    throw error;
+  }
   const running = worker.run();
   return {
     taskQueue,
     async stop() {
+      await stopWorkflows?.();
       worker.shutdown();
       await running;
       await connection.close();

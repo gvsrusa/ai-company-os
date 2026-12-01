@@ -3,7 +3,7 @@ use jsonschema::Validator;
 use serde_json::Value;
 use std::sync::LazyLock;
 
-fn compile(source: &str, version31: bool) -> Validator {
+fn compile(source: &str, version31: bool) -> (Value, Validator) {
     let mut schema: Value = serde_json::from_str(source).expect("embedded OpenAPI schema");
     if version31 {
         // The existing parser substitutes the object/boolean schema for the dynamic meta-schema
@@ -21,19 +21,17 @@ fn compile(source: &str, version31: bool) -> Validator {
             *schema.pointer_mut(path).expect("pinned schema location") = payload.clone();
         }
     }
-    jsonschema::options()
+    let validator = jsonschema::options()
         .should_validate_formats(false)
         .build(&schema)
-        .expect("compile embedded OpenAPI schema")
+        .expect("compile embedded OpenAPI schema");
+    (schema, validator)
 }
-static V30: LazyLock<Validator> =
+static V30: LazyLock<(Value, Validator)> =
     LazyLock::new(|| compile(include_str!("schemas/3.0.json"), false));
-static V31: LazyLock<Validator> = LazyLock::new(|| compile(include_str!("schemas/3.1.json"), true));
+static V31: LazyLock<(Value, Validator)> =
+    LazyLock::new(|| compile(include_str!("schemas/3.1.json"), true));
 
-pub(super) fn valid(doc: &Value, version31: bool) -> bool {
-    if version31 {
-        V31.is_valid(doc)
-    } else {
-        V30.is_valid(doc)
-    }
+pub(super) fn validator(version31: bool) -> &'static (Value, Validator) {
+    if version31 { &V31 } else { &V30 }
 }

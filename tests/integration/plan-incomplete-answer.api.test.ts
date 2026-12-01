@@ -1,21 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { pino } from 'pino';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { startNativeWorkflows } from '../support/native-workflows.js';
+import { signedActivities } from '../support/signed-activities.js';
 import { ExecutionPolicy, Objective, PlanDraft, Project } from '@aicos/contracts';
-import { createDb } from '@aicos/database';
-import { signEnvelope, type ModelRequest, type ModelResponse } from '@aicos/agent-runtime';
-import { createPlanningActivities } from '../../apps/worker/src/planning.js';
+import { signEnvelope, type ModelResponse } from '@aicos/agent-runtime';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { pgUrl } from '../support/env.js';
-import {
-  createTenant,
-  startApi,
-  TEST_ENVELOPE_KEY,
-  type ApiClient,
-  type TestApi,
-} from '../support/api.js';
+import { createTenant, TEST_ENVELOPE_KEY, type ApiClient } from '../support/api.js';
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
-import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runtime.js';
 
 /**
  * ADR-0107 §2: a planner answer the provider marked incomplete (`length`) is never a plan, even
@@ -26,8 +21,9 @@ import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runt
  * semantics. Real Keycloak users, PostgreSQL with RLS, Temporal and the planning worker.
  */
 let db: TestDatabase;
-let api: TestApi;
-let worker: TestWorker;
+let api: RustTestApi;
+let stop: (() => Promise<void>) | undefined;
+let direct: Awaited<ReturnType<typeof signedActivities>>;
 let alice: ApiClient;
 let p: Portfolio;
 let tenant: string;
@@ -40,41 +36,34 @@ const PLAN = JSON.stringify({
   tasks: [{ key: 'schema', title: 'Design the order schema', acceptanceCriteria: ['Reviewed'] }],
 });
 let answer: Partial<ModelResponse> = { content: PLAN };
-/** Passes the scripted finish reason through, as a provider adapter does. */
-class Finishing extends ScriptedModel {
-  constructor() {
-    super(() => ({}));
-  }
-  override async chat(_req: ModelRequest): Promise<ModelResponse> {
-    this.calls += 1;
-    return {
-      content: '',
-      toolCalls: [],
-      promptTokens: 40,
-      completionTokens: 60,
-      durationMs: 1,
-      ...answer,
-    };
-  }
-}
 const deferred = () => {
   let resolve!: () => void;
   const promise = new Promise<void>((r) => (resolve = r));
   return { promise, resolve };
 };
-class Gated extends Finishing {
-  entered = deferred();
-  gate = deferred();
-  override async chat(req: ModelRequest): Promise<ModelResponse> {
-    this.entered.resolve();
-    await this.gate.promise;
-    return super.chat(req);
-  }
-}
-const model = new Finishing();
-const gated = new Gated();
-const SCRIPTED = 'test:scripted';
-const GATED = 'test:gated';
+const model = { calls: 0 };
+const gated = { entered: deferred(), gate: deferred() };
+const SCRIPTED = 'ollama:scripted';
+const GATED = 'ollama:gated';
+const provider = createServer(async (req, res) => {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(Buffer.from(chunk));
+  const body = JSON.parse(Buffer.concat(chunks).toString());
+  if (body.model === 'gated') {
+    gated.entered.resolve();
+    await gated.gate.promise;
+  } else model.calls++;
+  res.setHeader('content-type', 'application/json');
+  res.end(
+    JSON.stringify({
+      message: { role: 'assistant', content: answer.content ?? '' },
+      done: true,
+      done_reason: answer.finishReason,
+      prompt_eval_count: answer.promptTokens ?? 40,
+      eval_count: answer.completionTokens ?? 60,
+    }),
+  );
+});
 const taskQueue = `test-plan-incomplete-${randomUUID()}`;
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 
@@ -123,8 +112,17 @@ const announced = async (draftId: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { taskQueue });
-  worker = await startTestWorker(db, taskQueue, (route) => (route === GATED ? gated : model));
+  api = await startRustApi(db, { taskQueue });
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  const address = provider.address();
+  if (!address || typeof address === 'string') throw Error('Ollama fixture unavailable');
+  stop = await startNativeWorkflows(taskQueue, undefined, undefined, {
+    workerDatabaseUrl: pgUrl('aicos_worker', db.name),
+    envelopeKey: TEST_ENVELOPE_KEY,
+    modelTransport: { ollamaUrl: 'http://127.0.0.1:' + address.port, allowLoopbackEndpoints: true },
+  });
+  direct = await signedActivities(taskQueue + '-planning-activities-v1');
   alice = await api.as('alice@alpha.test');
   tenant = await createTenant(alice, 'plan-incomplete');
   p = await seedPortfolio(alice, tenant);
@@ -189,7 +187,10 @@ beforeAll(async () => {
 
 afterAll(async () => {
   gated.gate.resolve();
-  await worker?.stop();
+  await direct?.close();
+  await stop?.();
+  provider.closeAllConnections();
+  provider.close();
   await api?.close();
   await db?.drop();
 });
@@ -253,34 +254,21 @@ describe('a planner answer the provider marked incomplete (ADR-0107)', () => {
   });
 
   it('a repeated finish changes nothing and calls no model', async () => {
-    const wdb = createDb(pgUrl('aicos_worker', db.name), { max: 2 });
-    try {
-      const acts = createPlanningActivities({
-        db: wdb,
-        envelopeKey: TEST_ENVELOPE_KEY,
-        modelFor: () => model,
-        log: pino({ level: 'silent' }),
-        loopbackIntegrations: true,
-        secretKeyring: null,
-      });
-      const token = signEnvelope(
-        { runId: cut.planningRunId, tenantId: tenant, exp: Math.floor(Date.now() / 1000) + 600 },
-        TEST_ENVELOPE_KEY,
-      );
-      const calls = model.calls;
-      expect(await acts.generatePlanDraft(token)).toBe('already-finished');
-      expect(await acts.failPlanDraft(token, 'late')).toBe('already-finished');
-      expect(model.calls).toBe(calls);
-      const after = await getDraft(cut.id);
-      expect(after).toMatchObject({
-        status: 'failed',
-        failureReason: cut.failureReason,
-        usage: cut.usage,
-      });
-      expect(await announced(cut.id)).toEqual(['PlanDraftFailed']);
-    } finally {
-      await wdb.destroy();
-    }
+    const token = signEnvelope(
+      { runId: cut.planningRunId, tenantId: tenant, exp: Math.floor(Date.now() / 1000) + 600 },
+      TEST_ENVELOPE_KEY,
+    );
+    const calls = model.calls;
+    expect(await direct.run('generatePlanDraft', token)).toBe('already-finished');
+    expect(await direct.run('failPlanDraft', token, 'late')).toBe('already-finished');
+    expect(model.calls).toBe(calls);
+    const after = await getDraft(cut.id);
+    expect(after).toMatchObject({
+      status: 'failed',
+      failureReason: cut.failureReason,
+      usage: cut.usage,
+    });
+    expect(await announced(cut.id)).toEqual(['PlanDraftFailed']);
   });
 
   it('cancelled while the call is in flight: the cut-off answer is neither a plan nor a failure', async () => {

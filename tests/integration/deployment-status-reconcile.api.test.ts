@@ -1,20 +1,18 @@
 import { compareTrace } from '../support/deployment-verification.js';
-import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
+import { runNativeJob, startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type RequestListener, type Server } from 'node:http';
 import { githubTransport } from '../support/github-transport.js';
-import type { AddressInfo } from 'node:net';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Build, Deployment, InvitationCreated } from '@aicos/contracts';
 import {
-  GitHubRepositoryService,
   signGitHubPayload,
   tenantSecretPrefix,
 } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { pgUrl } from '../support/env.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -30,7 +28,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
 let transport: Awaited<ReturnType<typeof githubTransport>>;
-let api: TestApi;
+let api: RustTestApi;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
 let bob: ApiClient; // owner of another tenant
@@ -206,10 +204,9 @@ beforeAll(async () => {
   github.server = createServer(serve);
   transport = await githubTransport(serve);
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
-  github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
-  api = await startApi(db, {
-    github: (token) => new GitHubRepositoryService(token, fetch, github.url),
+  api = await startRustApi(db, {
+    env: transport.env,
   });
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -230,6 +227,7 @@ beforeAll(async () => {
   process.env[ids.ghVar] = 'test-only-token';
   ids.hookVar = `${tenantSecretPrefix(tenant)}GH_HOOK`;
   process.env[ids.hookVar] = WEBHOOK_SECRET;
+  await api.restart();
   native = await startNative(db.runtimeUrl, transport.env);
   ids.connection = (
     await alice

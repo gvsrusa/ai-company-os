@@ -1,40 +1,27 @@
-//! Workflows whose activities are served by the existing planning and baseline activity workers.
+//! Deterministic hosted Temporal workflows and their native activities.
+mod agent;
+#[path = "activities/mod.rs"]
+pub mod hosted;
+pub mod planning_activities;
+pub mod relay;
+pub use agent::AgentRun;
 pub use aicos_temporal as connection;
+use planning_activities::PlanningActivities;
 use std::time::Duration;
 use temporalio_common::{RetryPolicy, data_converters::MultiArgs2, error::ActivityExecutionError};
-use temporalio_macros::{activity_definitions, workflow, workflow_methods};
-use temporalio_sdk::{ActivityOptions, WorkflowContext, WorkflowResult, activities::ActivityError};
+use temporalio_macros::{workflow, workflow_methods};
+use temporalio_sdk::{ActivityOptions, WorkflowContext, WorkflowResult};
 
-struct Activities;
-
-#[activity_definitions]
-impl Activities {
-    #[activity(name = "generatePlanDraft")]
-    fn plan(_token: String) -> Result<String, ActivityError> {
-        unimplemented!()
-    }
-    #[activity(name = "failPlanDraft")]
-    fn fail_plan(_token: String, _cause: String) -> Result<String, ActivityError> {
-        unimplemented!()
-    }
-    #[activity(name = "runBaselineCheck")]
-    fn baseline(_token: String) -> Result<String, ActivityError> {
-        unimplemented!()
-    }
-    #[activity(name = "failBaselineCheck")]
-    fn fail_baseline(_token: String, _cause: String) -> Result<String, ActivityError> {
-        unimplemented!()
-    }
-}
-
-fn once(seconds: f64) -> ActivityOptions {
+fn once(queue: &str, seconds: f64) -> ActivityOptions {
     ActivityOptions::with_start_to_close_timeout(Duration::from_secs(seconds as u64))
+        .task_queue(planning_activities::queue(queue))
         .retry_policy(RetryPolicy::builder().maximum_attempts(1).build())
         .build()
 }
 
-fn record(missing: &str) -> ActivityOptions {
+fn record(queue: &str, missing: &str) -> ActivityOptions {
     ActivityOptions::with_start_to_close_timeout(Duration::from_secs(60))
+        .task_queue(planning_activities::queue(queue))
         .retry_policy(
             RetryPolicy::builder()
                 .initial_interval(Duration::from_secs(1))
@@ -66,18 +53,21 @@ impl PlanDraft {
         let MultiArgs2(token, max_duration_seconds) = args;
         match ctx
             .execute_activity(
-                Activities::plan,
+                PlanningActivities::plan,
                 token.clone(),
-                once((max_duration_seconds.ceil() + 60.0).max(60.0)),
+                once(
+                    ctx.task_queue(),
+                    (max_duration_seconds.ceil() + 60.0).max(60.0),
+                ),
             )
             .await
         {
             Ok(outcome) => Ok(outcome),
             Err(error) => Ok(ctx
                 .execute_activity(
-                    Activities::fail_plan,
+                    PlanningActivities::fail_plan,
                     MultiArgs2(token, cause(error)),
-                    record("RunNotFound"),
+                    record(ctx.task_queue(), "RunNotFound"),
                 )
                 .await?),
         }
@@ -98,18 +88,18 @@ impl BaselineCheck {
         let MultiArgs2(token, timeout_seconds) = args;
         match ctx
             .execute_activity(
-                Activities::baseline,
+                PlanningActivities::baseline,
                 token.clone(),
-                once(timeout_seconds.ceil().max(60.0) + 420.0),
+                once(ctx.task_queue(), timeout_seconds.ceil().max(60.0) + 420.0),
             )
             .await
         {
             Ok(outcome) => Ok(outcome),
             Err(error) => Ok(ctx
                 .execute_activity(
-                    Activities::fail_baseline,
+                    PlanningActivities::fail_baseline,
                     MultiArgs2(token, cause(error)),
-                    record("CheckNotFound"),
+                    record(ctx.task_queue(), "CheckNotFound"),
                 )
                 .await?),
         }

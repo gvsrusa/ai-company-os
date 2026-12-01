@@ -1,4 +1,10 @@
-import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import {
+  compareApiRead,
+  startNative,
+  stopNative,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -11,7 +17,7 @@ import {
   TaskDetail,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -20,7 +26,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * public API (what only a run produces, its outcome and evidence, is arranged directly).
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let nativeDave: ApiClient;
 let alice: ApiClient; // owner
@@ -123,7 +129,7 @@ const a = (
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { taskQueue: `test-req-successors-${randomUUID()}` });
+  api = await startRustApi(db, { taskQueue: `test-req-successors-${randomUUID()}` });
   native = await startNative(db.runtimeUrl);
   nativeDave = client(native.publicUrl, 'dave@alpha.test');
   alice = await api.as('alice@alpha.test');

@@ -1,0 +1,117 @@
+mod client;
+mod config;
+mod logger;
+mod reports;
+mod worker;
+use aicos_stop_reports::Store;
+use aicos_worker_execution::{Executor, http_client};
+use anyhow::Result;
+use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
+use client::Platform;
+use config::Config;
+use serde_json::{Value, json};
+use std::{sync::Arc, time::Duration};
+use tokio::{
+    net::TcpListener,
+    signal::unix::{SignalKind, signal},
+    task::JoinSet,
+};
+use tokio_util::sync::CancellationToken;
+
+async fn health(State(stopping): State<CancellationToken>) -> (StatusCode, Json<Value>) {
+    if stopping.is_cancelled() {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"status":"stopping"})),
+        )
+    } else {
+        (StatusCode::OK, Json(json!({"status":"ok"})))
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let config = Arc::new(Config::load()?);
+    logger::init(&config.log);
+    let http = http_client()?;
+    let api = Platform {
+        config: config.clone(),
+        http: http.clone(),
+        revoked: CancellationToken::new(),
+    };
+    let identity = api.heartbeat().await?;
+    let leasing = CancellationToken::new();
+    let stop = CancellationToken::new();
+    let endpoint = TcpListener::bind(("127.0.0.1", config.port)).await?;
+    let health_service = Router::new()
+        .route("/health/live", get(health))
+        .fallback(|State(stopping): State<CancellationToken>| async move {
+            let (_, body) = health(State(stopping)).await;
+            (StatusCode::NOT_FOUND, body)
+        })
+        .with_state(leasing.clone());
+    let server = tokio::spawn(
+        axum::serve(endpoint, health_service)
+            .with_graceful_shutdown(stop.clone().cancelled_owned())
+            .into_future(),
+    );
+    let executor = Arc::new(Executor {
+        http,
+        tenant: identity.tenant_id.to_string(),
+        ollama_url: config.ollama.clone(),
+        allow_loopback: config.loopback,
+        scripted: config.scripted.clone(),
+        output_cap: config.output_cap,
+        runners: config.runners.clone(),
+        workspace_root: std::env::temp_dir().join("aicos-workspaces"),
+    });
+    let reports = reports::Reports {
+        store: Arc::new(Store {
+            dir: config.state.clone(),
+            platform: config.api.origin().ascii_serialization(),
+            pool_id: identity.pool_id.to_string(),
+        }),
+        platform: api.clone(),
+        stop: stop.clone(),
+    };
+    reports.resume().await;
+    let worker = worker::Worker {
+        api: api.clone(),
+        executor,
+        reports,
+        leasing: leasing.clone(),
+        stop: stop.clone(),
+    };
+    let mut loops = JoinSet::new();
+    for _ in 0..config.concurrency {
+        loops.spawn(worker.clone().run());
+    }
+    let heartbeat = tokio::spawn({
+        let worker = worker.clone();
+        async move {
+            loop {
+                tokio::select! {_=worker.leasing.cancelled()=>return,_=tokio::time::sleep(worker.api.config.heartbeat)=>{}}
+                if worker.api.heartbeat().await.is_err() {
+                    log::warn!("heartbeat failed; will retry");
+                }
+            }
+        }
+    });
+    let mut term = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    log::info!("private worker started for pool {}", identity.pool_id);
+    tokio::select! {_=api.revoked.cancelled()=>{},_=term.recv()=>{},_=interrupt.recv()=>{}}
+    leasing.cancel();
+    if api.revoked.is_cancelled() {
+        log::error!("pool token rejected; stopping");
+        stop.cancel();
+    }
+    let drain = async { while loops.join_next().await.is_some() {} };
+    tokio::select! {_=drain=>{},_=tokio::time::sleep(Duration::from_secs(5))=>{},_=term.recv()=>std::process::exit(1),_=interrupt.recv()=>std::process::exit(1)}
+    stop.cancel();
+    while loops.join_next().await.is_some() {}
+    heartbeat.abort();
+    server.await??;
+    log::info!("private worker stopped");
+    Ok(())
+}

@@ -60,7 +60,7 @@ export function selectCatalogComparisons(
   budget: string,
 ): string;
 export function catalogImpactEvidence(value: string): string;
-export function checkOpenApi(doc: string): string | null;
+export function checkOpenApi(doc: string): string;
 export function checkAsyncApi(doc: string): string;
 export function checkEventSchema(doc: string): string;
 export function schemaStructureIssues(doc: string): string;

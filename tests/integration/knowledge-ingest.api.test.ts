@@ -1,7 +1,6 @@
 import { githubTransport } from '../support/github-transport.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -16,14 +15,16 @@ import {
   TaskDetail,
   TaskTransitionResult,
 } from '@aicos/contracts';
-import {
-  GitHubRepositoryService,
-  signGitHubPayload,
-  tenantSecretPrefix,
-} from '@aicos/integrations';
+import { signGitHubPayload, tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import {
+  compareApiRead,
+  startNative,
+  stopNative,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -36,7 +37,7 @@ let transport: Awaited<ReturnType<typeof githubTransport>>;
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
 const migrated = new Map<ApiClient, ApiClient>();
-let api: TestApi;
+let api: RustTestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
 let dave: ApiClient; // member
@@ -177,13 +178,12 @@ beforeAll(async () => {
     res.end(JSON.stringify(body ?? { message: 'Not Found' }));
   });
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
-  github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   transport = await githubTransport((req, res) => {
     github.server!.emit('request', req, res);
   });
   db = await createTestDatabase();
-  api = await startApi(db, {
-    github: (token) => new GitHubRepositoryService(token, fetch, github.url),
+  api = await startRustApi(db, {
+    env: transport.env,
   });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -704,6 +704,7 @@ describe('automatic ingestion and invalidation (KNW-005, KNW-010)', () => {
     setSecretVars.push(ref('GH_TOKEN').slice(4), ref('WEBHOOK').slice(4));
     process.env[ref('GH_TOKEN').slice(4)] = 'test-only-token';
     process.env[ref('WEBHOOK').slice(4)] = webhookSecret;
+    await api.restart();
     const conn = await ok(
       alice.post(
         `/v1/companies/${p.company}/connections`,

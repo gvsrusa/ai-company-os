@@ -1,3 +1,4 @@
+import { startRuntimeApi, type RuntimeApi } from '../support/runtime-api.js';
 import { runFinder } from '../support/run-finder.js';
 import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
@@ -5,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { SearchPage } from '@aicos/contracts';
 import { InvitationCreated, Task } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -23,7 +24,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
-let api: TestApi;
+let api: RuntimeApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor (run.read)
 let bob: ApiClient; // owner of another tenant
@@ -134,7 +135,7 @@ const failed = (runId: string, seq: number, payload: Record<string, unknown>) =>
 beforeAll(async () => {
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
-  api = await startApi(db);
+  api = await startRuntimeApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   bob = await api.as('bob@beta.test');
@@ -457,7 +458,7 @@ describe('run finder: empty change and withheld publication (ADR-0184)', () => {
   });
 
   it('searching makes no workflow or provider call', async () => {
-    const wf = api.deps.temporal.workflow;
+    const wf = api.temporal.workflow;
     const spies = [vi.spyOn(wf, 'start'), vi.spyOn(wf, 'getHandle'), vi.spyOn(globalThis, 'fetch')];
     try {
       await ok(alice, { cause: 'repositoryChangeMissing' });

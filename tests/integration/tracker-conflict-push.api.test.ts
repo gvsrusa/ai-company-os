@@ -1,9 +1,7 @@
+import { githubTransport } from '../support/github-transport.js';
 import { createServer, type Server } from 'node:http';
 import { createECDH } from 'node:crypto';
-import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { pino } from 'pino';
-import type { Kysely } from 'kysely';
 import {
   InvitationCreated,
   MemberList,
@@ -16,12 +14,18 @@ import {
   TrackerLink,
   TrackerSyncResult,
 } from '@aicos/contracts';
-import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
-import { createDb, type DB } from '@aicos/database';
-import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { runNativeJob, compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { tenantSecretPrefix } from '@aicos/integrations';
+import { nativeRelay } from '../support/native-relay.js';
+import {
+  runNativeJob,
+  compareApiRead,
+  startNative,
+  stopNative,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { browser, startPushReceiver, type PushReceiver } from '../support/push-receiver.js';
 
@@ -37,8 +41,7 @@ import { browser, startPushReceiver, type PushReceiver } from '../support/push-r
  */
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
-let api: TestApi;
-let relayDb: Kysely<DB>;
+let api: RustTestApi;
 let push: PushReceiver;
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin
@@ -113,8 +116,7 @@ async function resolve(conflict: { id: string; version: number }) {
   expect((await sync(ids.link ?? '')).outcome).toBe('in_sync');
 }
 
-const relay = () =>
-  createOutboxRelay({ db: relayDb, log: pino({ level: 'silent' }), loopbackTargets: true });
+const relay = () => nativeRelay(db.runtimeUrl);
 async function drain() {
   const r = relay();
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
@@ -173,6 +175,8 @@ const memberVersion = async (userId: string) =>
   )?.version;
 let subs: Record<'alice' | 'carol' | 'dave', string> & Record<'an' | 'cn' | 'dn', string>;
 
+let transport: Awaited<ReturnType<typeof githubTransport>> | undefined;
+
 beforeAll(async () => {
   gh.server = createServer((req, res) => {
     gh.calls += 1;
@@ -211,22 +215,23 @@ beforeAll(async () => {
     });
   });
   await new Promise<void>((r) => gh.server?.listen(0, '127.0.0.1', r));
-  gh.url = `http://127.0.0.1:${(gh.server.address() as AddressInfo).port}`;
   push = await startPushReceiver();
   const vapid = createECDH('prime256v1');
   vapid.generateKeys();
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
-  api = await startApi(db, {
-    github: (token) => new GitHubRepositoryService(token, fetch, gh.url),
+  transport = await githubTransport((req, res) => {
+    gh.server!.emit('request', req, res);
+  });
+  native = await startNative(db.runtimeUrl, transport.env);
+  api = await startRustApi(db, {
     env: {
+      ...transport.env,
       VAPID_PUBLIC_KEY: vapid.getPublicKey().toString('base64url'),
       VAPID_PRIVATE_KEY: vapid.getPrivateKey().toString('base64url'),
       VAPID_SUBJECT: 'mailto:ops@example.test',
       ALLOW_LOOPBACK_INTEGRATION_TARGETS: 'true',
     },
   });
-  relayDb = createDb(db.runtimeUrl, { max: 2 });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -250,6 +255,7 @@ beforeAll(async () => {
   h = { 'X-Tenant-Id': tenant };
   ids.ghVar = `${tenantSecretPrefix(tenant)}GH_TOKEN`;
   process.env[ids.ghVar] = 'test-only-token';
+  await api.restart();
   ids.connection = (
     await alice
       .post(
@@ -301,8 +307,8 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await transport?.close();
   await stopNative(native?.child);
-  await relayDb?.destroy();
   await api?.close();
   await db?.drop();
   await push?.close();

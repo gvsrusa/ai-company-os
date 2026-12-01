@@ -1,19 +1,18 @@
 import type { ChildProcess } from 'node:child_process';
 import { createServer, type AddressInfo } from 'node:net';
-import { referenceManagement } from '../support/reference-servers.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { masterKeyringFromEnv, openSecret } from '@aicos/integrations';
 import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createTenant, startApi, tokenFor, type TestApi } from '../support/api.js';
+import { createTenant, tokenFor } from '../support/api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { seedPortfolio } from '../support/catalog.js';
-import { startNative, stopNative } from '../support/native-api.js';
+import { startNative, startRustApi, stopNative, type RustTestApi } from '../support/native-api.js';
 
 const origins = 'https://frontend.example.test, https://other.example.test';
 let db: TestDatabase;
-let legacy: TestApi;
+let peer: RustTestApi;
 let native: ChildProcess;
 let base: string;
 let management: string;
@@ -23,8 +22,8 @@ let bob: string;
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  legacy = await startApi(db, { env: { CORS_ORIGINS: origins } });
-  tenant = await createTenant(await legacy.as('alice@alpha.test'), 'rust-migration');
+  peer = await startRustApi(db, { env: { CORS_ORIGINS: origins } });
+  tenant = await createTenant(await peer.as('alice@alpha.test'), 'rust-migration');
   alice = await tokenFor('alice@alpha.test');
   bob = await tokenFor('bob@beta.test');
   const app = await startNative(db.runtimeUrl, { CORS_ORIGINS: origins });
@@ -35,7 +34,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await stopNative(native);
-  await legacy?.close();
+  await peer?.close();
   await db?.drop();
 });
 
@@ -58,7 +57,7 @@ describe('standalone Rust API against existing HTTP and PostgreSQL contracts', (
       ...(token() ? { authorization: 'Bearer ' + token() } : {}),
     };
     const [current, next] = await Promise.all([
-      request(legacy.server).get(path()).set(headers),
+      request(peer.server).get(path()).set(headers),
       fetch(base + path(), { headers }),
     ]);
     expect(current.status).toBe(expected);
@@ -77,7 +76,7 @@ describe('standalone Rust API against existing HTTP and PostgreSQL contracts', (
   });
 });
 
-describe('tenant creation across Rust and NestJS', () => {
+describe('tenant creation across Rust API instances', () => {
   const post = (body: unknown, key?: string, token = alice) =>
     fetch(base + '/v1/tenants', {
       method: 'POST',
@@ -89,10 +88,10 @@ describe('tenant creation across Rust and NestJS', () => {
       body: JSON.stringify(body),
     });
 
-  it('replays an existing NestJS create with the same user and key', async () => {
+  it('replays a create from another API instance with the same user and key', async () => {
     const key = crypto.randomUUID();
     const body = { slug: 'before-rust', name: 'Before Rust' };
-    const old = await request(legacy.server)
+    const old = await request(peer.server)
       .post('/v1/tenants')
       .set('authorization', 'Bearer ' + alice)
       .set('idempotency-key', key)
@@ -103,14 +102,14 @@ describe('tenant creation across Rust and NestJS', () => {
     expect(await next.json()).toEqual(old.body);
   });
 
-  it('concurrent Rust requests commit one tenant, one audit record and one outbox event, then replay from NestJS', async () => {
+  it('concurrent Rust requests commit one tenant, one audit record and one outbox event, then replay from another Rust instance', async () => {
     const key = crypto.randomUUID();
     const body = { name: '  Migrated ✓  ', slug: 'native-tenant' };
     const writes = await Promise.all(Array.from({ length: 4 }, () => post(body, key)));
     expect(writes.map((w) => w.status)).toEqual([201, 201, 201, 201]);
     const records = await Promise.all(writes.map((w) => w.json()));
     expect(records.every((r) => r.id === records[0].id && r.name === 'Migrated ✓')).toBe(true);
-    const again = await request(legacy.server)
+    const again = await request(peer.server)
       .post('/v1/tenants')
       .set('authorization', 'Bearer ' + alice)
       .set('idempotency-key', key)
@@ -136,7 +135,7 @@ describe('tenant creation across Rust and NestJS', () => {
   it('matches validation details for invalid input', async () => {
     for (const body of [{}, { slug: 'xx', name: ' ', extra: true }, { slug: 5, name: null }]) {
       const r = await post(body);
-      const old = await request(legacy.server)
+      const old = await request(peer.server)
         .post('/v1/tenants')
         .set('authorization', 'Bearer ' + alice)
         .send(body);
@@ -150,7 +149,7 @@ describe('company and project operations across runtimes', () => {
   let company: string;
   let project: string;
   beforeAll(async () => {
-    const client = await legacy.as('alice@alpha.test');
+    const client = await peer.as('alice@alpha.test');
     const createCompany = (slug: string) =>
       client.post('/v1/tenants/' + tenant + '/companies', { slug, name: slug }).expect(201);
     company = (await createCompany('company-one')).body.id;
@@ -174,7 +173,7 @@ describe('company and project operations across runtimes', () => {
       ...(selected ? { 'x-tenant-id': selected } : {}),
     };
     const [old, next] = await Promise.all([
-      request(legacy.server).get(path).set(headers),
+      request(peer.server).get(path).set(headers),
       fetch(base + path, { headers }),
     ]);
     expect(old.status).toBe(status);
@@ -246,7 +245,7 @@ describe('company and project operations across runtimes', () => {
           ...(match ? { 'if-match': match } : {}),
         };
         const [a, b] = await Promise.all([
-          request(legacy.server).patch(path).set(h).send(input),
+          request(peer.server).patch(path).set(h).send(input),
           fetch(base + path, { method: 'PATCH', headers: h, body: JSON.stringify(input) }),
         ]);
         expect(a.status).toBe(status);
@@ -275,9 +274,9 @@ describe('company and project operations across runtimes', () => {
       expect(writes.map((r) => r.status).sort()).toEqual([200, 412]);
       const success = writes.find((r) => r.status === 200)!;
       const updated = await success.json();
-      const legacyRead = await request(legacy.server).get(path).set(headers).expect(200);
-      expect(updated).toEqual(legacyRead.body);
-      expect(success.headers.get('etag')).toBe(legacyRead.get('etag'));
+      const peerRead = await request(peer.server).get(path).set(headers).expect(200);
+      expect(updated).toEqual(peerRead.body);
+      expect(success.headers.get('etag')).toBe(peerRead.get('etag'));
       const audit = await db.su.query(
         'SELECT event_metadata, correlation_id FROM audit_events WHERE resource_id=$1 AND action=$2',
         [resourceId, kind + '.updated'],
@@ -318,7 +317,7 @@ describe('company and project creates across runtimes', () => {
       return fetch(base + path, { method: 'POST', headers, body: JSON.stringify(body) }).then(
         async (r) => ({ status: r.status, body: await r.json(), etag: r.headers.get('etag') }),
       );
-    return request(legacy.server)
+    return request(peer.server)
       .post(path)
       .set(headers)
       .send(body)
@@ -410,10 +409,10 @@ describe('company and project creates across runtimes', () => {
 });
 
 it('answers a conditional liveness request with the existing entity tag', async () => {
-  const live = await request(legacy.server).get('/health/live');
+  const live = await request(peer.server).get('/health/live');
   const headers = { 'if-none-match': live.headers.etag as string, 'cache-control': 'max-age=0' };
   const [old, next] = await Promise.all([
-    request(legacy.server).get('/health/live').set(headers),
+    request(peer.server).get('/health/live').set(headers),
     fetch(base + '/health/live', { headers }),
   ]);
   expect(old.status).toBe(304);
@@ -439,12 +438,12 @@ describe('native browser and JSON middleware', () => {
       'x-request-id': crypto.randomUUID(),
     };
     const path = '/v1/me';
-    const [legacyReply, rustReply] = await Promise.all([
-      request(legacy.server)[method](path).set(headers),
+    const [peerReply, rustReply] = await Promise.all([
+      request(peer.server)[method](path).set(headers),
       fetch(base + path, { method, headers }),
     ]);
-    expect(rustReply.status).toBe(legacyReply.status);
-    expect(await rustReply.text()).toBe(legacyReply.text);
+    expect(rustReply.status).toBe(peerReply.status);
+    expect(await rustReply.text()).toBe(peerReply.text);
     for (const k of [
       'access-control-allow-origin',
       'access-control-allow-methods',
@@ -452,7 +451,7 @@ describe('native browser and JSON middleware', () => {
       'vary',
       'x-request-id',
     ]) {
-      expect(rustReply.headers.get(k)).toBe(legacyReply.get(k) ?? null);
+      expect(rustReply.headers.get(k)).toBe(peerReply.get(k) ?? null);
     }
   });
 
@@ -466,7 +465,7 @@ describe('native browser and JSON middleware', () => {
       const slug = 'native-body-' + encoding;
       const input = { slug, name: 'Unicode café' };
       const key = crypto.randomUUID();
-      const original = await request(legacy.server)
+      const original = await request(peer.server)
         .post('/v1/tenants')
         .set('authorization', 'Bearer ' + alice)
         .set('idempotency-key', key)
@@ -501,7 +500,7 @@ describe('native browser and JSON middleware', () => {
         'content-type': mediaType!,
       };
       const [a, b] = await Promise.all([
-        request(legacy.server).post('/unknown').set(headers).send(body),
+        request(peer.server).post('/unknown').set(headers).send(body),
         fetch(base + '/unknown', { method: 'POST', headers, body }),
       ]);
       expect(a.status).toBeGreaterThanOrEqual(400);
@@ -515,7 +514,7 @@ describe('native browser and JSON middleware', () => {
 });
 
 it('shows suspension and reinstatement reasons only to the same roles as the original directory', async () => {
-  const owner = await legacy.as('alice@alpha.test');
+  const owner = await peer.as('alice@alpha.test');
   const org = await createTenant(owner, 'native-directory');
   const prefix = '/v1/tenants/' + org;
   const path = prefix + '/members';
@@ -524,7 +523,7 @@ it('shows suspension and reinstatement reasons only to the same roles as the ori
     ['dave@alpha.test', 'member'],
     ['carol@alpha.test', 'auditor'],
   ] as const) {
-    const who = await legacy.as(email);
+    const who = await peer.as(email);
     const invite = await owner.post(prefix + '/invitations', { role }).expect(201);
     await who.post('/v1/invitations/redeem', { code: invite.body.code }).expect(200);
     if (role === 'member') memberId = (await who.get('/v1/me').expect(200)).body.id;
@@ -533,7 +532,7 @@ it('shows suspension and reinstatement reasons only to the same roles as the ori
   const compare = async (token: string) => {
     const headers = { authorization: 'Bearer ' + token, 'x-request-id': crypto.randomUUID() };
     const [a, b] = await Promise.all([
-      request(legacy.server).get(path).set(headers),
+      request(peer.server).get(path).set(headers),
       fetch(base + path, { headers }),
     ]);
     expect(b.status).toBe(a.status);
@@ -576,7 +575,7 @@ it('shows suspension and reinstatement reasons only to the same roles as the ori
 });
 
 it('issues, redeems, pages and revokes invitations across the two servers', async () => {
-  const owner = await legacy.as('alice@alpha.test');
+  const owner = await peer.as('alice@alpha.test');
   const org = await createTenant(owner, 'native-invitations');
   const path = '/v1/tenants/' + org + '/invitations';
   const call = (path: string, token: string, method = 'GET', body?: object) =>
@@ -590,7 +589,7 @@ it('issues, redeems, pages and revokes invitations across the two servers', asyn
   const invitation = await created.json();
   expect(invitation.note).toBe('newly invited');
   expect(invitation.code).toMatch(/^[A-Za-z0-9_-]{32}$/);
-  const oldBob = await legacy.as('bob@beta.test');
+  const oldBob = await peer.as('bob@beta.test');
   expect(
     (await oldBob.post('/v1/invitations/redeem', { code: invitation.code }).expect(200)).body
       .tenantId,
@@ -605,7 +604,7 @@ it('issues, redeems, pages and revokes invitations across the two servers', asyn
   for (const suffix of ['', '?status=open&limit=1', '?status=invalid&limit=0']) {
     const headers = { authorization: 'Bearer ' + alice, 'x-request-id': crypto.randomUUID() };
     const [a, b] = await Promise.all([
-      request(legacy.server)
+      request(peer.server)
         .get(path + suffix)
         .set(headers),
       fetch(base + path + suffix, { headers }),
@@ -645,74 +644,69 @@ it('issues, redeems, pages and revokes invitations across the two servers', asyn
 
 describe('standalone Rust management listener', () => {
   it('matches internal probe responses and Prometheus series from the running API', async () => {
-    const previous = await referenceManagement(legacy);
-    const legacyUrl = previous.url;
-    try {
-      for (const [method, path] of [
-        ['GET', '/health/live'],
-        ['GET', '/health/ready'],
-        ['GET', '/metrics?q=1'],
-        ['POST', '/health/ready'],
-      ] as const) {
-        const [a, b] = await Promise.all(
-          [legacyUrl, management].map((url) => fetch(url + path, { method })),
-        );
-        expect(b!.status).toBe(a!.status);
-        expect(b!.headers.get('cache-control')).toBe(a!.headers.get('cache-control'));
-        expect(await b!.json()).toEqual(await a!.json());
-      }
-      const privateId = crypto.randomUUID();
-      const matched = '/v1/companies/' + privateId;
-      const headers = { authorization: 'Bearer ' + alice, 'x-tenant-id': tenant };
-      const series =
-        'http_requests_total{route="/v1/companies/:companyId",method="GET",status_class="4xx"}';
-      const baseline = await (await fetch(management + '/metrics')).text();
-      const counter = (scrape: string) =>
-        Number(
-          scrape
-            .split('\n')
-            .find((l) => l.startsWith(series + ' '))
-            ?.slice(series.length + 1) ?? 0,
-        );
-      const response = await fetch(base + matched, { headers });
-      expect(response.status).toBe(404);
-      await response.text();
-      await request(legacy.server).get(matched).set(headers).expect(404);
-      expect((await fetch(base + '/metrics')).status).toBe(404);
-      expect(
-        (
-          await fetch(base + matched, {
-            method: 'OPTIONS',
-            headers: { origin: 'https://frontend.example.test' },
-          })
-        ).status,
-      ).toBe(204);
-      const scrape = await fetch(management + '/metrics');
-      const old = await fetch(legacyUrl + '/metrics');
-      expect(scrape.headers.get('content-type')).toBe(old.headers.get('content-type'));
-      const body = await scrape.text();
-      expect(counter(body)).toBe(counter(baseline) + 1);
-      expect(body).toContain(
-        'http_requests_total{route="unmatched",method="GET",status_class="4xx"}',
+    const peerUrl = peer.managementUrl;
+    for (const [method, path] of [
+      ['GET', '/health/live'],
+      ['GET', '/health/ready'],
+      ['GET', '/metrics?q=1'],
+      ['POST', '/health/ready'],
+    ] as const) {
+      const [a, b] = await Promise.all(
+        [peerUrl, management].map((url) => fetch(url + path, { method })),
       );
-      expect(body).toContain(
-        'http_requests_total{route="unmatched",method="OPTIONS",status_class="2xx"}',
+      expect(b!.status).toBe(a!.status);
+      expect(b!.headers.get('cache-control')).toBe(a!.headers.get('cache-control'));
+      expect(await b!.json()).toEqual(await a!.json());
+    }
+    const privateId = crypto.randomUUID();
+    const matched = '/v1/companies/' + privateId;
+    const headers = { authorization: 'Bearer ' + alice, 'x-tenant-id': tenant };
+    const series =
+      'http_requests_total{route="/v1/companies/:companyId",method="GET",status_class="4xx"}';
+    const baseline = await (await fetch(management + '/metrics')).text();
+    const counter = (scrape: string) =>
+      Number(
+        scrape
+          .split('\n')
+          .find((l) => l.startsWith(series + ' '))
+          ?.slice(series.length + 1) ?? 0,
       );
-      expect(body).not.toContain(privateId);
-      const reference = await old.text();
-      for (const line of reference
-        .split('\n')
-        .filter(
-          (l) =>
-            l.startsWith('# TYPE') ||
-            /^(aicos_operational_metrics_up|db_pool_max_connections|outbox_unpublished_events) /.test(
-              l,
-            ),
-        )) {
-        expect(body.split('\n')).toContain(line);
-      }
-    } finally {
-      await previous.close();
+    const response = await fetch(base + matched, { headers });
+    expect(response.status).toBe(404);
+    await response.text();
+    await request(peer.server).get(matched).set(headers).expect(404);
+    expect((await fetch(base + '/metrics')).status).toBe(404);
+    expect(
+      (
+        await fetch(base + matched, {
+          method: 'OPTIONS',
+          headers: { origin: 'https://frontend.example.test' },
+        })
+      ).status,
+    ).toBe(204);
+    const scrape = await fetch(management + '/metrics');
+    const old = await fetch(peerUrl + '/metrics');
+    expect(scrape.headers.get('content-type')).toBe(old.headers.get('content-type'));
+    const body = await scrape.text();
+    expect(counter(body)).toBe(counter(baseline) + 1);
+    expect(body).toContain(
+      'http_requests_total{route="unmatched",method="GET",status_class="4xx"}',
+    );
+    expect(body).toContain(
+      'http_requests_total{route="unmatched",method="OPTIONS",status_class="2xx"}',
+    );
+    expect(body).not.toContain(privateId);
+    const reference = await old.text();
+    for (const line of reference
+      .split('\n')
+      .filter(
+        (l) =>
+          l.startsWith('# TYPE') ||
+          /^(aicos_operational_metrics_up|db_pool_max_connections|outbox_unpublished_events) /.test(
+            l,
+          ),
+      )) {
+      expect(body.split('\n')).toContain(line);
     }
   });
 
@@ -747,8 +741,8 @@ describe('standalone Rust management listener', () => {
 });
 
 it('preserves role replacement, suspension previews, audit, and restored access across runtimes', async () => {
-  const owner = await legacy.as('alice@alpha.test');
-  const targetClient = await legacy.as('bob@beta.test');
+  const owner = await peer.as('alice@alpha.test');
+  const targetClient = await peer.as('bob@beta.test');
   const org = await createTenant(owner, 'native-membership-changes');
   const prefix = '/v1/tenants/' + org;
   const invite = await owner.post(prefix + '/invitations', { role: 'admin' }).expect(201);
@@ -896,7 +890,7 @@ it('preserves role replacement, suspension previews, audit, and restored access 
 });
 
 it('matches catalog browsing, signed page cursors and conditional detail responses', async () => {
-  const owner = await legacy.as('alice@alpha.test');
+  const owner = await peer.as('alice@alpha.test');
   const p = await seedPortfolio(owner, tenant, 'native-catalog');
   const h = { 'x-tenant-id': tenant };
   await owner
@@ -978,7 +972,7 @@ it('matches catalog browsing, signed page cursors and conditional detail respons
       'x-request-id': crypto.randomUUID(),
       ...extra,
     };
-    const prev = await request(legacy.server).get(path).set(headers).expect(status);
+    const prev = await request(peer.server).get(path).set(headers).expect(status);
     const next = await request(base).get(path).set(headers);
     expect(next.status, path).toBe(status);
     if (status !== 304) expect(next.body, path).toEqual(prev.body);
@@ -1020,7 +1014,7 @@ it('matches catalog browsing, signed page cursors and conditional detail respons
 });
 
 it('preserves catalog write retries, lifecycle preconditions, graph links and audit events', async () => {
-  const owner = await legacy.as('alice@alpha.test');
+  const owner = await peer.as('alice@alpha.test');
   const company = (
     await owner
       .post('/v1/tenants/' + tenant + '/companies', {
@@ -1041,7 +1035,7 @@ it('preserves catalog write retries, lifecycle preconditions, graph links and au
     data: object,
     extra: Record<string, string> = {},
   ) => {
-    const server = request(native ? base : legacy.server);
+    const server = request(native ? base : peer.server);
     return server[method](path)
       .set({ ...headers, ...extra })
       .send(data);
@@ -1224,8 +1218,8 @@ it('preserves catalog write retries, lifecycle preconditions, graph links and au
   expect(rows).toEqual([{ links: 1, created: 1, updates: 2 }]);
 });
 
-describe('write-only secret lifecycle across Rust and NestJS', () => {
-  let configured: TestApi;
+describe('write-only secret lifecycle across Rust API instances', () => {
+  let configured: RustTestApi;
   let enabled: Awaited<ReturnType<typeof startNative>>;
   let path: string;
   let companyId: string;
@@ -1235,7 +1229,7 @@ describe('write-only secret lifecycle across Rust and NestJS', () => {
   };
   const ring = masterKeyringFromEnv(env)!;
   beforeAll(async () => {
-    const owner = await legacy.as('alice@alpha.test');
+    const owner = await peer.as('alice@alpha.test');
     companyId = (
       await owner
         .post('/v1/tenants/' + tenant + '/companies', {
@@ -1245,7 +1239,7 @@ describe('write-only secret lifecycle across Rust and NestJS', () => {
         .expect(201)
     ).body.id;
     path = '/v1/companies/' + companyId + '/secrets';
-    configured = await startApi(db, { env });
+    configured = await startRustApi(db, { env });
     enabled = await startNative(db.runtimeUrl, env);
   });
   afterAll(async () => {
@@ -1343,7 +1337,7 @@ describe('write-only secret lifecycle across Rust and NestJS', () => {
     const off = await startNative(db.runtimeUrl, { SECRET_STORE_MASTER_KEY_REF: '' });
     try {
       const h = headers();
-      const current = await request(legacy.server)
+      const current = await request(peer.server)
         .put(path + '/OFF')
         .set(h)
         .send({ value: 'test' })
@@ -1395,7 +1389,7 @@ describe('write-only secret lifecycle across Rust and NestJS', () => {
 });
 
 it('preserves the default repository test runner and versioned updates across both servers', async () => {
-  const owner = await legacy.as('alice@alpha.test');
+  const owner = await peer.as('alice@alpha.test');
   const h = { 'x-tenant-id': tenant };
   const p = await seedPortfolio(owner, tenant, 'native-profile');
   const repo = (

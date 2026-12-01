@@ -1,11 +1,12 @@
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
+import { githubTransport } from '../support/github-transport.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AgentRun, ApprovalRequest, InvitationCreated } from '@aicos/contracts';
-import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
+import { tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import {
   call,
@@ -24,7 +25,7 @@ import {
  * of the API and of the agent, the approval request, and the execution evidence.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let worker: TestWorker;
 let model: ScriptedModel;
 let alice: ApiClient; // owner, starts the run and executes
@@ -36,7 +37,8 @@ const taskQueue = `correlation-${randomUUID()}`;
 const HEAD = 'a'.repeat(40);
 const merges: string[] = [];
 let gh: Server;
-let ghUrl = '';
+
+let transport: Awaited<ReturnType<typeof githubTransport>> | undefined;
 
 beforeAll(async () => {
   gh = createServer((req, res) => {
@@ -65,11 +67,13 @@ beforeAll(async () => {
     });
   });
   await new Promise<void>((r) => gh.listen(0, '127.0.0.1', r));
-  ghUrl = `http://127.0.0.1:${(gh.address() as AddressInfo).port}`;
   db = await createTestDatabase();
-  api = await startApi(db, {
+  transport = await githubTransport((req, res) => {
+    gh!.emit('request', req, res);
+  });
+  api = await startRustApi(db, {
     taskQueue,
-    github: (token) => new GitHubRepositoryService(token, fetch, ghUrl),
+    env: transport.env,
   });
   worker = await startTestWorker(db, taskQueue, () => model);
   alice = await api.as('alice@alpha.test');
@@ -86,6 +90,7 @@ beforeAll(async () => {
   const ref = `env:${tenantSecretPrefix(tenant)}GH_TOKEN`;
   ids.secretVar = ref.slice(4);
   process.env[ids.secretVar] = 'test-only-token';
+  await api.restart();
   ids.connection = (
     await alice
       .post(
@@ -146,6 +151,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await transport?.close();
   await worker?.stop();
   await api?.close();
   await db?.drop();

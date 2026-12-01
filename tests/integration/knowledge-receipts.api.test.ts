@@ -1,3 +1,4 @@
+import { startNativeTools } from '../support/native-tool.js';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { pino } from 'pino';
@@ -14,17 +15,16 @@ import { createDb, withRunTx, withTenantTx } from '@aicos/database';
 import { spendLedgerTaskQueue } from '@aicos/domain';
 import { createActivities, type Deps } from '../../apps/worker/src/activities.js';
 import { workflowsPath } from '../../apps/worker/src/worker.js';
-import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import {
+  compareApiRead,
+  startNative,
+  stopNative,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { pgUrl } from '../support/env.js';
-import {
-  client,
-  createTenant,
-  startApi,
-  TEST_ENVELOPE_KEY,
-  type ApiClient,
-  type TestApi,
-} from '../support/api.js';
+import { client, createTenant, TEST_ENVELOPE_KEY, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { call, ScriptedModel, waitForRun } from '../support/runtime.js';
 
@@ -41,7 +41,7 @@ import { call, ScriptedModel, waitForRun } from '../support/runtime.js';
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
 const migrated = new Map<ApiClient, ApiClient>();
-let api: TestApi;
+let api: RustTestApi;
 let su: pg.Client;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
@@ -119,10 +119,12 @@ async function startWorker() {
     secretKeyring: null,
   };
   const real = createActivities(deps);
+  const tools = await startNativeTools(db.name);
+  stops.push(tools.stop);
   const activities = {
     ...real,
     async runTool(input: Parameters<typeof real.runTool>[0]) {
-      const r = await real.runTool(input);
+      const r = await tools.execute(input);
       const query = String(input.call.arguments.query ?? '');
       contents.push({ query, content: r.content });
       const lose = hooks.loseAfter;
@@ -212,7 +214,7 @@ const toolData = (content: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { taskQueue });
+  api = await startRustApi(db, { taskQueue });
   native = await startNative(db.runtimeUrl);
   su = new pg.Client({ connectionString: db.superUrl });
   await su.connect();

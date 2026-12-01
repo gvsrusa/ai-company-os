@@ -1,10 +1,14 @@
-import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
+import {
+  runNativeJob,
+  startNative,
+  stopNative,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
 import { createDecipheriv, createECDH, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { pino } from 'pino';
-import type { Kysely } from 'kysely';
 import {
   ExecutionPolicy,
   InvitationCreated,
@@ -18,11 +22,9 @@ import {
   PushSubscription,
   WorkQueuePage,
 } from '@aicos/contracts';
-import { createDb, withServiceTx, type DB } from '@aicos/database';
-import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { planPush } from '../../apps/worker/src/push-plan.js';
+import { nativeRelay } from '../support/native-relay.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runtime.js';
 
@@ -36,9 +38,8 @@ import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runt
  */
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
-let api: TestApi;
+let api: RustTestApi;
 let worker: TestWorker;
-let relayDb: Kysely<DB>;
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin: B, the teammate covering the project
 let dave: ApiClient; // member: A, drafts the plans
@@ -107,8 +108,7 @@ function browser() {
 type Browser = ReturnType<typeof browser>;
 const [dv, al, cb] = [browser(), browser(), browser()];
 
-const relay = () =>
-  createOutboxRelay({ db: relayDb, log: pino({ level: 'silent' }), loopbackTargets: true });
+const relay = () => nativeRelay(db.runtimeUrl);
 async function drain() {
   const r = relay();
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
@@ -268,23 +268,13 @@ const takeoverEp = async (suspensionId: string, draftId: string) => {
 };
 /** Replays the suspension's outbox event through the push planner, as a relay retry would. */
 async function replaySuspension(suspensionId: string) {
-  const ev = (
-    await db.su.query<{
-      id: string;
-      event_type: string;
-      aggregate_type: string;
-      aggregate_id: string;
-      company_id: string | null;
-      created_at: Date;
-      payload: unknown;
-    }>(
-      `SELECT id, event_type, aggregate_type, aggregate_id, company_id, created_at, payload
-         FROM outbox_events WHERE event_type = 'MemberSuspended'
-          AND payload->>'suspensionId' = $1`,
-      [suspensionId],
-    )
-  ).rows[0]!;
-  return withServiceTx(relayDb, tenant, (trx) => planPush(trx, tenant, ev));
+  const updated = await db.su.query(
+    `UPDATE outbox_events SET published_at = NULL
+      WHERE event_type = 'MemberSuspended' AND payload->>'suspensionId' = $1`,
+    [suspensionId],
+  );
+  expect(updated.rowCount).toBe(1);
+  return (await relay().runOnce()).pushesPlanned;
 }
 /** Puts the suspension's takeover deliveries mid-backoff after a 429, due again at `due`. */
 const backoff = (episodes: string[], due: 'now' | 'later') =>
@@ -311,7 +301,7 @@ beforeAll(async () => {
   vapid.generateKeys();
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
-  api = await startApi(db, {
+  api = await startRustApi(db, {
     taskQueue,
     env: {
       VAPID_PUBLIC_KEY: vapid.getPublicKey().toString('base64url'),
@@ -324,7 +314,6 @@ beforeAll(async () => {
     if (route !== SCRIPTED) throw new Error(`no model for ${route}`);
     return model;
   });
-  relayDb = createDb(db.runtimeUrl, { max: 2 });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -410,7 +399,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await worker?.stop();
-  await relayDb?.destroy();
   await stopNative(native?.child);
   await api?.close();
   await db?.drop();

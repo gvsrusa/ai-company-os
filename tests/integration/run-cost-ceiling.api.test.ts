@@ -1,3 +1,4 @@
+import { startRuntimeApi, type RuntimeApi } from '../support/runtime-api.js';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { randomUUID } from 'node:crypto';
@@ -15,7 +16,7 @@ import {
 import { modelRegistry } from '../../apps/worker/src/models.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { pgUrl } from '../support/env.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import {
   UnboundedModel,
@@ -35,7 +36,7 @@ import {
  * settled call costs its completion tokens (10 micros). No project here has a hard limit.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RuntimeApi;
 let worker: TestWorker;
 let alice: ApiClient;
 let p: Portfolio;
@@ -202,7 +203,7 @@ async function withQueuedRun(
   routes: string[],
   f: (runId: string) => Promise<void>,
 ) {
-  const manualApi = await startApi(db, { taskQueue: `manual-ceiling-${randomUUID()}` });
+  const manualApi = await startRuntimeApi(db, { taskQueue: `manual-ceiling-${randomUUID()}` });
   let runId: string | undefined;
   try {
     const run = await start(
@@ -214,7 +215,7 @@ async function withQueuedRun(
     await f(run.id);
   } finally {
     if (runId)
-      await manualApi.deps.temporal.workflow
+      await manualApi.temporal.workflow
         .getHandle(`agent-run-${runId}`)
         .terminate('test cleanup')
         .catch(() => undefined);
@@ -255,7 +256,7 @@ async function plannerDraft(projectId: string, plannerId: string) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { taskQueue });
+  api = await startRuntimeApi(db, { taskQueue });
   // TEST-ONLY: `unbounded` is a paid endpoint served by a scripted model that cannot bound its
   // usage; every other route uses the production registry (real adapter, local stand-in).
   worker = await startTestWorker(

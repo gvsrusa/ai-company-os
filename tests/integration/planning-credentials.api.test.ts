@@ -1,17 +1,16 @@
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 import { startNativeWorkflows } from '../support/native-workflows.js';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { Writable } from 'node:stream';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import pg from 'pg';
-import { pino } from 'pino';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ExecutionPolicy, Objective, PlanDraft, Project } from '@aicos/contracts';
-import { masterKeyringFromEnv, type MasterKeyring } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, TEST_ENVELOPE_KEY, type ApiClient } from '../support/api.js';
 import { fetchHistory } from '../support/history.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { pgUrl } from '../support/env.js';
-import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runtime.js';
 
 /**
  * ADR-0067: a planning run uses the founder's stored (vault:) model credential. Real Keycloak
@@ -33,11 +32,6 @@ const PLAIN = {
 };
 const ALL_PLAIN = Object.values(PLAIN);
 const K1 = randomBytes(32).toString('base64');
-const RING = masterKeyringFromEnv({
-  SECRET_STORE_MASTER_KEY_REF: 'env:TEST_VAULT_K1',
-  TEST_VAULT_K1: K1,
-}) as MasterKeyring;
-
 const VAULTED = 'openai-compatible:vaulted:m';
 const REVOKED = 'openai-compatible:revoked:m';
 const GOOD_PLAN = JSON.stringify({
@@ -45,8 +39,8 @@ const GOOD_PLAN = JSON.stringify({
 });
 
 let db: TestDatabase;
-let api: TestApi;
-let worker: TestWorker;
+let api: RustTestApi;
+let providerPort = 0;
 let stopNative: (() => Promise<void>) | undefined;
 let alice: ApiClient;
 let p: Portfolio;
@@ -57,24 +51,25 @@ let planner: string;
 let revokedPlanner: string;
 const logs: string[] = [];
 const modelCalls: { route: string; credential: string | null | undefined }[] = [];
-// A short delay as a model server has: the use is recorded while the draft is generating.
-const model = new ScriptedModel(() => ({
-  delayMs: 500,
-  content: GOOD_PLAN,
-  promptTokens: 10,
-  completionTokens: 10,
-}));
-const taskQueue = `test-planning-vault-${randomUUID()}`;
-const capture = () =>
-  pino(
-    { level: 'trace' },
-    new Writable({
-      write(chunk: Buffer, _enc, cb) {
-        logs.push(chunk.toString('utf8'));
-        cb();
-      },
+const provider = createServer(async (req, res) => {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(Buffer.from(chunk));
+  const body = JSON.parse(Buffer.concat(chunks).toString());
+  const alias = req.url?.split('/')[1];
+  modelCalls.push({
+    route: `openai-compatible:${alias}:${body.model}`,
+    credential: req.headers.authorization?.replace(/^Bearer /, ''),
+  });
+  await new Promise((r) => setTimeout(r, 500));
+  res.setHeader('content-type', 'application/json');
+  res.end(
+    JSON.stringify({
+      choices: [{ message: { role: 'assistant', content: GOOD_PLAN }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 10, completion_tokens: 10 },
     }),
   );
+});
+const taskQueue = `test-planning-vault-${randomUUID()}`;
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 
 async function waitDraft(id: string) {
@@ -149,26 +144,30 @@ async function visibleAs(runId: string, tenant = h['X-Tenant-Id']!) {
 beforeAll(async () => {
   db = await createTestDatabase();
   const planningTaskQueue = taskQueue + '-rust';
-  stopNative = await startNativeWorkflows(planningTaskQueue);
-  api = await startApi(db, {
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  const address = provider.address();
+  if (!address || typeof address === 'string') throw Error('compatible model fixture unavailable');
+  providerPort = address.port;
+  stopNative = await startNativeWorkflows(taskQueue, undefined, undefined, {
+    workerDatabaseUrl: pgUrl('aicos_worker', db.name),
+    onOutput: (line) => logs.push(line),
+    envelopeKey: TEST_ENVELOPE_KEY,
+    planningTaskQueue,
+    transportEnv: { SECRET_STORE_MASTER_KEY_REF: 'env:TEST_VAULT_K1', TEST_VAULT_K1: K1 },
+    modelTransport: { ollamaUrl: 'http://127.0.0.1:1', allowLoopbackEndpoints: true },
+  });
+  api = await startRustApi(db, {
     taskQueue,
-    log: capture(),
+    onOutput: (line) => {
+      logs.push(line);
+    },
     env: {
       TEMPORAL_PLANNING_TASK_QUEUE: planningTaskQueue,
       SECRET_STORE_MASTER_KEY_REF: 'env:TEST_VAULT_K1',
       TEST_VAULT_K1: K1,
     },
   });
-  worker = await startTestWorker(
-    db,
-    taskQueue,
-    (route, ctx) => {
-      // TEST-ONLY: records the credential the platform worker resolved for the endpoint.
-      modelCalls.push({ route, credential: ctx.credential });
-      return model;
-    },
-    { secretKeyring: RING, log: capture(), planningTaskQueue },
-  );
   alice = await api.as('alice@alpha.test');
   const tenant = await createTenant(alice, 'planning-vault-tenant');
   p = await seedPortfolio(alice, tenant);
@@ -193,7 +192,7 @@ beforeAll(async () => {
         `/v1/companies/${company}/model-endpoints`,
         {
           alias,
-          baseUrl: 'http://127.0.0.1:9/v1',
+          baseUrl: `http://127.0.0.1:${providerPort}/${alias}/v1`,
           credentialRef,
           pricePer1kPromptMicros: 0,
           pricePer1kCompletionMicros: 0,
@@ -269,7 +268,8 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await stopNative?.();
-  await worker?.stop();
+  provider.closeAllConnections();
+  provider.close();
   await api?.close();
   await db?.drop();
 });

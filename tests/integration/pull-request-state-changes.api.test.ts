@@ -1,18 +1,13 @@
-import { startNative, stopNative } from '../support/native-api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
 import { githubTransport } from '../support/github-transport.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ChangesPage, InvitationCreated, PullRequest } from '@aicos/contracts';
-import {
-  GitHubRepositoryService,
-  signGitHubPayload,
-  tenantSecretPrefix,
-} from '@aicos/integrations';
+import { signGitHubPayload, tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -28,7 +23,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 let native: Awaited<ReturnType<typeof startNative>>;
 let transport: Awaited<ReturnType<typeof githubTransport>>;
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
 let dave: ApiClient; // member
@@ -197,15 +192,13 @@ beforeAll(async () => {
     return reply(404, { message: 'Not Found' });
   });
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
-  github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   transport = await githubTransport((req, res) => {
     github.server!.emit('request', req, res);
   });
   db = await createTestDatabase();
-  api = await startApi(db, {
-    github: (token) => new GitHubRepositoryService(token, fetch, github.url),
+  api = await startRustApi(db, {
     // Only the refreshes the tests make; no background reconciliation between steps.
-    env: { RECONCILIATION_SCHEDULER: 'false' },
+    env: { ...transport.env, RECONCILIATION_SCHEDULER: 'false' },
   });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -233,6 +226,7 @@ beforeAll(async () => {
   ids.hookVar = `${prefix}GH_HOOK`;
   process.env[ids.tokenVar] = 'test-only-token';
   process.env[ids.hookVar] = hookSecret;
+  await api.restart();
   native = await startNative(db.runtimeUrl, transport.env);
   ids.connection = (
     await alice

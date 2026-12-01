@@ -1,7 +1,5 @@
 import { createHash, createECDH, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { pino } from 'pino';
-import type { Kysely } from 'kysely';
 import {
   InvitationCreated,
   MemberList,
@@ -13,11 +11,17 @@ import {
   Task,
   TaskDetail,
 } from '@aicos/contracts';
-import { createDb, type DB } from '@aicos/database';
-import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { runNativeJob, compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { nativeRelay } from '../support/native-relay.js';
+import {
+  runNativeJob,
+  compareApiRead,
+  startNative,
+  stopNative,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { browser, startPushReceiver, type PushReceiver } from '../support/push-receiver.js';
 
@@ -39,8 +43,7 @@ function must<T>(v: T | null | undefined, what = 'value'): T {
 }
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
-let api: TestApi;
-let relayDb: Kysely<DB>;
+let api: RustTestApi;
 let push: PushReceiver;
 let alice: ApiClient; // owner, creates the tasks
 let carol: ApiClient; // admin, the named reviewer
@@ -153,8 +156,7 @@ const reinstate = async (userId: string, role: 'admin' | 'member') =>
     )
     .expect(200);
 
-const relay = () =>
-  createOutboxRelay({ db: relayDb, log: pino({ level: 'silent' }), loopbackTargets: true });
+const relay = () => nativeRelay(db.runtimeUrl);
 async function drain() {
   const r = relay();
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
@@ -233,7 +235,7 @@ beforeAll(async () => {
   vapid.generateKeys();
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
-  api = await startApi(db, {
+  api = await startRustApi(db, {
     env: {
       VAPID_PUBLIC_KEY: vapid.getPublicKey().toString('base64url'),
       VAPID_PRIVATE_KEY: vapid.getPrivateKey().toString('base64url'),
@@ -241,7 +243,6 @@ beforeAll(async () => {
       ALLOW_LOOPBACK_INTEGRATION_TARGETS: 'true',
     },
   });
-  relayDb = createDb(db.runtimeUrl, { max: 2 });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -269,7 +270,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await stopNative(native?.child);
-  await relayDb?.destroy();
   await api?.close();
   await db?.drop();
   await push?.close();

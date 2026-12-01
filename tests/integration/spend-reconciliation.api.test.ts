@@ -23,8 +23,14 @@ import { modelRegistry } from '../../apps/worker/src/models.js';
 import { workflowsPath } from '../../apps/worker/src/worker.js';
 import { asRuntime, createTestDatabase, type TestDatabase } from '../support/db.js';
 import { pgUrl } from '../support/env.js';
-import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import {
+  compareApiRead,
+  startNative,
+  stopNative,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { startTestWorker, waitForRun, type TestWorker } from '../support/runtime.js';
 
@@ -41,7 +47,7 @@ import { startTestWorker, waitForRun, type TestWorker } from '../support/runtime
  * reserves 4096 micros and a stored answer of 10 completion tokens costs 10.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let rustDave: ApiClient;
 let worker: TestWorker | null = null;
@@ -261,7 +267,7 @@ beforeAll(async () => {
     TEMPORAL_LEDGER_TASK_QUEUE: taskQueue + '-ledger-v1',
   });
   rustDave = client(native.publicUrl, 'dave@alpha.test');
-  api = await startApi(db, { taskQueue });
+  api = await startRustApi(db, { taskQueue });
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
   bob = await api.as('bob@beta.test');

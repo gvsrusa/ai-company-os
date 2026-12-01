@@ -14,8 +14,8 @@ import {
   TimelinePage,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import {
   call,
@@ -31,7 +31,7 @@ import {
  * is the TEST-ONLY scripted adapter so usage is exact.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let worker: TestWorker;
 let alice: ApiClient; // owner
@@ -83,7 +83,7 @@ let cr: ReturnType<typeof CapabilityRequest.parse>;
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { taskQueue });
+  api = await startRustApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, () => model);
   native = await startNative(db.runtimeUrl);
   alice = await api.as('alice@alpha.test');
@@ -416,13 +416,13 @@ describe('pending design reviews (WORK-001)', () => {
 describe('project timeline (WORK-001)', () => {
   const page = async (q = '') => {
     const path = `/v1/projects/${p.commerceProject}/timeline${q}`;
-    const [nest, rust] = await Promise.all(
+    const [firstApiResponse, rust] = await Promise.all(
       [alice, client(native.publicUrl, 'alice@alpha.test')].map((who) =>
         who.get(path, h).expect(200),
       ),
     );
-    expect(rust.text).toBe(nest.text);
-    expect(rust.headers.etag).toBe(nest.headers.etag);
+    expect(rust.text).toBe(firstApiResponse.text);
+    expect(rust.headers.etag).toBe(firstApiResponse.headers.etag);
     return TimelinePage.parse(rust.body);
   };
 
@@ -502,13 +502,13 @@ describe('requirements and traceability (WORK-004)', () => {
 
   const listRequirements = async () => {
     const path = `/v1/projects/${p.commerceProject}/requirements`;
-    const [nest, rust] = await Promise.all(
+    const [firstApiResponse, rust] = await Promise.all(
       [carol, client(native.publicUrl, 'carol@alpha.test')].map((who) =>
         who.get(path, h).expect(200),
       ),
     );
-    expect(rust.text).toBe(nest.text);
-    expect(rust.headers.etag).toBe(nest.headers.etag);
+    expect(rust.text).toBe(firstApiResponse.text);
+    expect(rust.headers.etag).toBe(firstApiResponse.headers.etag);
     return RequirementList.parse(rust.body);
   };
 

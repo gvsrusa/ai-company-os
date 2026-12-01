@@ -32,7 +32,9 @@ export interface RouteContext {
   credential?: string | null;
 }
 
-export type ModelRegistry = (route: string, ctx: RouteContext) => ModelAdapter;
+export type ModelRegistry = ((route: string, ctx: RouteContext) => ModelAdapter) & {
+  transport?: { ollamaUrl: string; allowLoopbackEndpoints: boolean };
+};
 
 /**
  * Model routes this worker can serve: local Ollama (native API) and OpenAI-compatible endpoints
@@ -48,7 +50,7 @@ export function modelRegistry(
   },
 ): ModelRegistry {
   const cache = new Map<string, ModelAdapter>();
-  return (route, ctx) => {
+  const registry: ModelRegistry = (route, ctx) => {
     const compatible = parseOpenAICompatibleRoute(route);
     if (compatible) {
       if (!ctx.endpoint || ctx.endpoint.alias !== compatible.alias)
@@ -81,4 +83,6 @@ export function modelRegistry(
     cache.set(route, adapter);
     return adapter;
   };
+  registry.transport = { ollamaUrl, allowLoopbackEndpoints: opts.allowLoopbackEndpoints };
+  return registry;
 }

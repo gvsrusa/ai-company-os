@@ -1,3 +1,4 @@
+import { startRuntimeApi, type RuntimeApi } from '../support/runtime-api.js';
 import { runNativeJob } from '../support/native-api.js';
 import {
   checkOutcome,
@@ -22,14 +23,7 @@ import { modelRegistry } from '../../apps/worker/src/models.js';
 import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { pgUrl } from '../support/env.js';
-import {
-  client,
-  createTenant,
-  startApi,
-  TEST_ENVELOPE_KEY,
-  type ApiClient,
-  type TestApi,
-} from '../support/api.js';
+import { client, createTenant, TEST_ENVELOPE_KEY, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { ScriptedModel, startTestWorker, waitForRun, type TestWorker } from '../support/runtime.js';
 
@@ -44,7 +38,7 @@ import { ScriptedModel, startTestWorker, waitForRun, type TestWorker } from '../
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
 const migrated = new Map<ApiClient, ApiClient>();
-let api: TestApi;
+let api: RuntimeApi;
 let worker: TestWorker;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
@@ -61,7 +55,7 @@ const taskQueue = `test-abandon-${randomUUID()}`;
 let model = new ScriptedModel(() => ({ content: 'done' }));
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const wf = (runId: string) => api.deps.temporal.workflow.getHandle(`agent-run-${runId}`);
+const wf = (runId: string) => api.temporal.workflow.getHandle(`agent-run-${runId}`);
 async function readyTask(title: string) {
   const t = Task.parse(
     (
@@ -178,7 +172,7 @@ async function closable(title: string) {
 beforeAll(async () => {
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
-  api = await startApi(db, { taskQueue });
+  api = await startRuntimeApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, () => model);
   alice = await api.as('alice@alpha.test');
   migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
@@ -493,7 +487,7 @@ describe('refusals', () => {
     };
     const daveId = (await dave.get('/v1/me').expect(200)).body.id as string;
     await expect(
-      withTenantTx(api.deps.db, { tenantId: tenant, userId: daveId }, (trx) =>
+      withTenantTx(api.storage, { tenantId: tenant, userId: daveId }, (trx) =>
         trx
           .insertInto('run_abandonments')
           .values({ ...row, decided_by: daveId })
@@ -501,7 +495,7 @@ describe('refusals', () => {
       ),
     ).rejects.toThrow(/row-level security/);
     await expect(
-      withTenantTx(api.deps.db, { tenantId: tenant, userId: ids.alice! }, (trx) =>
+      withTenantTx(api.storage, { tenantId: tenant, userId: ids.alice! }, (trx) =>
         trx
           .insertInto('run_abandonments')
           .values({ ...row, decided_by: ids.alice! })
@@ -509,7 +503,7 @@ describe('refusals', () => {
       ),
     ).rejects.toThrow(/row-level security/);
     await expect(
-      withTenantTx(api.deps.db, { tenantId: tenant, userId: ids.alice! }, (trx) =>
+      withTenantTx(api.storage, { tenantId: tenant, userId: ids.alice! }, (trx) =>
         trx
           .updateTable('run_outcome_checks')
           .set({ state: 'abandoned' })
@@ -518,7 +512,7 @@ describe('refusals', () => {
       ),
     ).rejects.toThrow(/row-level security/);
     await expect(
-      withTenantTx(api.deps.db, { tenantId: tenant, userId: ids.alice! }, (trx) =>
+      withTenantTx(api.storage, { tenantId: tenant, userId: ids.alice! }, (trx) =>
         trx
           .selectNoFrom((eb) =>
             eb.fn('auth.model_spend_close_abandoned_run', [eb.val(c.runId), eb.val('x')]).as('r'),
@@ -591,7 +585,7 @@ describe('races and stale runs', () => {
     for (let i = 0; i < 4; i += 1) {
       const s = await settledRun(`Race reconciler ${i}`);
       // The real workflow id, then terminated: Temporal now knows it ended.
-      await api.deps.temporal.workflow.start('agentRun', {
+      await api.temporal.workflow.start('agentRun', {
         taskQueue: `nobody-${randomUUID()}`,
         workflowId: `agent-run-${s.runId}`,
         args: ['not-a-token'],

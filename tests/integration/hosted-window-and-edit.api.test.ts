@@ -2,7 +2,6 @@ import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
-import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,7 +28,8 @@ import { fileRevision } from '../../apps/worker/src/workspace-edit.js';
 import { stateOf } from '../../apps/worker/src/working-copy.js';
 import { workspaceRevision } from '../../apps/worker/src/publication.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 import { fetchHistory } from '../support/history.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runtime.js';
@@ -53,7 +53,7 @@ import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
 const dockerUp = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0;
 
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let worker: TestWorker;
 let alice: ApiClient;
 let p: Portfolio;
@@ -352,7 +352,7 @@ async function pool(
   const issued = WorkerPoolIssued.parse(
     (await alice.post(`/v1/companies/${p.company}/worker-pools`, { name }, h).expect(201)).body,
   );
-  const url = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+  const url = api.server;
   await api.anon
     .post('/v1/worker-pools/heartbeat', { version })
     .set('Authorization', `Bearer ${issued.token}`)
@@ -406,8 +406,7 @@ let restartCompatible: () => Promise<void> = async () => undefined;
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { taskQueue });
-  await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
+  api = await startRustApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, registry, { repoFor });
   alice = await api.as('alice@alpha.test');
   tenant = await createTenant(alice, 'hosted-window-tenant');

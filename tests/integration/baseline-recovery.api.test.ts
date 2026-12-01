@@ -1,8 +1,14 @@
-import { startNative, stopNative as stopNativeApi } from '../support/native-api.js';
+import {
+  startNative,
+  stopNative as stopNativeApi,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
 import { githubRepositoryTransport } from '../support/github-transport.js';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { pino } from 'pino';
+import { startNativeWorkflows } from '../support/native-workflows.js';
+import { signedActivities } from '../support/signed-activities.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Kysely } from 'kysely';
 import {
@@ -16,16 +22,8 @@ import {
 import { signEnvelope } from '@aicos/agent-runtime';
 import { createDb, withRunTx, type DB } from '@aicos/database';
 import { tenantSecretPrefix, type RepositoryService } from '@aicos/integrations';
-import { createBaselineActivities } from '../../apps/worker/src/baseline.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import {
-  client,
-  createTenant,
-  startApi,
-  TEST_ENVELOPE_KEY,
-  type ApiClient,
-  type TestApi,
-} from '../support/api.js';
+import { client, createTenant, TEST_ENVELOPE_KEY, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { pgUrl } from '../support/env.js';
 import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
@@ -33,9 +31,8 @@ import { git } from '../support/git.js';
 
 /**
  * ADR-0123: recovering a baseline check whose worker was lost, and freshness that is never
- * "current" without a successful head comparison. No Temporal worker polls this suite's queue:
- * the worker side is the REAL baseline activity (`runBaselineCheck`, with the aicos_worker role,
- * its RLS and the run envelope) called in-process, so a test can stop it after it claimed the
+ * "current" without a successful head comparison. The native worker polls a separate queue.
+ * The suite invokes its signed Rust baseline activity directly through Temporal, so a test can stop it after it claimed the
  * check (its download never returns: the worker is lost) and release it later (a late result).
  * Real PostgreSQL, Keycloak tokens, the real Docker sandbox and real git fixtures behind a
  * GitHub stand-in that can be made unreachable. Deadlines are moved into the past by the
@@ -48,7 +45,7 @@ let transport: Awaited<ReturnType<typeof githubRepositoryTransport>>;
 let db: TestDatabase;
 let nativeApi: Awaited<ReturnType<typeof startNative>>;
 let nativeAlice: ApiClient;
-let api: TestApi;
+let api: RustTestApi;
 let wdb: Kysely<DB>;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -86,18 +83,9 @@ const q = async <T extends Record<string, unknown>>(text: string, params: unknow
   (await db.su.query<T>(text, params)).rows;
 const ifm = (v: number | string) => ({ ...h, 'If-Match': `"${v}"` });
 
-/** The real worker activity for one check (its envelope as the API signs it). */
-function activities() {
-  return createBaselineActivities({
-    db: wdb,
-    envelopeKey: TEST_ENVELOPE_KEY,
-    modelFor: (() => {
-      throw new Error('a baseline check must not call a model');
-    }) as never,
-    log: pino({ level: 'silent' }),
-    repoFor,
-  });
-}
+let direct: Awaited<ReturnType<typeof signedActivities>>;
+let stopWorker: (() => Promise<void>) | undefined;
+const runCheck = (signed: string) => direct.run('runBaselineCheck', signed);
 const token = (checkId: string) =>
   signEnvelope(
     { runId: checkId, tenantId: tenant, exp: Math.floor(Date.now() / 1000) + 7200 },
@@ -227,11 +215,12 @@ const lateComplete = (checkId: string, done: { report: unknown; log: string; log
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  // No worker polls this queue: the worker side runs in-process (see above).
+  // Observe each signed activity explicitly while leaving the API dispatch queue unpolled.
   const taskQueue = `baseline-recovery-${randomUUID()}`;
-  api = await startApi(db, {
+  transport = await githubRepositoryTransport(repoFor);
+  api = await startRustApi(db, {
     taskQueue,
-    github: repoFor as never,
+    env: transport.env,
   });
   wdb = createDb(pgUrl('aicos_worker', db.name), { max: 4 });
   alice = await api.as('alice@alpha.test');
@@ -253,7 +242,14 @@ beforeAll(async () => {
   bh = { 'X-Tenant-Id': await createTenant(bob, 'baseline-recovery-other') };
   const ref = `env:${tenantSecretPrefix(tenant)}RECOVERY_GH_TOKEN`;
   process.env[ref.slice(4)] = 'test-only-repo-token';
-  transport = await githubRepositoryTransport(repoFor);
+  const activityBase = taskQueue + '-observed';
+  stopWorker = await startNativeWorkflows(activityBase, undefined, undefined, {
+    workerDatabaseUrl: pgUrl('aicos_worker', db.name),
+    envelopeKey: TEST_ENVELOPE_KEY,
+    transportEnv: transport.env,
+  });
+  direct = await signedActivities(activityBase + '-planning-activities-v1');
+  await api.restart();
   nativeApi = await startNative(db.runtimeUrl, {
     ...transport.env,
     WORKER_POOLS_ENABLED: 'true',
@@ -292,6 +288,8 @@ afterAll(async () => {
   await stopNativeApi(nativeApi?.child);
   await transport?.close();
   await api?.close();
+  await stopWorker?.();
+  await direct?.close();
   await wdb?.destroy();
   await db?.drop();
   for (const s of standIns.values()) s.remove();
@@ -313,7 +311,7 @@ describe.skipIf(!dockerUp)('freshness needs a successful head comparison (ADR-01
     const { id, s } = await repository('fresh-pass', PASSING);
     const taskId = await readyTask(id, 'Fresh');
     const queued = await request(taskId, ids.hosted!);
-    expect(await activities().runBaselineCheck(token(queued.id))).toBe('completed');
+    expect(await runCheck(token(queued.id))).toBe('completed');
     const ok = await selection(taskId, ids.hosted!);
     expect(ok).toMatchObject({ freshness: 'current', current: true, stale: [], overdue: false });
     expect(ok.latest).toMatchObject({ id: queued.id, status: 'completed' });
@@ -371,7 +369,7 @@ describe.skipIf(!dockerUp)('freshness needs a successful head comparison (ADR-01
     const { id, s } = await repository('fresh-fail', FAILING);
     const taskId = await readyTask(id, 'Failing');
     const queued = await request(taskId, ids.hosted!);
-    expect(await activities().runBaselineCheck(token(queued.id))).toBe('completed');
+    expect(await runCheck(token(queued.id))).toBe('completed');
     const sel = await selection(taskId, ids.hosted!);
     expect(sel).toMatchObject({
       freshness: 'current',
@@ -391,7 +389,7 @@ describe.skipIf(!dockerUp)('recovering a check whose worker was lost (ADR-0123)'
     const queued = await request(taskId, ids.hosted!);
     let release!: () => void;
     held.set('acme/lost-one', new Promise<void>((r) => (release = r)));
-    const lostWorker = activities().runBaselineCheck(token(queued.id));
+    const lostWorker = runCheck(token(queued.id));
     await claimed(queued.id);
 
     // Before the deadline: still in progress, for recovery and a plain request alike.
@@ -455,7 +453,7 @@ describe.skipIf(!dockerUp)('recovering a check whose worker was lost (ADR-0123)'
     expect(await check(queued.id)).toMatchObject({ status: 'failed', report: null });
 
     // The replacement runs and completes normally.
-    expect(await activities().runBaselineCheck(token(r.replacement.id))).toBe('completed');
+    expect(await runCheck(token(r.replacement.id))).toBe('completed');
     const after = await selection(taskId, ids.hosted!);
     expect(after).toMatchObject({ overdue: false, freshness: 'current' });
     expect(after.latest?.id).toBe(r.replacement.id);
@@ -475,7 +473,7 @@ describe.skipIf(!dockerUp)('recovering a check whose worker was lost (ADR-0123)'
       const taskId = await readyTask(id, `Race ${i}`);
       const queued = await request(taskId, ids.hosted!);
       held.set(`acme/${name}`, new Promise<void>(() => undefined)); // never returns
-      void activities().runBaselineCheck(token(queued.id));
+      void runCheck(token(queued.id)).catch(() => undefined);
       await claimed(queued.id);
       await pastDeadline(queued.id);
       const [a, b, late] = await Promise.all([
@@ -509,7 +507,7 @@ describe.skipIf(!dockerUp)('recovering a check whose worker was lost (ADR-0123)'
     const taskId = await readyTask(id, 'Late result');
     const queued = await request(taskId, ids.hosted!);
     held.set('acme/race-late', new Promise<void>(() => undefined));
-    void activities().runBaselineCheck(token(queued.id));
+    void runCheck(token(queued.id)).catch(() => undefined);
     await claimed(queued.id);
     await pastDeadline(queued.id);
     expect(await lateComplete(queued.id, realResult!)).toBe(true);

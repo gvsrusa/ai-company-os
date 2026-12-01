@@ -12,13 +12,18 @@ import {
 } from '@aicos/contracts';
 import type { ChatMessage } from '@aicos/agent-runtime';
 import { tenantSecretPrefix, type RepositoryService } from '@aicos/integrations';
-import type { AddressInfo } from 'node:net';
 import { pino } from 'pino';
 import { createPoolActivities } from '../../apps/worker/src/pool.js';
 import { createPoolClient } from '../../apps/worker/src/pool-client.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import {
+  compareApiRead,
+  startNative,
+  stopNative,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import {
   call,
@@ -45,7 +50,7 @@ import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
  *    request, a changed task repository, or files too large for the employee's private pool.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let worker: TestWorker;
 let rustAlice: ApiClient;
@@ -265,7 +270,7 @@ beforeAll(async () => {
     WORKER_POOLS_ENABLED: 'true',
   });
   rustAlice = client(native.publicUrl, 'alice@alpha.test');
-  api = await startApi(db, { taskQueue });
+  api = await startRustApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, modelFor, { repoFor });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -322,9 +327,8 @@ beforeAll(async () => {
   ids.poolToken = pool.token!;
   ids.pooled = await agent('pool-engineer', pool.id);
   // An in-process private worker over the HTTPS job protocol.
-  await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
   const poolClient = createPoolClient({
-    apiUrl: `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`,
+    apiUrl: api.server,
     token: pool.token!,
     version: 'test-pool/1',
     activities: createPoolActivities({

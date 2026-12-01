@@ -1,6 +1,5 @@
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import type pg from 'pg';
 import { pino } from 'pino';
@@ -22,7 +21,8 @@ import {
   type HistoryService,
 } from '../../apps/worker/src/history.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import {
   call,
@@ -49,7 +49,7 @@ import {
  * - none of this changes the run, its events, pool jobs or spend, or makes a model call.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let worker: TestWorker;
 let alice: ApiClient;
 let p: Portfolio;
@@ -122,8 +122,7 @@ let full: ExecutionHistory;
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { taskQueue });
-  await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
+  api = await startRustApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, scripted);
   const address = process.env.TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
   reader = await historyConnection({ address });
@@ -168,7 +167,7 @@ beforeAll(async () => {
     .set('Authorization', `Bearer ${issued.token}`)
     .expect(200);
   const client = createPoolClient({
-    apiUrl: `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`,
+    apiUrl: api.server,
     token: issued.token!,
     version: 'test-pool/1',
     activities: createPoolActivities({

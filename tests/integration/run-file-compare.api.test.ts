@@ -1,5 +1,7 @@
+import { githubTransport } from '../support/github-transport.js';
+import { temporalRpc } from '../support/temporal-rpc.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   InvitationCreated,
   RUN_FILE_DIFF_SIDE_BYTES_MAX,
@@ -8,8 +10,8 @@ import {
 } from '@aicos/contracts';
 import { workspaceRevision } from '../../apps/worker/src/publication.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -20,7 +22,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * Keycloak user under RLS and none reaches Temporal, a pool or GitHub.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -102,15 +104,24 @@ async function write(
   return id;
 }
 
+let deniedTemporal: Awaited<ReturnType<typeof temporalRpc>> | undefined;
+const workflowCalls: string[] = [];
+
+let deniedGitHub: Awaited<ReturnType<typeof githubTransport>> | undefined;
+
 beforeAll(async () => {
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
-  api = await startApi(db, {
-    github: () => {
-      githubBuilt += 1;
-      throw new Error('GitHub must not be called by an inspection read');
-    },
+  deniedGitHub = await githubTransport((_, response) => {
+    githubBuilt++;
+    response.writeHead(503).end();
   });
+  deniedTemporal = await temporalRpc((method) => {
+    workflowCalls.push(method);
+    return { code: 12 };
+  });
+  const env = { ...deniedGitHub.env, TEMPORAL_ADDRESS: deniedTemporal.address };
+  native = await startNative(db.runtimeUrl, env);
+  api = await startRustApi(db, { env });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   bob = await api.as('bob@beta.test');
@@ -236,6 +247,8 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await deniedGitHub?.close();
+  await deniedTemporal?.close();
   await stopNative(native?.child);
   await api?.close();
   await db?.drop();
@@ -390,14 +403,7 @@ describe('compare with previous write (ADR-0157)', () => {
   });
 
   it('opening a comparison makes no worker, pool, provider or GitHub call', async () => {
-    const wf = api.deps.temporal.workflow;
-    const spies = [
-      vi.spyOn(wf, 'start'),
-      vi.spyOn(wf, 'execute'),
-      vi.spyOn(wf, 'getHandle'),
-      vi.spyOn(wf, 'signalWithStart'),
-    ];
-    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const beforeCalls = [...workflowCalls];
     const count = async (table: string) =>
       Number((await db.su.query<{ n: string }>(`SELECT count(*) AS n FROM ${table}`)).rows[0]!.n);
     const before = {
@@ -405,25 +411,17 @@ describe('compare with previous write (ADR-0157)', () => {
       events: await count('run_events'),
       github: githubBuilt,
     };
-    try {
-      for (const [path, seq] of [
-        [P, 4],
-        [P, 6],
-        [P, 8],
-        [P, 1],
-      ] as const)
-        await compare(runs.repair!, { path, seq });
-      await compare(runs.broken!, { path: 'a.ts', seq: 2 });
-      for (const s of spies) expect(s).not.toHaveBeenCalled();
-      // The API's outbound calls go through fetch (model providers, GitHub, push services);
-      // the test's own requests use supertest, not fetch.
-      expect(fetchSpy).not.toHaveBeenCalled();
-      expect(githubBuilt).toBe(before.github);
-      expect(await count('pool_jobs')).toBe(before.jobs);
-      expect(await count('run_events')).toBe(before.events);
-    } finally {
-      for (const s of spies) s.mockRestore();
-      fetchSpy.mockRestore();
-    }
+    for (const [path, seq] of [
+      [P, 4],
+      [P, 6],
+      [P, 8],
+      [P, 1],
+    ] as const)
+      await compare(runs.repair!, { path, seq });
+    await compare(runs.broken!, { path: 'a.ts', seq: 2 });
+    expect(workflowCalls).toEqual(beforeCalls);
+    expect(githubBuilt).toBe(before.github);
+    expect(await count('pool_jobs')).toBe(before.jobs);
+    expect(await count('run_events')).toBe(before.events);
   });
 });

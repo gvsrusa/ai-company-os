@@ -1,4 +1,4 @@
-import { startNative, stopNative } from '../support/native-api.js';
+import { startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -10,7 +10,7 @@ import {
   TaskDetail,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -21,7 +21,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * answer, to show a dispatch failure after the release committed.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let nativeDown: Awaited<ReturnType<typeof startNative>>;
 let rustAlice: ApiClient;
@@ -152,7 +152,7 @@ beforeAll(async () => {
     TEMPORAL_ADDRESS: '127.0.0.1:9',
   });
   rustAlice = client(native.publicUrl, 'alice@alpha.test');
-  api = await startApi(db, { taskQueue });
+  api = await startRustApi(db, { taskQueue });
   // Same database, but an execution service that refuses connections.
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');

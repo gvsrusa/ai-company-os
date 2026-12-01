@@ -1,7 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import type pg from 'pg';
 import { pino } from 'pino';
@@ -23,7 +22,8 @@ import { PRIVATE_WORKER_VERSION } from '../../apps/worker/src/private-env.js';
 import { workflowsPath } from '../../apps/worker/src/worker.js';
 import { fileRevision } from '../../apps/worker/src/workspace-edit.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 import { fetchHistory } from '../support/history.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { git } from '../support/git.js';
@@ -55,8 +55,8 @@ import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
 const dockerUp = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0;
 
 let db: TestDatabase;
-let api: TestApi;
-let idle: TestApi;
+let api: RustTestApi;
+let idle: RustTestApi;
 let worker: TestWorker;
 let alice: ApiClient;
 let idleAlice: ApiClient;
@@ -272,7 +272,7 @@ async function pool(name: string, version: string) {
     .set('Authorization', `Bearer ${token}`)
     .expect(200);
   const client = createPoolClient({
-    apiUrl: `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`,
+    apiUrl: api.server,
     token,
     version,
     activities: createPoolActivities({
@@ -296,10 +296,9 @@ async function pool(name: string, version: string) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { taskQueue });
-  await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
+  api = await startRustApi(db, { taskQueue });
   // Runs started through this API are dispatched to a queue no worker serves: they stay queued.
-  idle = await startApi(db, { taskQueue: idleQueue });
+  idle = await startRustApi(db, { taskQueue: idleQueue });
   worker = await startTestWorker(db, taskQueue, modelFor, { repoFor });
   alice = await api.as('alice@alpha.test');
   idleAlice = await idle.as('alice@alpha.test');

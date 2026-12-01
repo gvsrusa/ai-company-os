@@ -1,3 +1,4 @@
+import { startRuntimeApi, type RuntimeApi } from '../support/runtime-api.js';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { randomUUID } from 'node:crypto';
@@ -27,14 +28,7 @@ import { runNativeJob } from '../support/native-api.js';
 import { asRuntime, createTestDatabase, type TestDatabase } from '../support/db.js';
 import { startNative, stopNative } from '../support/native-api.js';
 import { pgUrl } from '../support/env.js';
-import {
-  client,
-  createTenant,
-  startApi,
-  TEST_ENVELOPE_KEY,
-  type ApiClient,
-  type TestApi,
-} from '../support/api.js';
+import { client, createTenant, TEST_ENVELOPE_KEY, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { startTestWorker, waitForRun, type TestWorker } from '../support/runtime.js';
 
@@ -50,7 +44,7 @@ import { startTestWorker, waitForRun, type TestWorker } from '../support/runtime
  * outside this file.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RuntimeApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let rustAlice: ApiClient;
 let alice: ApiClient; // owner
@@ -223,7 +217,7 @@ async function crashAfterCommit(taskId: string, agentId: string) {
   return { id: workflow_id.slice('agent-run-'.length), workflow_id };
 }
 const queueOf = async (workflowId: string) =>
-  (await api.deps.temporal.workflow.getHandle(workflowId).describe()).taskQueue;
+  (await api.temporal.workflow.getHandle(workflowId).describe()).taskQueue;
 const route = async (table: 'agent_runs' | 'plan_drafts', id: string) =>
   (
     await db.su.query<{ execution_route: string }>(
@@ -297,7 +291,7 @@ beforeAll(async () => {
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl, { TEMPORAL_TASK_QUEUE: taskQueue });
   rustAlice = client(native.publicUrl, 'alice@alpha.test');
-  api = await startApi(db, { taskQueue });
+  api = await startRuntimeApi(db, { taskQueue });
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
   bob = await api.as('bob@beta.test');
@@ -618,7 +612,7 @@ describe('activation accounts for work outside the ledger', () => {
 
     // It drains (the old worker's call answers; the run ends): now the limit is active.
     for (const release of hanging.splice(0)) release();
-    await api.deps.temporal.workflow
+    await api.temporal.workflow
       .getHandle(created.workflow_id)
       .terminate('drained')
       .catch(() => undefined);

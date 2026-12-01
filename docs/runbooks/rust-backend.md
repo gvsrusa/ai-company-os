@@ -1,6 +1,6 @@
 # Rust backend migration
 
-The Next.js frontend calls the Rust HTTP API. The API also runs the nine periodic jobs previously started by NestJS. The hosted and private workers still use TypeScript for workflow activities and polling. The integration suite uses a private NestJS reference application under `tests/reference-api` to compare responses and persisted effects.
+The Next.js frontend calls the Rust HTTP API. The API owns the nine periodic jobs formerly run by NestJS. The regular worker launcher starts the Rust Temporal host, and the private-worker image starts the Rust private worker. The NestJS application and its reference test package have been removed. Historical comparisons below describe the implementation at the time of each migration.
 
 ## HTTP cutover verification
 
@@ -10,13 +10,13 @@ The contract and publication tests verify that moving a registered specification
 
 The production package compiled its optimized Rust executable and served both health listeners. The workspace unit suite passed 2,451 tests across 107 files. One optional test requires a live OpenAI credential. The Rust workspace tests, Clippy with warnings treated as errors, workspace type checks, and 54 native dispatch, cancellation and recovery checks also passed.
 
-Chromium followed 67 signed-in tenant views and tabs without a page exception. A separate coding journey used Keycloak, PostgreSQL, Temporal, Ollama, Docker and a disposable local Git repository. Two users reviewed a design, the model made a code change, the worker published a local pull request and the reviewer refreshed its evidence at the published head. Run that journey with `pnpm test:e2e:coding-local`. The normal browser suite runs with `pnpm test:e2e`.
+Chromium followed 67 signed-in tenant views and tabs without a page exception. A separate coding journey used Keycloak, PostgreSQL, Temporal, Ollama, Docker and a disposable local Git repository. Two users reviewed a design, the model made a code change, the worker published a local pull request and the reviewer refreshed its evidence at the published head. Run that journey with `pnpm test:e2e:coding-local`. Set `AICOS_E2E_PRIVATE_WORKER=both` to exercise both hosted and private Rust execution in the coding fixture. The regular Playwright suite uses the Rust API and the hosted Rust worker. Run it with `pnpm test:e2e`.
 
 Ten completed browser runs on macOS arm64 recorded 179 passing cases. The first run had 17 enabled cases. The next nine included an independent design-approval case and passed 18 each. The provider-dependent coding case ran separately against local Git. Incomplete attempts during a dependency reinstall and a period of database saturation were excluded. The inspector now waits for an outstanding refresh and pauses polling in a hidden tab.
 
-After deleting the NestJS application source and compiled JavaScript, ten fresh Chromium sessions completed login, tenant creation, company and project creation, cross-tenant isolation and an edit conflict against the optimized release binary. All ten passed with zero retries or skips. The previous implementation remains in the private test workspace for cross-server comparisons and dependency-injection fixtures.
+After deleting the NestJS application source and compiled JavaScript, ten fresh Chromium sessions completed login, tenant creation, company and project creation, cross-tenant isolation and an edit conflict against the optimized release binary. All ten passed with zero retries or skips. Earlier cross-server fixtures were subsequently migrated to the native listener.
 
-A fresh checkout installed the API's production dependencies offline. The released API served both health listeners and its compatibility parser accepted a valid OpenAPI document and rejected an invalid one. The installation could not resolve NestJS or the reference package from the API.
+A fresh checkout installed the API's production dependencies offline. That release served both health listeners and checked valid and invalid OpenAPI documents. The current release performs that validation entirely in Rust. The installation could not resolve NestJS or the reference package from the API.
 
 The serial database, security, migration and contract run covered 292 files. It recorded 2,594 passes, 13 skips and one live Ollama fallback failure. The model reached its output limit on an unspecified task. Giving the fixture a concrete availability question preserved the original limits and assertions. The complete 21-test routing file then passed, including three additional successful repetitions of the fallback case. Together, the full run and corrected suite cover 2,595 passing cases and 13 skips.
 
@@ -50,11 +50,11 @@ Rust runs manual company reconciliation, compares registered source files with t
 
 Rust validates AsyncAPI 2.0–2.6 and 3.0 documents submitted for publication or impact analysis. Its results matched the previous validator on 1,260 valid and malformed JSON inputs. The catalog unit suite passed 62 tests and six publication and impact integration suites passed 46 tests.
 
-Rust validates OpenAPI 3.0 and 3.1 contracts against the pinned schemas. It checks operations, parameters, responses, server URL templates and security schemes. It resolves local references within a bounded copy, including recursive component schemas and OpenAPI 3.1 pointers and anchors within a single schema resource. The Node parser still handles nested resource IDs, ambiguous reference scopes and structural errors that need source excerpts. In a comparison of 3,108 generated contracts, all 1,146 native results agreed with the pinned parser on validity. The compatibility parser handled the other 1,962 contracts, including 128 valid documents. A separate 802-case comparison found zero mismatches across 281 native results, and all 89 catalog tests passed.
+Rust validates OpenAPI 3.0 and 3.1 contracts offline and renders structural errors with JSON source excerpts. It checks server templates, security schemes, operations, parameters, responses and scoped local references, including recursive schemas. Live HTTP endpoints and the native addon call the same validator. The pinned JavaScript parser is a development-only oracle. Across 4,586 generated contracts, acceptance and complete error text matched, including malformed percent-encoded pointers. Each reference projection has a 16 MiB work budget, a depth limit of 160 and a limit of 128 pointer redirections. Shared nested component schemas can remain references because their declarations are checked independently. Documents that still exceed these limits receive a validation error.
 
 Rust orders active consumer pins, selects comparisons within the per-interface and per-request budgets, and computes the evidence digest used to recheck a prior publication approval. The native functions matched the original ordering, budgets and hashes in 500 generated configurations. Nine integration suites passed 85 tests, including publication gates, pull request checks and worker publication limits.
 
-Rust now publishes interface versions, simulates candidate contracts, records change proposals and checks pull-request impact. The native routes use the same consumer pins, approval evidence and transaction boundaries. The existing Node OpenAPI parser handles validation cases outside the native validator. The default browser suite starts the Rust API. The hosted Temporal worker still runs TypeScript activities, and integration suites that compare servers or inject providers still use the NestJS reference application.
+Rust now publishes interface versions, simulates candidate contracts, records change proposals and checks pull-request impact. The native routes use the same consumer pins, approval evidence and transaction boundaries. The default browser suite starts the Rust API. Workflow histories and test-only provider fixtures are retained for compatibility checks.
 
 Rust handles human task transitions, including acceptance, rework, cancellation and release of dependent runs. An acceptance records the reviewer's evidence, criterion assessments and pull request observation in the same transaction. A failed knowledge-summary write preserves the decision and records a recoverable ingestion failure. Sixteen integration suites exercised the Rust endpoint, compared persisted receipts through both APIs, and covered competing knowledge corrections, stale CI observations and continued work.
 
@@ -240,28 +240,41 @@ The Rust API configures reconciliation schedules, lists past runs, filters drift
 
 ## Temporal workflow compatibility
 
-The Rust workflow worker serves `planDraft` and `baselineCheck`. The activities still run in the existing worker. Four histories recorded on a real Temporal server with the TypeScript workflows cover each workflow's success and failure paths. Run the offline comparison with:
+The hosted Rust worker executes `agentRun`, `planDraft` and `baselineCheck`. Planning and baseline activities use signed run identities, worker-role PostgreSQL transactions and the original Temporal activity names, retry policies and deadlines. A native workflow can replay the success and failure histories recorded before its migration. Run the offline replay from the repository root.
 
 ```sh
 cargo run --locked --bin aicos-workflow-replay -- tests/fixtures/histories/*-typescript-*.json
 ```
 
-For the live contract suite, the TypeScript client starts the workflows on a disposable queue, the Rust worker handles workflow tasks, and a TypeScript activity-only worker receives the scheduled activities. It checks both arguments, deadlines, retry policies, terminal results and the original activity error message. The native worker accepts a dedicated queue as its argument and reads the existing Temporal address, namespace and TLS settings. To route application traffic to Rust, start the Rust workflow worker on a dedicated queue and set `TEMPORAL_PLANNING_TASK_QUEUE` to the same queue on the platform worker and API. Start both pollers before enabling API dispatch. The platform worker serves the real planning and baseline **activities** on that queue and continues serving all previous queues. The API sends new ledger-route plan drafts and baseline checks there. Older base-route drafts still dispatch to the base queue.
+The live compatibility fixture uses a disposable queue to inspect activity scheduling and preserve original failure messages. Separate live tests run the real Rust planning and baseline activities against PostgreSQL, Temporal, HTTP model endpoints and a TLS GitHub stand-in. They cover private-pool capability checks, lease loss, unknown spend, cancellation, late completion, conditional writes and recovery. Production workers poll the configured workflow queues and their derived activity queues. When setting `TEMPORAL_PLANNING_TASK_QUEUE`, use the same dedicated name on the API and hosted worker and start the worker before enabling dispatch.
 
-To revert routing, clear this setting on the API first. Keep both dedicated pollers running until outstanding executions finish, then clear the setting on the platform worker and stop the Rust process. This avoids stranding in-flight activities.
+## Run the native services locally
 
-## Run the native API locally
-
-Use a migrated development database and a running Keycloak instance. From the repository root, load the same API environment described in the local setup guide and choose a free port.
+Use the local setup guide to prepare PostgreSQL, Keycloak, Temporal and the project environment. The full development command starts the Next.js frontend, Rust API and hosted Rust worker.
 
 ```sh
+pnpm infra:up
 set -a
 . ./.env
 set +a
-API_PORT=4100 MGMT_PORT=4101 cargo run --locked --bin aicos-api
+pnpm db:migrate
+pnpm dev
 ```
 
-Use `pnpm dev` for the full application. The API package builds and runs `aicos-api` in development. For the production launcher, run `pnpm --filter @aicos/api build`, then `pnpm --filter @aicos/api start`. Start from a checkout with the renderer and contract validation dependencies installed. Jobs are enabled by default. Tests that trigger individual recovery passes can set `AICOS_BACKGROUND_JOBS=false` on a dedicated API process. Run local verification from the repository root with the pinned Rust toolchain, Node and Docker available.
+For a production-style package launch, install workspace dependencies and build the release binaries from the repository root. Run the two start commands in separate terminals.
+
+```sh
+pnpm --filter @aicos/api build
+pnpm --filter @aicos/worker build
+pnpm --filter @aicos/api start
+pnpm --filter @aicos/worker start
+```
+
+Both package launchers load the repository `.env` when present and replace themselves with native executables. The worker starts `aicos-workflow-worker --hosted`. It reads `WORKER_DATABASE_URL` for the restricted worker role, `WORKER_ENVELOPE_KEY` for signed work, and the Temporal address, namespace, queues and TLS settings. Production also requires `RELAY_DATABASE_URL` for the outbox relay. Its loopback health endpoint is `/health/live` on `WORKER_HEALTH_PORT`, default 4002. Deployed private pools run the `aicos-private-worker` binary included in the private-worker image.
+
+The Rust API reads `DATABASE_URL` for the application role. The renderer starts the Playwright Chromium driver through Node and loads axe-core into the browser to collect accessibility evidence. Keep the API package's pinned renderer dependencies and Chromium browser installation available. OpenAPI contract validation runs inside the Rust process. API jobs start by default. Set `AICOS_BACKGROUND_JOBS=false` only on isolated test processes when a suite triggers passes explicitly.
+
+Run local verification from the repository root.
 
 ```sh
 cargo test --locked --workspace
@@ -292,7 +305,6 @@ Rust accepts approval requests for all eight gated actions. It binds the request
 
 | Work                                                                       | Acceptance                                                                                                                                                                               |
 | -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Complete native OpenAPI validation and diagnostics                         | Compare valid and malformed documents, including recursive references, against the pinned compatibility parser.                                                                          |
 | Support direct TLS negotiation for the application's PostgreSQL connection | Verify an end-to-end TLS connection with strict certificate and hostname checking on a server configured for direct negotiation. Standard PostgreSQL TLS negotiation is available today. |
 | Port the private worker poller, hosted workflow and execution activities   | Run real leases, cancellation, restart, provider calls and recovery. Replay pre-migration Temporal histories before switching existing queues.                                           |
 | Retire TypeScript worker launchers and cross-runtime adapters              | Start the full application from a clean checkout and verify upgrades with active work.                                                                                                   |

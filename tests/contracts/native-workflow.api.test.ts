@@ -2,7 +2,12 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
+import { readdir } from 'node:fs/promises';
 import { startNativeWorkflows } from '../support/native-workflows.js';
+import { workflowsPath } from '../../apps/worker/src/worker.js';
+import { createTestDatabase } from '../support/db.js';
+import { pgUrl } from '../support/env.js';
+import { TEST_ENVELOPE_KEY } from '../support/api.js';
 import { Client, Connection } from '@temporalio/client';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -33,7 +38,7 @@ beforeAll(async () => {
   activities = await Worker.create({
     connection: activityConnection,
     namespace,
-    taskQueue,
+    taskQueue: `${taskQueue}-planning-activities-v1`,
     activities: {
       generatePlanDraft: activity('ready'),
       runBaselineCheck: activity('completed'),
@@ -54,6 +59,66 @@ afterAll(async () => {
 });
 
 describe('native Temporal workflow compatibility', () => {
+  it('drains a pending TypeScript activity from its original queue after cutover', async () => {
+    const queue = 'pending-cutover-' + randomUUID();
+    const legacy = await Worker.create({
+      connection: activityConnection,
+      namespace,
+      taskQueue: queue,
+      workflowsPath,
+    });
+    const db = await createTestDatabase('none');
+    const servingLegacy = legacy.run();
+    let stopHosted: (() => Promise<void>) | undefined;
+    try {
+      // An invalid envelope exercises authorization without reading any run data.
+      const handle = await client.workflow.start('agentRun', {
+        taskQueue: queue,
+        workflowId: randomUUID(),
+        args: ['unsigned-cutover-fixture'],
+        workflowExecutionTimeout: '1 minute',
+      });
+      await expect
+        .poll(
+          async () => {
+            const { events } = await handle.fetchHistory();
+            return events?.find(
+              (e) => e.activityTaskScheduledEventAttributes?.activityType?.name === 'startRun',
+            )?.activityTaskScheduledEventAttributes?.taskQueue?.name;
+          },
+          { timeout: 15000 },
+        )
+        .toBe(queue);
+      legacy.shutdown();
+      await servingLegacy;
+      stopHosted = await startNativeWorkflows(queue, address, namespace, {
+        workerDatabaseUrl: pgUrl('aicos_worker', db.name),
+        envelopeKey: TEST_ENVELOPE_KEY,
+      });
+      await expect(handle.result()).rejects.toThrow();
+      const { events } = await handle.fetchHistory();
+      const scheduled = events?.filter((e) => e.activityTaskScheduledEventAttributes);
+      expect(
+        scheduled?.map((e) => e.activityTaskScheduledEventAttributes?.activityType?.name),
+      ).toEqual(['startRun', 'finishRun']);
+      // Both rejections come from the native activity, including the old-queue startRun.
+      const failed = events?.filter((e) => e.activityTaskFailedEventAttributes);
+      expect(
+        failed?.map((e) => e.activityTaskFailedEventAttributes?.scheduledEventId?.toString()),
+      ).toEqual(scheduled?.map((e) => e.eventId?.toString()));
+      expect(
+        failed?.map(
+          (e) => e.activityTaskFailedEventAttributes?.failure?.applicationFailureInfo?.type,
+        ),
+      ).toEqual(['EnvelopeRejected', 'EnvelopeRejected']);
+    } finally {
+      if (legacy.getState() === 'RUNNING') legacy.shutdown();
+      await servingLegacy;
+      await stopHosted?.();
+      await db.drop();
+    }
+  }, 120000);
+
   it.each([
     ['planDraft', 'ready', 'generatePlanDraft', 'failPlanDraft', 143, 'RunNotFound'],
     ['baselineCheck', 'completed', 'runBaselineCheck', 'failBaselineCheck', 503, 'CheckNotFound'],
@@ -94,9 +159,10 @@ describe('native Temporal workflow compatibility', () => {
 
   it('replays the original successful and failed TypeScript histories', async () => {
     const fixture = resolve('tests/fixtures/histories');
-    const files = ['baselineCheck', 'planDraft'].flatMap((w) =>
-      ['success', 'failure'].map((s) => resolve(fixture, w + '-typescript-' + s + '.json')),
-    );
+    const files = (await readdir(fixture))
+      .filter((name) => name.endsWith('.json'))
+      .sort()
+      .map((name) => resolve(fixture, name));
     const binary = process.env.AICOS_WORKFLOW_REPLAY_BIN;
     const child = spawn(
       binary || 'cargo',

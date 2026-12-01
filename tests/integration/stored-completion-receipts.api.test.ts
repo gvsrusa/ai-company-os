@@ -1,4 +1,10 @@
-import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import {
+  compareApiRead,
+  startNative,
+  stopNative,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createHash, randomUUID } from 'node:crypto';
@@ -17,7 +23,7 @@ import {
 } from '@aicos/contracts';
 import { modelRegistry } from '../../apps/worker/src/models.js';
 import { asRuntime, createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { startTestWorker, waitForRun, type TestWorker } from '../support/runtime.js';
 
@@ -38,7 +44,7 @@ import { startTestWorker, waitForRun, type TestWorker } from '../support/runtime
  */
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
-let api: TestApi;
+let api: RustTestApi;
 let worker: TestWorker;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
@@ -164,7 +170,7 @@ const preview = async (projectId: string, reservationId: string) =>
 beforeAll(async () => {
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl, { ALLOW_LOOPBACK_MODEL_ENDPOINTS: 'true' });
-  api = await startApi(db, { taskQueue });
+  api = await startRustApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, registry, { modelTimeoutMs: 2_500 });
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');

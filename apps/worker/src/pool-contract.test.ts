@@ -1,7 +1,14 @@
+import { readFileSync } from 'node:fs';
+import { z } from 'zod';
+import { PoolBaselineInput } from './pool-baseline.js';
+import { PoolPlanInput } from './pool-planning.js';
 import { describe, expect, it } from 'vitest';
 import { TestReport } from '@aicos/contracts';
 import {
   PoolPublished,
+  PoolPrepareInput,
+  PoolModelInput,
+  PoolWorkspaceToolInput,
   PoolPublishInput,
   pullRequestText,
   repairableFailure,
@@ -174,4 +181,33 @@ describe('one repair of a failing final test (ADR-0122)', () => {
         .success,
     ).toBe(false);
   });
+});
+
+it('keeps the native private input schema synchronized with all dispatched job kinds', () => {
+  const inputSchemas = {
+    model_step: PoolModelInput,
+    prepare_workspace: PoolPrepareInput,
+    workspace_tool: PoolWorkspaceToolInput,
+    run_tests: PoolWorkspaceToolInput,
+    publish: PoolPublishInput,
+    baseline_tests: PoolBaselineInput,
+    plan_step: PoolPlanInput,
+  } as const;
+  const entries = Object.entries(inputSchemas).map(([kind, input]) =>
+    z.object({ kind: z.literal(kind), input }).strict(),
+  );
+  const [first, ...remaining] = entries;
+  if (!first) throw new Error('No private worker job schemas are registered');
+  const union = z.discriminatedUnion('kind', [first, ...remaining]);
+  const generated = z.toJSONSchema(union, {
+    io: 'input',
+    target: 'draft-2020-12',
+    reused: 'ref',
+    unrepresentable: 'any',
+  });
+  const native = new URL(
+    '../../../crates/worker-execution/contracts/private-job.schema.json',
+    import.meta.url,
+  );
+  expect(JSON.parse(readFileSync(native, 'utf8'))).toEqual(generated);
 });

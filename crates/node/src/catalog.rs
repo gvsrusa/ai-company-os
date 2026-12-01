@@ -49,8 +49,8 @@ pub fn check_async_api(doc: String) -> Result<String> {
 }
 
 #[napi]
-pub fn check_open_api(doc: String) -> Result<Option<String>> {
-    Ok(aicos_catalog::openapi::check(&parse(&doc)?).map(|check| check.to_string()))
+pub fn check_open_api(doc: String) -> Result<String> {
+    Ok(aicos_catalog::openapi::check(&parse(&doc)?).to_string())
 }
 
 #[napi]

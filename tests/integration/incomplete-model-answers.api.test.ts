@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import type { AddressInfo } from 'node:net';
 import type pg from 'pg';
 import { pino } from 'pino';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -15,7 +14,8 @@ import { tenantSecretPrefix, type RepositoryService } from '@aicos/integrations'
 import { createPoolActivities } from '../../apps/worker/src/pool.js';
 import { createPoolClient } from '../../apps/worker/src/pool-client.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import {
   call,
@@ -35,7 +35,7 @@ import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
  * over a scripted HTTP body, or a scripted adapter; every model call and tool call is counted.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let apiUrl: string;
 let worker: TestWorker;
 let alice: ApiClient;
@@ -216,9 +216,8 @@ async function assertStopped(
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { taskQueue });
-  await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
-  apiUrl = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+  api = await startRustApi(db, { taskQueue });
+  apiUrl = api.server;
   worker = await startTestWorker(db, taskQueue, () => current, { repoFor });
   alice = await api.as('alice@alpha.test');
   tenant = await createTenant(alice, 'incomplete-answers');

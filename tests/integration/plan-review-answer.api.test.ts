@@ -2,8 +2,6 @@ import { createDecipheriv, createECDH, createHmac, randomBytes, randomUUID } fro
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { pino } from 'pino';
-import type { Kysely } from 'kysely';
 import {
   ExecutionPolicy,
   InvitationCreated,
@@ -18,11 +16,17 @@ import {
   WorkQueuePage,
   queueLinkPath,
 } from '@aicos/contracts';
-import { createDb, type DB } from '@aicos/database';
-import { createOutboxRelay } from '../../apps/worker/src/relay.js';
+import { nativeRelay } from '../support/native-relay.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { runNativeJob, compareApiRead, startNative, stopNative } from '../support/native-api.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import {
+  runNativeJob,
+  compareApiRead,
+  startNative,
+  stopNative,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runtime.js';
 
@@ -37,10 +41,9 @@ import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runt
  * local push-service stand-in.
  */
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let worker: TestWorker;
-let relayDb: Kysely<DB>;
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin
 let dave: ApiClient; // member, drafts the plans
@@ -103,8 +106,7 @@ function browser() {
 type Browser = ReturnType<typeof browser>;
 const browsers: Record<string, Browser> = { dave: browser(), carol: browser(), alice: browser() };
 
-const relay = () =>
-  createOutboxRelay({ db: relayDb, log: pino({ level: 'silent' }), loopbackTargets: true });
+const relay = () => nativeRelay(db.runtimeUrl);
 async function drain() {
   const r = relay();
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
@@ -252,7 +254,7 @@ beforeAll(async () => {
   vapid.generateKeys();
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
-  api = await startApi(db, {
+  api = await startRustApi(db, {
     taskQueue,
     env: {
       VAPID_PUBLIC_KEY: vapid.getPublicKey().toString('base64url'),
@@ -265,7 +267,6 @@ beforeAll(async () => {
     if (route !== SCRIPTED) throw new Error(`no model for ${route}`);
     return model;
   });
-  relayDb = createDb(db.runtimeUrl, { max: 2 });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -355,7 +356,6 @@ beforeAll(async () => {
 afterAll(async () => {
   await stopNative(native?.child);
   await worker?.stop();
-  await relayDb?.destroy();
   await api?.close();
   await db?.drop();
   push.server?.close();

@@ -1,7 +1,7 @@
+import { startRustApi, type RustTestApi } from '../support/native-api.js';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
-import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type pg from 'pg';
@@ -14,7 +14,7 @@ import { createPoolActivities } from '../../apps/worker/src/pool.js';
 import { createPoolClient } from '../../apps/worker/src/pool-client.js';
 import { LIST_SCAN_LIMIT } from '../../apps/worker/src/workspace.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runtime.js';
 import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
@@ -35,7 +35,7 @@ import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
 const dockerUp = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0;
 
 let db: TestDatabase;
-let api: TestApi;
+let api: RustTestApi;
 let worker: TestWorker;
 let alice: ApiClient;
 let p: Portfolio;
@@ -215,7 +215,7 @@ function batchData(messages: ChatMessage[]): Record<string, unknown>[] {
 
 /** A pool client over the HTTPS job protocol at a reported version, on its own fresh disk. */
 async function poolClient(token: string, version: string) {
-  const url = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+  const url = api.server;
   const root = await mkdtemp(path.join(tmpdir(), 'children-pool-'));
   const client = createPoolClient({
     apiUrl: url,
@@ -261,8 +261,7 @@ let tandemToken = '';
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  api = await startApi(db, { taskQueue });
-  await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
+  api = await startRustApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, () => scripted(), { repoFor });
   alice = await api.as('alice@alpha.test');
   tenant = await createTenant(alice, 'workspace-children-tenant');
@@ -296,6 +295,7 @@ beforeAll(async () => {
     .expect(200);
   const ref = `env:${tenantSecretPrefix(tenant)}WC_GH_TOKEN`;
   process.env[ref.slice(4)] = 'test-only-repo-token';
+  await api.restart();
   connection = (
     await alice
       .post(

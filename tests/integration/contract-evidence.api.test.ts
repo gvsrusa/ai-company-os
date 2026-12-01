@@ -1,3 +1,4 @@
+import { startNativeTools } from '../support/native-tool.js';
 import { githubTransport } from '../support/github-transport.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { recordedSnapshot, snapshotDigest } from '@aicos/database';
@@ -26,6 +27,19 @@ import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
  * HTTP to it. Everything else is real: PostgreSQL with RLS, Keycloak tokens, the catalog's
  * contract diff and registered consumers.
  */
+let tools: Awaited<ReturnType<typeof startNativeTools>>;
+let evidenceSeq = 20;
+async function agentRequest(number: number) {
+  const result = await tools.call(
+    p.tenant,
+    ids.mergerRun!,
+    (evidenceSeq += 3),
+    'request_pull_request_merge',
+    { pullRequestNumber: number, reason: 'Reviewed by agent.' },
+  );
+  expect(result.allowed).toBe(true);
+  return JSON.parse(result.content.split('\n')[1]!) as { message?: string; status?: string };
+}
 let db: TestDatabase;
 let transport: Awaited<ReturnType<typeof githubTransport>>;
 let native: Awaited<ReturnType<typeof startNative>>;
@@ -199,9 +213,21 @@ beforeAll(async () => {
       [ids.task, agent.rows[0]!.id, `sha256:${'a'.repeat(64)}`, `wf-${randomUUID()}`, ids.alice],
     )
   ).rows[0]!.id;
+  // Keep the completed producer and the active reviewer as different runs of the same task.
+  ids.mergerRun = (
+    await db.su.query<{ id: string }>(
+      `INSERT INTO agent_runs
+    (tenant_id,company_id,project_id,task_id,agent_id,agent_version,instructions_digest,model_provider,model_id,adapter_id,workflow_id,limits,effective_tools,initiated_by,state)
+    SELECT tenant_id,company_id,project_id,task_id,agent_id,agent_version,instructions_digest,model_provider,model_id,adapter_id,$2,limits,'{request_pull_request_merge}',initiated_by,'running'
+    FROM agent_runs WHERE id=$1 RETURNING id`,
+      [ids.run, `wf-${randomUUID()}`],
+    )
+  ).rows[0]!.id;
+  tools = await startNativeTools(db.name);
 }, 180_000);
 
 afterAll(async () => {
+  await tools?.stop();
   await stopNative(native?.child);
   await transport?.close();
   await db?.drop();
@@ -344,6 +370,7 @@ describe('contract evidence for merge (ADR-0063)', () => {
     fileAt(sha('2'), ordersV1());
     const none = await ask(prId).expect(409);
     expect(none.body.code).toBe('contract_evidence_required');
+    expect((await agentRequest(2)).message).toContain('contract_evidence_required:');
     github.down = true;
     try {
       await alice
@@ -364,6 +391,8 @@ describe('contract evidence for merge (ADR-0063)', () => {
     expect(await evidence(prId)).toMatchObject({ state: 'clean', canRecordException: false });
     const req = ApprovalRequest.parse((await ask(prId).expect(201)).body);
     expect(req.target.contractEvidence).toMatchObject({ checkId: c.id });
+    // A duplicate proves that the native agent bound exactly the API's evidence digest.
+    expect((await agentRequest(3)).message).toContain('already open');
     expect(
       (await alice.get(`/v1/approval-requests/${req.id}/contract-evidence`, h).expect(200)).body
         .state,
@@ -377,6 +406,7 @@ describe('contract evidence for merge (ADR-0063)', () => {
     const again = await ask(prId).expect(409);
     expect(again.body.code).toBe('contract_evidence_stale');
     expect(again.body.detail).toContain('head changed');
+    expect((await agentRequest(3)).message).toMatch(/contract_evidence_stale: .*head changed/);
     const bound = ContractEvidence.parse(
       (await alice.get(`/v1/approval-requests/${req.id}/contract-evidence`, h).expect(200)).body,
     );

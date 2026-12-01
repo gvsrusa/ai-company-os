@@ -37,28 +37,36 @@ export async function runNativeJob(
   return JSON.parse(stdout.trim());
 }
 
-export async function startNative(databaseUrl: string, env: Record<string, string> = {}) {
+export async function startNative(
+  databaseUrl: string,
+  env: Record<string, string> = {},
+  onOutput?: (line: string) => void,
+) {
   const binary = process.env.AICOS_API_BIN;
   const child = spawn(
     binary || 'cargo',
     binary ? [] : ['run', '--quiet', '--locked', '--bin', 'aicos-api'],
     {
-      stdio: ['ignore', 'pipe', 'inherit'],
+      stdio: ['ignore', 'pipe', onOutput ? 'pipe' : 'inherit'],
       env: nativeTestEnv(databaseUrl, env),
     },
   );
+  if (onOutput) child.stderr?.on('data', (chunk) => onOutput(String(chunk)));
   await once(child, 'spawn');
   let output = '';
-  for await (const chunk of child.stdout!) {
+  for await (const chunk of child.stdout!.iterator({ destroyOnReturn: false })) {
+    onOutput?.(String(chunk));
     output += String(chunk);
     const port = /listening on 127\.0\.0\.1:(\d+)\n/.exec(output)?.[1];
     const ops = /management on 127\.0\.0\.1:(\d+)\n/.exec(output)?.[1];
-    if (port && ops)
+    if (port && ops) {
+      child.stdout!.on('data', (data) => onOutput?.(String(data)));
       return {
         child,
         publicUrl: 'http://127.0.0.1:' + port,
         managementUrl: 'http://127.0.0.1:' + ops,
       };
+    }
   }
   throw new Error('Rust API exited before both listeners started');
 }
@@ -88,23 +96,44 @@ export async function compareApiRead(
 /** HTTP-only test fixture. All requests, including setup, enter the same Rust listener. */
 export async function startRustApi(
   db: TestDatabase,
-  opts: { tenantCreateLimit?: number; taskQueue?: string; env?: Record<string, string> } = {},
+  opts: {
+    tenantCreateLimit?: number;
+    taskQueue?: string;
+    env?: Record<string, string>;
+    onOutput?: (line: string) => void;
+  } = {},
 ) {
-  const { child, publicUrl, managementUrl } = await startNative(db.runtimeUrl, {
+  const settings = {
     NODE_ENV: 'test',
     TENANT_CREATE_LIMIT_PER_MIN: String(opts.tenantCreateLimit ?? 100),
     TEMPORAL_TASK_QUEUE: opts.taskQueue ?? 'agent-runs-unused-in-test',
     ...opts.env,
-  });
+  };
+  let instance = await startNative(db.runtimeUrl, settings, opts.onOutput);
+  const { publicUrl, managementUrl } = instance;
   return {
     server: publicUrl,
     managementUrl,
+    nativeEnv: opts.env ?? {},
     anon: client(publicUrl),
     async as(user: TestUser) {
       await tokenFor(user);
       return client(publicUrl, user);
     },
-    close: () => stopNative(child),
+    /** Reload process credentials without changing the URL used by existing workers or clients. */
+    async restart() {
+      await stopNative(instance.child);
+      instance = await startNative(
+        db.runtimeUrl,
+        {
+          ...settings,
+          API_PORT: new URL(publicUrl).port,
+          MGMT_PORT: new URL(managementUrl).port,
+        },
+        opts.onOutput,
+      );
+    },
+    close: () => stopNative(instance.child),
   };
 }
 export type RustTestApi = Awaited<ReturnType<typeof startRustApi>>;

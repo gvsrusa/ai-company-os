@@ -6,7 +6,6 @@ import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Writable } from 'node:stream';
 import { pino } from 'pino';
-import type { Kysely } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   AgentRun,
@@ -22,13 +21,10 @@ import {
   verifyEventSignature,
   type MasterKeyring,
 } from '@aicos/integrations';
-import { createDb, withTenantTx, type DB } from '@aicos/database';
-import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { createMgmtServer } from '../reference-api/src/health/mgmt-server.js';
-import { SecretStore } from '../reference-api/src/secrets/secret-store.js';
+import { nativeRelay } from '../support/native-relay.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, startRustApi, stopNative, type RustTestApi } from '../support/native-api.js';
+import { client, createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { ScriptedModel, startTestWorker, waitForRun, type TestWorker } from '../support/runtime.js';
 
@@ -63,14 +59,12 @@ const ring = (spec: string) =>
     TEST_VAULT_K2: K2,
   }) as MasterKeyring;
 const RING_V1 = ring('env:TEST_VAULT_K1');
-const ONLY_V2 = ring('2=env:TEST_VAULT_K2');
 
 let db: TestDatabase;
-let api: TestApi;
-let apiOff: TestApi;
+let api: RustTestApi;
+let apiOff: RustTestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let worker: TestWorker;
-let relayDb: Kysely<DB>;
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin
 let dave: ApiClient; // member
@@ -81,7 +75,6 @@ let bp: Portfolio;
 let company2: string;
 let h: Record<string, string>;
 let bh: Record<string, string>;
-let aliceId: string;
 const ids: Record<string, string> = {};
 const taskQueue = `secrets-${randomUUID()}`;
 const execFileP = promisify(execFile);
@@ -106,7 +99,12 @@ const rec = async <T extends { text?: string; body?: unknown }>(r: PromiseLike<T
 };
 
 /** A local REST service that records the Authorization header it receives. */
-const rest = { server: undefined as Server | undefined, url: '', auth: [] as string[] };
+const rest = {
+  server: undefined as Server | undefined,
+  url: '',
+  auth: [] as string[],
+  beforeReply: undefined as (() => Promise<undefined>) | undefined,
+};
 /** Event receiver: verifies the relay's signature with the plaintext it was given. */
 const hook = {
   server: undefined as Server | undefined,
@@ -151,7 +149,13 @@ const httpConnection = (as: ApiClient, alias: string, credentialRef: string, com
     ),
   );
 const relay = () =>
-  createOutboxRelay({ db: relayDb, log: capture(), loopbackTargets: true, keyring: RING_V1 });
+  nativeRelay(
+    db.runtimeUrl,
+    { SECRET_STORE_MASTER_KEY_REF: 'env:TEST_VAULT_K1', TEST_VAULT_K1: K1 },
+    (chunk) => {
+      sinks.logs.push(chunk);
+    },
+  );
 async function drain() {
   const r = relay();
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
@@ -192,7 +196,11 @@ const secretRow = async (name: string, company = p.company) =>
 beforeAll(async () => {
   rest.server = createServer((req, res) => {
     rest.auth.push(String(req.headers.authorization ?? ''));
-    res.writeHead(200, { 'content-type': 'application/json' }).end('{"ok":true}');
+    const reply = () =>
+      res.writeHead(200, { 'content-type': 'application/json' }).end('{"ok":true}');
+    const pending = rest.beforeReply?.();
+    if (pending) void pending.then(reply);
+    else reply();
   });
   rest.url = await listen(rest.server);
   hook.server = createServer((req, res) => {
@@ -216,9 +224,12 @@ beforeAll(async () => {
 
   db = await createTestDatabase();
   const keyEnv = { TEST_VAULT_K1: K1 };
-  api = await startApi(db, {
+  const onOutput = (line: string) => {
+    sinks.logs.push(line);
+  };
+  api = await startRustApi(db, {
     taskQueue,
-    log: capture(),
+    onOutput,
     env: { SECRET_STORE_MASTER_KEY_REF: 'env:TEST_VAULT_K1', ...keyEnv },
   });
   native = await startNative(db.runtimeUrl, {
@@ -227,7 +238,7 @@ beforeAll(async () => {
     ALLOW_LOOPBACK_INTEGRATION_TARGETS: 'true',
   });
   // The same database served by an API whose secret store is switched off.
-  apiOff = await startApi(db, { taskQueue, log: capture() });
+  apiOff = await startRustApi(db, { taskQueue, onOutput });
   worker = await startTestWorker(
     db,
     taskQueue,
@@ -237,9 +248,8 @@ beforeAll(async () => {
         modelCalls.push({ credential: ctx.credential });
       return model;
     },
-    { secretKeyring: RING_V1 },
+    { secretKeyring: RING_V1, log: capture() },
   );
-  relayDb = createDb(db.runtimeUrl, { max: 4 });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -255,7 +265,6 @@ beforeAll(async () => {
     );
     await who.post('/v1/invitations/redeem', { code: inv.code }).expect(200);
   }
-  aliceId = (await alice.get('/v1/me').expect(200)).body.id as string;
   p = await seedPortfolio(alice, tenant);
   h = { 'X-Tenant-Id': tenant };
   company2 = (
@@ -273,7 +282,6 @@ afterAll(async () => {
   await worker?.stop();
   await api?.close();
   await apiOff?.close();
-  await relayDb?.destroy();
   await db?.drop();
   await new Promise((r) => rest.server?.close(r));
   await new Promise((r) => hook.server?.close(r));
@@ -633,36 +641,43 @@ describe('integrity', () => {
 
   it('an in-flight use holds no lock: revocation and other uses proceed', async () => {
     expect((await put(alice, 'INFLIGHT_ONE', PLAIN.probe)).status).toBe(201);
-    const use = { tenantId: p.tenant, companyId: p.company };
-    const store = new SecretStore(api.deps.db, RING_V1);
-    await withTenantTx(api.deps.db, { userId: aliceId, tenantId: p.tenant }, async (trx) => {
-      // Resolved in a transaction that stays open, as it does across an outbound call.
-      expect(await store.resolve('vault:INFLIGHT_ONE', { ...use, at: trx })).toBe(PLAIN.probe);
-      // A second use and a revocation do not wait for it.
-      expect(
-        await store.resolve('vault:INFLIGHT_ONE', {
-          ...use,
-          at: { scope: { userId: aliceId, tenantId: p.tenant } },
+    const connection = await httpConnection(alice, 'in-flight', 'vault:INFLIGHT_ONE');
+    expect(connection.status).toBe(201);
+    const pending = Promise.withResolvers<undefined>();
+    const held = Promise.withResolvers<undefined>();
+    rest.beforeReply = () => {
+      rest.beforeReply = undefined;
+      held.resolve(undefined);
+      return pending.promise;
+    };
+    const inFlight = verify(connection.body.id);
+    try {
+      await Promise.race([
+        held.promise,
+        inFlight.then(() => {
+          throw Error('verification completed before contacting the provider');
         }),
-      ).toBe(PLAIN.probe);
+      ]);
+      expect(rest.auth.at(-1)).toBe('Bearer ' + PLAIN.probe);
+      expect((await verify(connection.body.id)).status).toBe('active');
       const r = await rec(alice.delete(`${secretsPath()}/INFLIGHT_ONE`, ifm(1)).timeout(5000));
       expect(r.status).toBe(200);
       expect(r.body.status).toBe('revoked');
-    });
+    } finally {
+      rest.beforeReply = undefined;
+      pending.resolve(undefined);
+      await inFlight;
+    }
     await expect.poll(async () => (await secretRow('INFLIGHT_ONE')).last_used_at).not.toBeNull();
   });
 
   it('re-wraps data keys with the operator CLI only (aicos_owner), idempotently', async () => {
     // Neither the public API nor the management port rotates.
     expect((await rec(alice.post('/v1/admin/secret-store/rotate', {}, h))).status).toBe(404);
-    const s = createMgmtServer(api.deps.db);
-    const url = await listen(s);
-    try {
-      const r = await fetch(`${url}/v1/admin/secret-store/rotate`, { method: 'POST' });
-      expect(r.status).toBe(405);
-    } finally {
-      await new Promise((r) => s.close(r));
-    }
+    const management = await fetch(api.managementUrl + '/v1/admin/secret-store/rotate', {
+      method: 'POST',
+    });
+    expect(management.status).toBe(405);
     // The API role cannot reach the rotation functions.
     const asApi = new pg.Client({ connectionString: db.runtimeUrl });
     await asApi.connect();
@@ -724,17 +739,25 @@ describe('integrity', () => {
       'rotated to master key 2: rewrapped 0, skipped 0, failed 0, remaining 0',
     );
     // Only the new key is needed now; the old one alone no longer opens anything.
-    const use = {
-      tenantId: p.tenant,
-      companyId: p.company,
-      at: { scope: { userId: aliceId, tenantId: p.tenant } },
-    };
-    await expect(
-      new SecretStore(api.deps.db, ONLY_V2).resolve('vault:MODEL_KEY', use),
-    ).resolves.toBe(PLAIN.model);
-    await expect(
-      new SecretStore(api.deps.db, RING_V1).resolve('vault:MODEL_KEY', use),
-    ).rejects.toThrow(/master key version 2/);
+    const withV2 = await startRustApi(db, {
+      env: { SECRET_STORE_MASTER_KEY_REF: '2=env:TEST_VAULT_K2', ...keys },
+      onOutput: (line) => {
+        sinks.logs.push(line);
+      },
+    });
+    try {
+      const start = rest.auth.length;
+      const rotated = await verify(ids.connection!, alice.at(withV2.server));
+      expect(rotated.status).toBe('active');
+      expect(rest.auth.slice(start)).toContain('Bearer ' + PLAIN.restV2);
+      const verifiedCalls = rest.auth.length;
+      const withoutV2 = await verify(ids.connection!);
+      expect(withoutV2.status).toBe('failed');
+      expect(withoutV2.lastError).toMatch(/master key version 2/);
+      expect(rest.auth).toHaveLength(verifiedCalls);
+    } finally {
+      await withV2.close();
+    }
   });
 
   it('a switched-off store refuses vault: clearly and never stores plaintext', async () => {
@@ -766,7 +789,7 @@ describe('plaintext never leaks', () => {
       deliveries: sinks.deliveries.join('\n'),
     };
     expect(sinks.responses.length).toBeGreaterThan(40);
-    expect(sinks.logs.length).toBeGreaterThan(40);
+    expect(haystacks.logs).toContain('management on 127.0.0.1:');
     for (const [where, text] of Object.entries(haystacks))
       for (const v of ALL_PLAIN) {
         expect(text.includes(v), `${where} contains a secret value`).toBe(false);

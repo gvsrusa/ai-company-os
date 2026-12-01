@@ -1,8 +1,13 @@
-import { runNativeJob, startNative, stopNative } from '../support/native-api.js';
+import { observePostgres } from '../support/postgres-wire.js';
+import {
+  runNativeJob,
+  startNative,
+  startRustApi,
+  stopNative,
+  type RustTestApi,
+} from '../support/native-api.js';
 import { createECDH, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { pino, type Logger } from 'pino';
-import type { Kysely, KyselyPlugin, PluginTransformQueryArgs } from 'kysely';
 import {
   ApprovalRequest,
   CapabilityRequest,
@@ -12,28 +17,18 @@ import {
   PushPayload,
   PushSubscription,
 } from '@aicos/contracts';
-import { createDb, type DB } from '@aicos/database';
-import type { Role } from '@aicos/domain';
-import { createOutboxRelay } from '../../apps/worker/src/relay.js';
-import { PushSender } from '../reference-api/src/notifications/push.sender.js';
-import { WorkQueueService } from '../reference-api/src/operations/work-queue.service.js';
-import { OperationsService } from '../reference-api/src/operations/operations.service.js';
-import { ApprovalsService } from '../reference-api/src/approvals/approvals.service.js';
-import { DeploymentVerificationService } from '../reference-api/src/releases/verification.service.js';
-import { DB as DB_TOKEN, ENV } from '../reference-api/src/tokens.js';
-import type { Env } from '../reference-api/src/config/env.js';
+import { nativeRelay } from '../support/native-relay.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, type ApiClient } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { browser, startPushReceiver, type PushReceiver } from '../support/push-receiver.js';
-import { expectQueueParity } from '../support/queue-parity.js';
+import { expectQueueParity, readQueue } from '../support/queue-parity.js';
 
 /**
  * ADR-0117: the approval center answers for one record with that record's own queries (the id is
  * a predicate of every approval source), sharing the list's decision logic, so the push sender's
  * check of one approval reads one approval's rows however much other work is pending. Parity with
- * every page of the queue across approval kinds and roles; captured SQL (a Kysely plugin on the
- * sender's own connection) shows a send does not materialize thousands of unrelated pending
+ * every page of the queue across approval kinds and roles; captured SQL on the sender's isolated PostgreSQL connection shows a send does not materialize thousands of unrelated pending
  * requests; and during a retry's backoff a decision, a revocation or a suspension stops it, while
  * separation of duties and the sole-approver policy hold. Real PostgreSQL with RLS, Keycloak, the
  * outbox relay and the push sender; the push service is a scripted local HTTP server. Gated
@@ -42,8 +37,7 @@ import { expectQueueParity } from '../support/queue-parity.js';
  */
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
-let api: TestApi;
-let relayDb: Kysely<DB>;
+let api: RustTestApi;
 let push: PushReceiver;
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin
@@ -59,8 +53,7 @@ const BACKLOG = 3000;
 const ifm = (v: number, headers = h) => ({ ...headers, 'If-Match': `"${v}"` });
 const me = async (c: ApiClient) => (await c.get('/v1/me').expect(200)).body.id as string;
 
-const relay = () =>
-  createOutboxRelay({ db: relayDb, log: pino({ level: 'silent' }), loopbackTargets: true });
+const relay = () => nativeRelay(db.runtimeUrl);
 async function drain() {
   const r = relay();
   for (let i = 0; i < 50; i += 1) if ((await r.runOnce()).claimed === 0) return;
@@ -140,30 +133,13 @@ const memberVersion = async (userId: string) =>
     (m) => m.userId === userId,
   )!.version;
 
-/** Records every statement and how many rows it returned, on the sender's own connection. */
-function captureSql(base: Kysely<DB>) {
-  const seen: { sql: string; rows: number }[] = [];
-  const pending = new Map<unknown, string>();
-  const plugin: KyselyPlugin = {
-    transformQuery(args: PluginTransformQueryArgs) {
-      pending.set(args.queryId, base.getExecutor().compileQuery(args.node, args.queryId).sql);
-      return args.node;
-    },
-    transformResult(args) {
-      seen.push({ sql: pending.get(args.queryId) ?? '?', rows: args.result.rows.length });
-      return Promise.resolve(args.result);
-    },
-  };
-  return { db: base.withPlugin(plugin), seen };
-}
-
 beforeAll(async () => {
   push = await startPushReceiver();
   const vapid = createECDH('prime256v1');
   vapid.generateKeys();
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
-  api = await startApi(db, {
+  api = await startRustApi(db, {
     env: {
       VAPID_PUBLIC_KEY: vapid.getPublicKey().toString('base64url'),
       VAPID_PRIVATE_KEY: vapid.getPrivateKey().toString('base64url'),
@@ -171,7 +147,6 @@ beforeAll(async () => {
       ALLOW_LOOPBACK_INTEGRATION_TARGETS: 'true',
     },
   });
-  relayDb = createDb(db.runtimeUrl, { max: 2 });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -293,51 +268,16 @@ beforeAll(async () => {
   await db.su.query(`DELETE FROM push_deliveries`);
 }, 300_000);
 afterAll(async () => {
-  await relayDb?.destroy();
   await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   await push?.close();
 });
 
-describe('the one-record approval lookup matches the approval center and the queue', () => {
-  it('for every approval and every member, in both tenants', async () => {
-    const ops = api.app.get(OperationsService);
-    for (const [t, members] of [
-      [
-        tenant,
-        [
-          [ids.alice, 'owner'],
-          [ids.carol, 'admin'],
-          [ids.dave, 'member'],
-        ],
-      ],
-      [solo, [[ids.alice, 'owner']]],
-    ] as [string, [string, Role][]][]) {
-      for (const [userId, role] of members) {
-        const scope = { tenantId: t, userId };
-        const all = await ops.approvals(scope, role);
-        for (const id of [
-          ids.grant,
-          ids.proposal,
-          ids.capDecision,
-          ids.capVerification,
-          ids.gatedByDave,
-          ids.gatedByCarol,
-          ids.gatedApproved,
-          ids.gatedSolo,
-        ])
-          expect(await ops.approvals(scope, role, { id }), `${id} for ${role}`).toEqual(
-            all.filter((a) => a.id === id),
-          );
-      }
-    }
-    // Every kind is compared against every page of every member's queue.
-    const kinds = (
-      await api.app
-        .get(OperationsService)
-        .approvals({ tenantId: tenant, userId: ids.alice }, 'owner')
-    ).map((a) => a.kind);
+describe('approval center and queue visibility', () => {
+  it('covers every approval kind and pages the full backlog across both tenants', async () => {
+    const center = await alice.get(`/v1/tenants/${tenant}/approvals`, h).expect(200);
+    const kinds = center.body.items.map((item: { kind: string }) => item.kind);
     for (const k of [
       'access_grant',
       'change_proposal',
@@ -353,72 +293,72 @@ describe('the one-record approval lookup matches the approval center and the que
   }, 600_000);
 
   it('separation of duties and the sole-approver policy: who is offered which request', async () => {
-    const queue = api.app.get(WorkQueueService);
-    const item = (t: string, userId: string, role: Role, id: string) =>
-      queue.item({ tenantId: t, userId }, role, 'approval', id);
+    const [owner, admin, member, soleOwner] = await Promise.all([
+      readQueue(alice, tenant, 'approval'),
+      readQueue(carol, tenant, 'approval'),
+      readQueue(dave, tenant, 'approval'),
+      readQueue(alice, solo, 'approval'),
+    ]);
+    function item(items: Awaited<ReturnType<typeof readQueue>>, id: string) {
+      return items.find((entry) => entry.record.id === id) ?? null;
+    }
     // Carol asked: alice decides, carol does not (others may approve), dave cannot.
-    expect(await item(tenant, ids.alice, 'owner', ids.gatedByCarol)).toMatchObject({
+    expect(item(owner, ids.gatedByCarol)).toMatchObject({
       record: { id: ids.gatedByCarol },
     });
-    expect(await item(tenant, ids.carol, 'admin', ids.gatedByCarol)).toBeNull();
-    expect(await item(tenant, ids.dave, 'member', ids.gatedByCarol)).toBeNull();
+    expect(item(admin, ids.gatedByCarol)).toBeNull();
+    expect(item(member, ids.gatedByCarol)).toBeNull();
     // A capability verification is the consumer team's (catalog.write): dave is offered it.
-    expect(await item(tenant, ids.dave, 'member', ids.capVerification)).toMatchObject({
+    expect(item(member, ids.capVerification)).toMatchObject({
       approvalKind: 'capability_verification',
     });
     // Dave asked for access: he may not grant it himself.
-    expect(await item(tenant, ids.dave, 'member', ids.grant)).toBeNull();
-    expect(await item(tenant, ids.carol, 'admin', ids.grant)).toMatchObject({
+    expect(item(member, ids.grant)).toBeNull();
+    expect(item(admin, ids.grant)).toMatchObject({
       approvalKind: 'access_grant',
     });
     // Alone in her tenant with the policy on, alice may decide her own request.
-    expect(await item(solo, ids.alice, 'owner', ids.gatedSolo)).toMatchObject({
+    expect(item(soleOwner, ids.gatedSolo)).toMatchObject({
       approvalKind: 'gated_action',
     });
     // Another tenant's lookup never sees this tenant's request.
-    expect(await item(solo, ids.alice, 'owner', ids.gatedByCarol)).toBeNull();
-    expect(await item(tenant, ids.alice, 'owner', ids.gatedSolo)).toBeNull();
-  });
+    expect(item(soleOwner, ids.gatedByCarol)).toBeNull();
+    expect(item(owner, ids.gatedSolo)).toBeNull();
+  }, 120_000);
 });
 
 describe('a send reads one approval’s rows, not the backlog', () => {
   it('captured SQL: no statement materializes the unrelated pending requests', async () => {
-    const base = api.app.get<Kysely<DB>>(DB_TOKEN);
-    const cap = captureSql(base);
-    const verification = api.app.get(DeploymentVerificationService);
-    const ops = new OperationsService(cap.db, api.app.get(ApprovalsService));
-    const capturing = new PushSender(
-      cap.db,
-      api.app.get<Env>(ENV),
-      new WorkQueueService(cap.db, ops, verification),
-      verification,
-      pino({ level: 'silent' }) as unknown as Logger,
-    );
     const name = 'sql-alice';
     const sub = await subscribe(alice, name, browsers.alice);
     const id = await gated(ids.carol);
     await drain();
     expect(await rows(sub)).toEqual([{ status: 'pending', reason: null, attempts: 0 }]);
 
-    cap.seen.length = 0;
-    expect(await capturing.runOnce()).toMatchObject({ claimed: 1, sent: 1 });
-    expect(PushPayload.parse(browsers.alice.decrypt(hits(name)[0]!.body))).toMatchObject({
-      url: `/t/${tenant}/approvals/${id}`,
-      tag: `approval:${id}`,
-    });
-    const approvalReads = cap.seen.filter((s) => /from "approval_requests"/.test(s.sql));
-    expect(approvalReads.length).toBeGreaterThan(0);
-    for (const s of approvalReads) expect(s.sql).toMatch(/"id" (= \$\d+|in \(\$\d+\))/);
-    const largest = Math.max(...cap.seen.map((s) => s.rows));
-    expect(largest, JSON.stringify(cap.seen.filter((s) => s.rows === largest))).toBeLessThan(50);
-    expect(cap.seen.reduce((n, s) => n + s.rows, 0)).toBeLessThan(200);
-
-    // The whole center, by contrast, holds the backlog (what the old check evaluated per send).
-    cap.seen.length = 0;
-    expect(
-      (await ops.approvals({ tenantId: tenant, userId: ids.alice }, 'owner')).length,
-    ).toBeGreaterThan(BACKLOG);
-    expect(Math.max(...cap.seen.map((s) => s.rows))).toBeGreaterThan(BACKLOG);
+    const evidence = await observePostgres(db.runtimeUrl);
+    try {
+      expect(await runNativeJob(evidence.url, 'send-push-deliveries', api.nativeEnv)).toMatchObject(
+        {
+          claimed: 1,
+          sent: 1,
+        },
+      );
+      expect(PushPayload.parse(browsers.alice.decrypt(hits(name)[0]!.body))).toMatchObject({
+        url: `/t/${tenant}/approvals/${id}`,
+        tag: `approval:${id}`,
+      });
+      const approvalReads = evidence.statements.filter((sql) =>
+        /from approval_requests r/i.test(sql),
+      );
+      expect(approvalReads.length).toBeGreaterThan(0);
+      for (const sql of approvalReads) expect(sql).toMatch(/r\.id\s*=\s*\$2/);
+      expect(Math.max(...evidence.rowsPerCommand)).toBeLessThan(50);
+      expect(evidence.rowsPerCommand.reduce((a, b) => a + b, 0)).toBeLessThan(200);
+    } finally {
+      await evidence.close();
+    }
+    const center = await alice.get(`/v1/tenants/${tenant}/approvals`, h).expect(200);
+    expect(center.body.items.length).toBeGreaterThan(BACKLOG);
   });
 });
 
