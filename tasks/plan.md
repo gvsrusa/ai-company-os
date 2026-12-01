@@ -4,6 +4,27 @@
 
 Lesse describes four engineering problems and uses agent roles and scale as examples. I translated those problems into observable product behavior below. The existing PRD already calls for governed execution, budgets, cross-project grants and evidence. The proposed expansion gives an objective durable execution across agents, delegated authority and a shared stop boundary. Software delivery is the first workload because this app already has repositories, tested revisions, review decisions and acceptance evidence. [Lesse’s article](https://www.katelynlesse.com/blog/new-problems-for-engineers-to-solve) · [Current PRD](../docs/product/PRD.md) · [Implementation checklist](todo.md)
 
+## Article scorecard, updated December 1
+
+Work on `codex/rust-backend` since `b2f64e6` (L3 through ADR-0209) changed every row. 8 of 14 asks are now built with tests and browser checks where they have UI; 6 are partly covered, and what stays open is named. Evidence for each is in the [checklist](todo.md) Done notes and the ADRs.
+
+| Article ask | Status | What exists now | Still open |
+| --- | --- | --- | --- |
+| Orchestrator spawns subagents | Built (platform-orchestrated) | A founder-approved mandate hands a published change to one reviewer and up to three graders/advisers; children are separate runs, one per recipient (ADR-0201, 0206) | An agent asking for help mid-run |
+| Grader, adviser and dreaming roles | Partly | Read-only reviewers, graders and advisers with findings tied to the reviewed commit; human-curated reflection proposals with citations (ADR-0197, 0199, 0206) | An LLM reflection ("dreaming") role |
+| Stateful agents that idle cheaply and burst | Partly | Waits are records, not sleeping workers; one wake per objective after reviews (ADR-0208); pool wait baseline (ADR-0196); stop drill to 1,000 runs | Burst fairness numbers (R4, running), human/tool waits |
+| Workload identity with short-lived credentials | Built | Per-installation Ed25519 enrollment, 15-minute credentials, independent revocation (ADR-0195) | — |
+| Telling the agent's action from the human's | Partly | Sponsor recorded on mandated and handoff runs, service actor on platform actions, observer-labelled spans (ADR-0200, 0201) | Downstream identity per connector call (R8, running) |
+| Consent for on-behalf-of work lasting weeks | Built | Mandates with previewed terms, expiry-only renewal, revocation, shared review pool (ADR-0201, 0205, 0206) | Connector-scoped consent (R8) |
+| Agents with their own identity trusting each other | Partly | Handoffs bind recipient, mandate, request id and expiry; no agent-sent messages exist to forge | A peer message channel and its authentication |
+| Strongly isolated sandboxes | Partly | Bounded archive intake, runtime selection with refusal of unknown runtimes (ADR-0204) | A VM-grade runtime and isolated renders (need a Linux host) |
+| Retiring vulnerable kernels, browsers and runtimes | Built | Per-run runtime inventory, operator-only retirement, refusal before launch, exposure listing (ADR-0204) | Canary of the replacement |
+| Credentials kept away from untrusted code | Partly | Harness holds credentials outside the sandbox | Broker for one operation (2b, running) |
+| Injected instructions spreading through agents and memory | Built | Provenance edges, quarantine that stops exposed runs at their next effect, reflection proposals (ADR-0199) | Edges for free-form agent messages |
+| OpenTelemetry traces agents cannot alter | Built | Trusted span outbox written with each decision, OTLP exporter with gap metrics, cross-agent links (ADR-0200, 0209) | Separate telemetry-writer credential |
+| Kill switch that stops everything and cuts credentials | Built | Company pause, mandate revocation, operator-only fleet stop, all enforced in the effect fence; stop report (ADR-0194, 0198, 0202) | Provider-side credential revocation |
+| Knowing when the system is going wrong | Built (observation first) | Trusted signals, rules monitor in observation mode, one deterministic rule may pause; calibration smoke and stop drill (ADR-0203) | Larger labelled calibration, multi-week soak |
+
 ## Article scorecard, checked November 30
 
 Of the 14 things the article asks for, none is fully implemented, 10 are partly covered and 4 are missing. The 138 commits since `6e39069` ported the backend to Rust and closed no row. Each row names the code I checked and the [checklist](todo.md) task that closes it.
