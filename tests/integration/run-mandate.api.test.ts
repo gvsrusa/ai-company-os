@@ -333,6 +333,28 @@ describe('mandates and the reviewer handoff (ADR-0201)', () => {
       'implementer',
       'reviewer',
     ]);
+    // ADR-0209: the parent's trace records the handoff and links to the child's trace (and back).
+    const spans = await q<{
+      run_id: string;
+      name: string;
+      trace_id: string;
+      links: { traceId: string; source: string }[];
+    }>(
+      `SELECT run_id::text, name, trace_id, links FROM trace_spans WHERE name IN ('handoff.started','handoff.received')`,
+    );
+    const started = spans.find((x) => x.name === 'handoff.started' && x.run_id === parent.id)!;
+    const received = spans.find(
+      (x) => x.name === 'handoff.received' && x.run_id === handoff.childRunId,
+    )!;
+    expect(started.links[0]).toMatchObject({ source: 'platform', traceId: received.trace_id });
+    expect(received.links[0]).toMatchObject({ source: 'platform', traceId: started.trace_id });
+    // Every model spend reservation of the child has its span.
+    const [counts] = await q<{ reservations: number; spans: number }>(
+      `SELECT (SELECT count(*)::int FROM model_spend_reservations WHERE agent_run_id = $1) AS reservations,
+              (SELECT count(*)::int FROM trace_spans WHERE run_id = $1 AND name = 'model.reserved') AS spans`,
+      [handoff.childRunId],
+    );
+    expect(counts!.spans).toBe(counts!.reservations);
   }, 120_000);
 
   it('a mandate revoked before the handoff starts no child; one revoked while the reviewer works stops it at its next effect', async () => {

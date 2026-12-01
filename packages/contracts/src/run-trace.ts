@@ -38,6 +38,18 @@ export const TRACE_SPAN_NAMES = [
   'pool_job.worker_stopped',
   'pool_job.pickup_timeout',
   'pool_job.observed',
+  /** ADR-0209: model spend reservations, outcome reconciliation and handoffs. */
+  'model.reserved',
+  'model.settled',
+  'model.released',
+  'model.ambiguous',
+  'outcome.watching',
+  'outcome.unknown',
+  'outcome.recovered',
+  'outcome.closed',
+  'handoff.started',
+  'handoff.refused',
+  'handoff.received',
 ] as const;
 
 const TraceId = z.string().regex(/^[0-9a-f]{32}$/);

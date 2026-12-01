@@ -458,6 +458,18 @@ describe('trusted trace span outbox (ADR-0200)', () => {
       'aicos.approval.status',
       'aicos.publication.outcome',
       'aicos.publication.authorization_seq',
+      // ADR-0209
+      'aicos.model.route',
+      'aicos.model.step',
+      'aicos.model.attempt',
+      'aicos.spend.state',
+      'aicos.spend.reserved_micros',
+      'aicos.outcome.state',
+      'aicos.outcome.workflow_status',
+      'aicos.outcome.checks',
+      'aicos.handoff.role',
+      'aicos.handoff.state',
+      'aicos.handoff.reserved_micros',
     ]);
     const runSpans = accepted().filter((s) => attr(s, 'aicos.run_id') === pausedRun);
     expect(runSpans.length).toBeGreaterThan(0);
