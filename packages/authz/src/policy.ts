@@ -18,6 +18,8 @@ export const ACTIONS = [
   'knowledge.read',
   /** Record, edit (supersede) and invalidate company knowledge (KNW-001, KNW-008). */
   'knowledge.write',
+  /** Quarantine a knowledge item version and everything derived from it (ADR-0199). Owners and admins. */
+  'knowledge.quarantine',
   'catalog.read',
   'catalog.write',
   'agent.manage',

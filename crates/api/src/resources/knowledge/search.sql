@@ -5,6 +5,8 @@ WITH ranked AS (SELECT k.*,
     AND ($5::text IS NULL OR k.scope_type=$5) AND ($6::text IS NULL OR k.scope_id=$6::text::uuid)
     AND ($7::text IS NULL OR k.kind=$7)
     AND (k.status=$8::text OR ($8 IS NULL AND k.status IN ('current','stale')))
+    -- ADR-0199: a quarantined version and every version derived from it are never retrieved.
+    AND NOT knowledge_withheld(k.tenant_id,k.id)
 ) SELECT json_build_object(
     'id',k.id,'companyId',k.company_id,'scopeType',k.scope_type,'scopeId',k.scope_id,'kind',k.kind,'title',k.title,'excerpt',k.body,
     'classification',k.classification,'authorType',k.author_type,'authorId',k.author_id,

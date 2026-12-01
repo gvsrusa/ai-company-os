@@ -96,6 +96,12 @@ export const ERROR_CODES = {
   review_in_progress: 409,
   /** ADR-0201: the mandate does not allow this now (revoked, expired, used, other task/employee). */
   mandate_unavailable: 409,
+  /** ADR-0199: the knowledge version is already quarantined, or a proposal cites quarantined knowledge. */
+  knowledge_quarantined: 409,
+  /** ADR-0199: a reflection can be proposed only from a finished run. */
+  reflection_unavailable: 409,
+  /** ADR-0199: the reflection proposal was already promoted or rejected. */
+  reflection_decided: 409,
   /** ADR-0195: another installation of the pool holds the lease (or the shared token presented
    * an installation's lease, or the reverse); nothing changed. */
   installation_mismatch: 409,

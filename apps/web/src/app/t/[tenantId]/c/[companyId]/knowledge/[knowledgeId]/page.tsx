@@ -10,6 +10,7 @@ import {
   KnowledgeRunsSection,
   receiptCursor,
 } from '@/components/knowledge-receipts';
+import { QuarantineSection } from '@/components/knowledge-quarantine';
 import { api } from '@/server/api';
 import { canCreateProjects, loadPeople, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
@@ -204,6 +205,8 @@ export default async function KnowledgeEntry({
           cursor={runsCursor}
           base={`${list}/${item.id}`}
         />
+        {/* ADR-0199: provenance edges, quarantine and the runs it reaches. */}
+        <QuarantineSection tenantId={tenantId} companyId={companyId} knowledgeId={item.id} />
       </div>
     </>
   );

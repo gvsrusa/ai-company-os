@@ -18,6 +18,15 @@ import {
   RunMandateRevoke,
   RunMandateTerms,
 } from './run-mandates.js';
+import {
+  KnowledgeQuarantineCreate,
+  KnowledgeQuarantineList,
+  KnowledgeQuarantineView,
+  ReflectionProposal,
+  ReflectionProposalCreate,
+  ReflectionProposalDecision,
+  ReflectionProposalList,
+} from './knowledge-quarantine.js';
 import { RunnableBlockers, RunnableBlockersQuery } from './runnable-blockers.js';
 import { RunFileStart } from './file-start.js';
 import { FileStartAttempts, FileStartAttemptsQuery } from './file-start-attempts.js';
@@ -806,6 +815,13 @@ export const API_ROUTES = [
   ['get', '/v1/knowledge/:knowledgeId'],
   ['patch', '/v1/knowledge/:knowledgeId'],
   ['post', '/v1/knowledge/:knowledgeId/invalidate'],
+  // ADR-0199: quarantine a knowledge version; read-only reflection proposals.
+  ['get', '/v1/knowledge/:knowledgeId/quarantine'],
+  ['post', '/v1/knowledge/:knowledgeId/quarantine'],
+  ['get', '/v1/companies/:companyId/knowledge-quarantines'],
+  ['post', '/v1/agent-runs/:runId/reflection-proposals'],
+  ['get', '/v1/companies/:companyId/reflection-proposals'],
+  ['post', '/v1/reflection-proposals/:proposalId/decision'],
   ['get', '/v1/knowledge/:knowledgeId/receipts'],
   ['get', '/v1/knowledge/:knowledgeId/accepted-work'],
   ['post', '/v1/knowledge/:knowledgeId/accepted-work/reviews'],
@@ -1526,6 +1542,73 @@ export function buildOpenApi(): OpenApiDocument {
             '200': { description: 'Invalidated', headers: etag, ...json(KnowledgeItem) },
             ...errors,
             '409': problem('Already invalidated or superseded'),
+            '412': problem('Stale version'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      // ADR-0199: quarantine one version and everything derived from it; see what it touched.
+      '/v1/knowledge/{knowledgeId}/quarantine': {
+        get: op({
+          requestParams: { path: z.object({ knowledgeId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': { description: 'OK', headers: etag, ...json(KnowledgeQuarantineView) },
+            ...errors,
+          },
+        }),
+        post: op({
+          requestParams: {
+            path: z.object({ knowledgeId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(KnowledgeQuarantineCreate),
+          responses: {
+            '200': { description: 'Quarantined', headers: etag, ...json(KnowledgeQuarantineView) },
+            ...errors,
+            '409': problem('Already quarantined (`knowledge_quarantined`)'),
+            '412': problem('Stale version'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/knowledge-quarantines': {
+        get: tenantGet({ companyId: Uuid }, KnowledgeQuarantineList),
+      },
+      '/v1/agent-runs/{runId}/reflection-proposals': {
+        post: op({
+          requestParams: {
+            path: z.object({ runId: Uuid }),
+            header: tenantHeader.extend(idempotencyHeader.shape),
+          },
+          requestBody: json(ReflectionProposalCreate),
+          responses: {
+            '201': { description: 'Proposed', headers: etag, ...json(ReflectionProposal) },
+            ...errors,
+            '409': problem('The run has not finished (`reflection_unavailable`)'),
+            '422': problem('Idempotency key reused with different body'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/reflection-proposals': {
+        get: tenantGet(
+          { companyId: Uuid },
+          ReflectionProposalList,
+          z.object({ state: z.enum(['proposed', 'promoted', 'rejected']).optional() }),
+        ),
+      },
+      '/v1/reflection-proposals/{proposalId}/decision': {
+        post: op({
+          requestParams: {
+            path: z.object({ proposalId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(ReflectionProposalDecision),
+          responses: {
+            '200': { description: 'Decided', headers: etag, ...json(ReflectionProposal) },
+            ...errors,
+            '409': problem(
+              'Already decided (`reflection_decided`) or a cited version is quarantined (`knowledge_quarantined`)',
+            ),
             '412': problem('Stale version'),
             '428': problem('If-Match required'),
           },

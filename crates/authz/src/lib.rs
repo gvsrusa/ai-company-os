@@ -3,9 +3,19 @@ pub fn can(role: &str, action: &str) -> bool {
     match action {
         "tenant.read" | "company.read" | "project.read" | "knowledge.read" | "catalog.read"
         | "run.read" | "approval.read" => matches!(role, "owner" | "admin" | "member" | "auditor"),
-        "company.create" | "company.update" | "agent.manage" | "policy.manage"
-        | "integration.manage" | "member.invite" | "member.roles" | "reuse.decide"
-        | "approval.revoke" | "integration.query" | "blueprint.manage" | "tracker.resolve" => {
+        "company.create"
+        | "company.update"
+        | "agent.manage"
+        | "policy.manage"
+        | "integration.manage"
+        | "member.invite"
+        | "member.roles"
+        | "reuse.decide"
+        | "approval.revoke"
+        | "integration.query"
+        | "blueprint.manage"
+        | "tracker.resolve"
+        | "knowledge.quarantine" => {
             matches!(role, "owner" | "admin")
         }
         "project.create" | "project.update" | "objective.write" | "requirement.write"

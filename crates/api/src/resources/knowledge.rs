@@ -1,6 +1,7 @@
 //! Versioned company knowledge, provenance, visibility and freshness.
 mod fields;
 pub(super) mod ingest;
+mod quarantine;
 mod receipts;
 mod recovery;
 mod review_fields;
@@ -63,6 +64,27 @@ pub fn router() -> Router<App> {
         .route(
             "/v1/knowledge/{knowledge_id}/invalidate",
             post(version::invalidate),
+        )
+        // ADR-0199: quarantine, its visible impact, and read-only reflection proposals.
+        .route(
+            "/v1/knowledge/{knowledge_id}/quarantine",
+            get(quarantine::view).post(quarantine::quarantine),
+        )
+        .route(
+            "/v1/companies/{company_id}/knowledge-quarantines",
+            get(quarantine::list_quarantines),
+        )
+        .route(
+            "/v1/agent-runs/{run_id}/reflection-proposals",
+            post(quarantine::propose),
+        )
+        .route(
+            "/v1/companies/{company_id}/reflection-proposals",
+            get(quarantine::list_proposals),
+        )
+        .route(
+            "/v1/reflection-proposals/{proposal_id}/decision",
+            post(quarantine::decide),
         )
 }
 fn restricted(ctx: &TenantScope) -> bool {

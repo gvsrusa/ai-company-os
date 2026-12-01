@@ -36,6 +36,7 @@ import {
   SOURCE,
   STATUS,
 } from '@/components/knowledge-bits';
+import { ReflectionProposalsSection } from '@/components/knowledge-quarantine';
 import { api } from '@/server/api';
 import { canCreateProjects, canManageCompanies, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
@@ -436,6 +437,8 @@ export default async function Knowledge({
             </p>
           )}
         </Section>
+
+        <ReflectionProposalsSection tenantId={tenantId} companyId={companyId} write={write} />
 
         <Section id="failures-h" title="Automatic recording failures">
           <p className="m-0 border-b px-4 py-3 text-muted-foreground">

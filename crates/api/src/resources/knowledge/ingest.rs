@@ -127,6 +127,15 @@ async fn summary(
         .bind(&evidence_ids)
         .execute(&mut *ctx.tx)
         .await?;
+    // ADR-0199: the summary is derived from every item version the task's runs received.
+    sqlx::query("INSERT INTO knowledge_derivations(tenant_id,company_id,derived_item_id,source_item_id,via)
+        SELECT DISTINCT r.tenant_id,r.company_id,$1::text::uuid,r.knowledge_item_id,'task_acceptance'
+          FROM knowledge_receipts r JOIN agent_runs a ON a.tenant_id=r.tenant_id AND a.id=r.run_id
+         WHERE a.task_id=$2::text::uuid AND r.knowledge_item_id<>$1::text::uuid")
+        .bind(&item)
+        .bind(task)
+        .execute(&mut *ctx.tx)
+        .await?;
     let meta = json!({"companyId":company,"taskId":task,"sourceType":"task_completion","evidenceCount":evidence_ids.len()});
     let mut payload = meta.clone();
     payload["knowledgeItemId"] = json!(item);

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import Link from 'next/link';
 import { Fragment } from 'react';
 import { runFailureText } from '@/components/messages';
@@ -19,6 +20,7 @@ import {
   type ReviewFeedback,
 } from '@aicos/contracts';
 import { RunReviews } from './run-reviews';
+import { ProposeReflection } from '@/components/knowledge-quarantine';
 import type { z } from 'zod';
 import { personLabel } from '@/components/person';
 import { TriangleAlert } from 'lucide-react';
@@ -977,6 +979,19 @@ export default async function RunInspector({
           companyId={project.ok ? project.data.companyId : null}
           write={write}
         />
+
+        {/* ADR-0199: a person proposes a summary citing what this run received. */}
+        {write && run.state !== 'queued' && run.state !== 'running' && (
+          <Section id="reflection-h" title="Summary for shared knowledge" className="md:col-span-2">
+            <div className="flex flex-wrap items-center gap-3 px-4 py-3">
+              <p className="m-0 flex-1 text-muted-foreground">
+                Propose what this run learned. The proposal cites the knowledge the run received and
+                becomes shared knowledge only when someone promotes it.
+              </p>
+              <ProposeReflection tenantId={tenantId} runId={run.id} idempotencyKey={randomUUID()} />
+            </div>
+          </Section>
+        )}
 
         <Section id="events-h" title="What happened" className="md:col-span-2">
           <Table>
