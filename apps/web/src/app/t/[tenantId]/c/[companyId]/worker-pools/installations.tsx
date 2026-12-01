@@ -115,6 +115,7 @@ export async function InstallationsSection({
                       )}
                       submit={list.enrollmentOpen ? 'Close enrollment' : 'Open enrollment'}
                       pending="Saving…"
+                      secondary
                       fields={[]}
                     />
                   </div>
@@ -131,8 +132,8 @@ export async function InstallationsSection({
                     <TableRow>
                       <TableHead className="pl-4">Installation</TableHead>
                       <TableHead>Status</TableHead>
-                      <TableHead className="max-sm:hidden">Last seen</TableHead>
-                      <TableHead className="max-sm:hidden">Credential expires</TableHead>
+                      <TableHead className="max-lg:hidden">Last seen</TableHead>
+                      <TableHead className="max-lg:hidden">Credential expires</TableHead>
                       <TableHead className={`max-sm:hidden ${list.changePermitted ? '' : 'pr-4'}`}>
                         Leases held
                       </TableHead>
@@ -148,10 +149,10 @@ export async function InstallationsSection({
                       <TableRow key={i.id}>
                         <TableCell className="pl-4 whitespace-normal">
                           <Mono>{shortId(i.id)}</Mono>
-                          <span className="block text-muted-foreground max-sm:hidden">
+                          <span className="block whitespace-nowrap text-muted-foreground max-sm:hidden">
                             <Mono>{i.keyFingerprint}</Mono>
                           </span>
-                          <span className="block text-muted-foreground max-sm:hidden">
+                          <span className="block whitespace-nowrap text-muted-foreground max-sm:hidden">
                             <Mono>{i.lastVersion ?? i.enrolledVersion}</Mono>
                           </span>
                         </TableCell>
@@ -172,14 +173,14 @@ export async function InstallationsSection({
                             </>
                           )}
                         </TableCell>
-                        <TableCell className="max-sm:hidden">
+                        <TableCell className="max-lg:hidden">
                           {i.lastSeenAt ? (
                             <span className="tabular-nums">{when(i.lastSeenAt)}</span>
                           ) : (
                             <span className="text-muted-foreground">Never</span>
                           )}
                         </TableCell>
-                        <TableCell className="max-sm:hidden">
+                        <TableCell className="max-lg:hidden">
                           {i.status !== 'active' ? (
                             <span className="text-muted-foreground">Stopped by revocation</span>
                           ) : i.credentialExpiresAt ? (
@@ -223,10 +224,11 @@ export async function InstallationsSection({
                                     i.version,
                                   )}
                                   submit={
-                                    <>
+                                    <span>
                                       Revoke
-                                      <span className="max-sm:sr-only"> this installation</span>
-                                    </>
+                                      <span className="max-lg:sr-only"> this installation</span>
+                                      <span className="sr-only">{` ${shortId(i.id)}`}</span>
+                                    </span>
                                   }
                                   confirmSubmit="Revoke this installation"
                                   pending="Revoking…"

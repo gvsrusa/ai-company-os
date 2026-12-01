@@ -1,8 +1,7 @@
 import { CompanyAdmission, CompanyPage } from '@aicos/contracts';
 import Link from 'next/link';
-import { Section } from '@/components/bits';
+import { Section, StatusBadge } from '@/components/bits';
 import { when } from '@/components/chrome';
-import { Badge } from '@/components/ui/badge';
 import { FormOverlay } from '@/components/overlay';
 import { ActionForm } from '@/components/action-form';
 import { api } from '@/server/api';
@@ -46,16 +45,19 @@ export async function AdmissionSection({ tenantId }: { tenantId: string }) {
                       {c.name}
                     </Link>
                     {a.paused ? (
-                      <Badge variant="destructive">Paused</Badge>
+                      <StatusBadge status="paused" text="Paused" />
                     ) : (
-                      <Badge variant="secondary">Admitting</Badge>
+                      <StatusBadge status="healthy" text="Admitting" />
                     )}
                   </div>
                   {a.paused && a.decidedBy && a.decidedAt && (
-                    <p className="m-0 mt-1 text-sm">
-                      {a.decidedBy.you ? 'You' : a.decidedBy.name} paused new runs{' '}
-                      {when(a.decidedAt)}: {a.reason}
-                    </p>
+                    <div className="mt-1 text-sm">
+                      <p className="m-0">
+                        {a.decidedBy.you ? 'You' : a.decidedBy.name} paused new runs{' '}
+                        {when(a.decidedAt)}.
+                      </p>
+                      <p className="m-0">Reason: “{a.reason}”</p>
+                    </div>
                   )}
                   <p className="m-0 mt-1 text-sm text-muted-foreground">
                     Already admitted: {busy} {busy === 1 ? 'run' : 'runs'} queued or running,{' '}
@@ -67,20 +69,45 @@ export async function AdmissionSection({ tenantId }: { tenantId: string }) {
                 {a.changePermitted && (
                   <FormOverlay
                     trigger={
-                      <>
+                      <span>
                         {a.paused ? 'Resume new runs' : 'Pause new runs'}
-                        <span className="sr-only">: {c.name}</span>
-                      </>
+                        <span className="sr-only">{`: ${c.name}`}</span>
+                      </span>
                     }
                     variant={a.paused ? 'outline' : 'destructive'}
                     size="sm"
                     title={`${a.paused ? 'Resume' : 'Pause'} new task runs for ${c.name}`}
                     description={
                       a.paused
-                        ? 'New starts, plan launches and new authorizations work again. Runs authorized earlier that failed during the pause stay failed; authorize them again.'
-                        : `Stops: ${a.covers.join('; ')}. Keeps going: ${a.doesNotCover.join('; ')}.`
+                        ? 'New starts, plan launches and new authorizations work again.'
+                        : 'New work stops entering this company until someone resumes it.'
                     }
                   >
+                    {a.paused ? (
+                      <p className="m-0 mb-3 text-sm">
+                        Runs authorized earlier that failed during the pause stay failed; authorize
+                        them again.
+                      </p>
+                    ) : (
+                      <div className="mb-3 grid gap-3 text-sm sm:grid-cols-2">
+                        <div>
+                          <h3 className="m-0 mb-1 text-sm font-semibold">Stops</h3>
+                          <ul className="m-0 list-disc space-y-1 ps-5">
+                            {a.covers.map((x) => (
+                              <li key={x}>{x}</li>
+                            ))}
+                          </ul>
+                        </div>
+                        <div>
+                          <h3 className="m-0 mb-1 text-sm font-semibold">Keeps going</h3>
+                          <ul className="m-0 list-disc space-y-1 ps-5">
+                            {a.doesNotCover.map((x) => (
+                              <li key={x}>{x}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      </div>
+                    )}
                     <ActionForm
                       id={`admission-${c.id}`}
                       action={setAdmissionAction.bind(
@@ -113,10 +140,14 @@ export async function AdmissionSection({ tenantId }: { tenantId: string }) {
         </ul>
       )}
       {coverage && (
-        <p className="m-0 border-t px-4 py-2 text-xs text-muted-foreground">
-          A pause does not cancel work already admitted. It does not cover:{' '}
-          {coverage.doesNotCover.join('; ')}.
-        </p>
+        <div className="border-t px-4 py-2 text-xs text-muted-foreground">
+          <p className="m-0">A pause does not cancel work already admitted. It does not cover:</p>
+          <ul className="m-0 list-disc ps-5">
+            {coverage.doesNotCover.map((x) => (
+              <li key={x}>{x}</li>
+            ))}
+          </ul>
+        </div>
       )}
     </Section>
   );

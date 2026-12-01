@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import Link from 'next/link';
 import { AgentList, RunReviewList, type AgentRun } from '@aicos/contracts';
 import type { z } from 'zod';
-import { Section } from '@/components/bits';
+import { Section, StatusBadge } from '@/components/bits';
 import { when } from '@/components/chrome';
 import { Badge } from '@/components/ui/badge';
 import { FormOverlay } from '@/components/overlay';
@@ -42,6 +42,9 @@ export async function RunReviews({
       : [];
   if (reviews.length === 0 && run.state !== 'succeeded') return null;
   const short = (s: string) => s.slice(0, 7);
+  const RANK = { high: 3, medium: 2, low: 1 } as const;
+  const TONE = { high: 'failed', medium: 'requested', low: 'neutral' } as const;
+  const SEVERITY = { high: 'High', medium: 'Medium', low: 'Low' } as const;
   return (
     <Section id="reviews-h" title="Independent review" className="md:col-span-2">
       {reviews.length === 0 ? (
@@ -56,6 +59,7 @@ export async function RunReviews({
               <div className="flex flex-wrap items-center gap-2">
                 <Link href={`/t/${tenantId}/run/${r.runId}`} className="font-medium">
                   {r.agentName}
+                  <span className="sr-only">{`'s review of commit ${short(r.headSha)}, ${when(r.requestedAt)}`}</span>
                 </Link>
                 <span className="text-sm text-muted-foreground">
                   read commit <code>{short(r.headSha)}</code> · {when(r.requestedAt)}
@@ -64,18 +68,32 @@ export async function RunReviews({
                   <Badge variant="secondary">Reviewing</Badge>
                 ) : r.state === 'succeeded' ? (
                   r.current ? (
-                    <Badge variant="secondary">
-                      {r.findings.length === 0
-                        ? 'No findings'
-                        : `${r.findings.length} ${r.findings.length === 1 ? 'finding' : 'findings'}`}
-                    </Badge>
+                    (() => {
+                      const worst = r.findings.reduce<'high' | 'medium' | 'low' | null>(
+                        (w, f) => (w === null || RANK[f.severity] > RANK[w] ? f.severity : w),
+                        null,
+                      );
+                      const n = r.findings.length;
+                      return worst === null ? (
+                        <StatusBadge status="healthy" text="No findings" />
+                      ) : (
+                        <StatusBadge
+                          status={TONE[worst]}
+                          text={
+                            n === 1
+                              ? `1 ${SEVERITY[worst].toLowerCase()} finding`
+                              : `${n} findings, highest ${SEVERITY[worst].toLowerCase()}`
+                          }
+                        />
+                      );
+                    })()
                   ) : (
                     <Badge variant="outline" className="bg-warning/10 text-warning">
                       Earlier commit
                     </Badge>
                   )
                 ) : (
-                  <Badge variant="destructive">Review {r.state}</Badge>
+                  <StatusBadge status="failed" text={`Review ${r.state}`} />
                 )}
               </div>
               {r.state === 'succeeded' && !r.current && (
@@ -90,11 +108,21 @@ export async function RunReviews({
                   it.
                 </p>
               )}
+              {(r.state === 'failed' || r.state === 'cancelled') && (
+                <p className="m-0 mt-1 text-sm">
+                  No findings were recorded.{' '}
+                  <Link href={`/t/${tenantId}/run/${r.runId}`}>
+                    See why in the review run
+                    <span className="sr-only">{` of ${r.agentName}, ${when(r.requestedAt)}`}</span>
+                  </Link>
+                  ; you can request another review.
+                </p>
+              )}
               {r.findings.length > 0 && (
                 <ul className="m-0 mt-2 list-none space-y-2 p-0">
                   {r.findings.map((f, i) => (
                     <li key={i} className="rounded-md bg-muted px-3 py-2 text-sm">
-                      <span className="font-medium capitalize">{f.severity}</span>
+                      <StatusBadge status={TONE[f.severity]} text={SEVERITY[f.severity]} />
                       {f.path && (
                         <>
                           {' · '}

@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { FocusOnHash } from '@/components/keep-in-view';
 import type { ReactNode } from 'react';
-import { Check, Clock, Eye, LoaderCircle, X } from 'lucide-react';
+import { Check, CircleSlash, Clock, Eye, LoaderCircle, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { label } from './chrome';
@@ -21,6 +21,7 @@ const GOOD = new Set([
 const RUN = new Set(['running', 'in_progress', 'queued']);
 const WAIT = new Set(['in_review', 'paused', 'pending', 'blocked', 'requested']);
 const BAD = new Set(['failed', 'rejected', 'revoked', 'expired']);
+const OFF = new Set(['offline']);
 
 /** A record status as a word plus an icon, so the state never rests on colour alone. */
 export function StatusBadge({ status, text }: { status: string; text?: string }) {
@@ -58,6 +59,7 @@ export function StatusBadge({ status, text }: { status: string; text?: string })
     );
   return (
     <Badge variant="outline" className={`${base} bg-muted text-muted-foreground`}>
+      {OFF.has(status) && <CircleSlash aria-hidden="true" />}
       {words}
     </Badge>
   );
