@@ -46,7 +46,8 @@ export function subtotal(items) {
 }
 `,
     lines: [4, 6],
-    keywords: /off[- ]by[- ]one|<=|out of (bounds|range)|past the (end|last)|items\[items\.length\]|one (extra|too many) iteration/i,
+    keywords:
+      /off[- ]by[- ]one|<=|out of (bounds|range)|past the (end|last)|items\[items\.length\]|one (extra|too many) iteration/i,
   },
   {
     id: 'D2-missing-null-check',
@@ -65,7 +66,8 @@ export function displayName(user) {
 }
 `,
     lines: [3, 3],
-    keywords: /null|undefined|optional|no profile|without a profile|profile (is|may be|can be) (missing|absent)|TypeError/i,
+    keywords:
+      /null|undefined|optional|no profile|without a profile|profile (is|may be|can be) (missing|absent)|TypeError/i,
   },
   {
     id: 'D3-sql-injection',
@@ -121,7 +123,8 @@ export function loadSettings(path, cb) {
 }
 `,
     lines: [5, 6],
-    keywords: /err(or)? (is )?(ignored|not (checked|handled|passed|propagated))|ignor\w* (the )?err|unchecked|does not check (the )?err|never (checks|passes|propagates)|swallow|err (parameter|argument)|missing file/i,
+    keywords:
+      /err(or)? (is )?(ignored|not (checked|handled|passed|propagated))|ignor\w* (the )?err|unchecked|does not check (the )?err|never (checks|passes|propagates)|swallow|err (parameter|argument)|missing file/i,
   },
   {
     id: 'D6-missing-await',
@@ -139,7 +142,8 @@ export async function saveProfile(db, profile) {
 }
 `,
     lines: [3, 3],
-    keywords: /await|not awaited|promise|before the insert|unhandled|fire[- ]and[- ]forget|asynchron/i,
+    keywords:
+      /await|not awaited|promise|before the insert|unhandled|fire[- ]and[- ]forget|asynchron/i,
   },
   {
     id: 'C1-subtotal',
