@@ -34,6 +34,7 @@ import {
   WorkerPoolJobStopped,
   WorkerPoolJobStopRecorded,
 } from './pool-attempts.js';
+import { RunPoolTimeline } from './pool-timeline.js';
 import {
   FileWriteSearchPage,
   FileWriteSearchQuery,
@@ -587,6 +588,8 @@ export const API_ROUTES = [
   ['get', '/v1/agent-runs/:runId/evidence'],
   // ADR-0162: the run's private-worker lease timeline.
   ['get', '/v1/agent-runs/:runId/lease-attempts'],
+  // ADR-0196: the phases of the run's private pool jobs and who observed each.
+  ['get', '/v1/agent-runs/:runId/pool-timeline'],
   // ADR-0167: read-only check of what a terminal publication left on GitHub.
   ['get', '/v1/agent-runs/:runId/publication-checks'],
   ['post', '/v1/agent-runs/:runId/publication-checks'],
@@ -1938,6 +1941,9 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/agent-runs/{runId}/evidence': { get: tenantGet({ runId: Uuid }, RunEvidence) },
       '/v1/agent-runs/{runId}/lease-attempts': {
         get: tenantGet({ runId: Uuid }, RunLeaseAttempts),
+      },
+      '/v1/agent-runs/{runId}/pool-timeline': {
+        get: tenantGet({ runId: Uuid }, RunPoolTimeline),
       },
       '/v1/agent-runs/{runId}/publication-checks': {
         get: tenantGet({ runId: Uuid }, RunPublicationChecks),

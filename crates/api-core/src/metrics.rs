@@ -103,6 +103,147 @@ pub struct OperationalSample {
     pub observed_ms: f64,
 }
 
+/// ADR-0196: upper bounds (seconds) of the private-job phase histograms; the database aggregates
+/// with the same bounds in milliseconds (`auth.pool_job_phase_metrics`).
+pub const POOL_PHASE_BUCKETS: [f64; 13] = [
+    0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0,
+];
+
+/// One aggregate row of `auth.pool_job_phase_metrics()`: a phase of private pool jobs of one
+/// kind (and bounded detail), or (phase `slots`) a gauge of waiting hosted activity slots.
+pub struct PoolPhaseRow {
+    pub phase: String,
+    pub kind: String,
+    pub detail: String,
+    pub count: i64,
+    /// Rows that carry a duration; `buckets` and `sum_ms` cover only these.
+    pub timed: i64,
+    pub sum_ms: f64,
+    /// Cumulative counts per `POOL_PHASE_BUCKETS` bound.
+    pub buckets: Vec<i64>,
+    /// Poll transactions recorded on `observed` rows.
+    pub polls: i64,
+}
+
+/// Bounded label values only: job kinds and details come from database CHECK constraints, but a
+/// value outside the expected alphabet is folded to "other" rather than trusted.
+fn bounded(v: &str) -> &str {
+    if !v.is_empty() && v.len() <= 40 && v.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+        v
+    } else {
+        "other"
+    }
+}
+
+/// ADR-0196: private pool job wait metrics, from durable phase records (so they survive an API
+/// restart; every API replica reports the same totals, so aggregate replicas with max, not sum).
+pub fn render_pool_phases(rows: Option<&[PoolPhaseRow]>) -> String {
+    let mut s = String::new();
+    writeln!(s,"# HELP aicos_pool_metrics_up 1 when the database answered the private pool phase query.\n# TYPE aicos_pool_metrics_up gauge\naicos_pool_metrics_up {}",u8::from(rows.is_some())).unwrap();
+    let Some(rows) = rows else { return s };
+    let histograms: [(&str, &str, &[&str]); 3] = [
+        (
+            "aicos_pool_job_pickup_wait_seconds",
+            "Time a private pool job waited to be leased (since queued or since its last lease ran out), by job kind.",
+            &["leased"],
+        ),
+        (
+            "aicos_pool_job_lease_held_seconds",
+            "Time a private worker held a lease before it was answered, cancelled or ran out, by job kind and outcome.",
+            &["completed", "failed", "cancelled", "lease_ran_out"],
+        ),
+        (
+            "aicos_pool_job_completion_observation_lag_seconds",
+            "Time between a private pool job finishing and the hosted activity observing it, by job kind.",
+            &["observed"],
+        ),
+    ];
+    for (name, help, phases) in histograms {
+        writeln!(s, "# HELP {name} {help}\n# TYPE {name} histogram").unwrap();
+        for r in rows
+            .iter()
+            .filter(|r| phases.contains(&r.phase.as_str()) && r.timed > 0)
+        {
+            let labels = if name == "aicos_pool_job_lease_held_seconds" {
+                format!("kind=\"{}\",outcome=\"{}\"", bounded(&r.kind), r.phase)
+            } else {
+                format!("kind=\"{}\"", bounded(&r.kind))
+            };
+            for (b, n) in POOL_PHASE_BUCKETS.iter().zip(&r.buckets) {
+                writeln!(s, "{name}_bucket{{{labels},le=\"{b}\"}} {n}").unwrap();
+            }
+            writeln!(s, "{name}_bucket{{{labels},le=\"+Inf\"}} {}", r.timed).unwrap();
+            writeln!(s, "{name}_sum{{{labels}}} {}", sample(r.sum_ms / 1000.0)).unwrap();
+            writeln!(s, "{name}_count{{{labels}}} {}", r.timed).unwrap();
+        }
+    }
+    let counters: [(&str, &str, &str, &str); 5] = [
+        (
+            "aicos_pool_job_pickup_timeouts_total",
+            "Private pool jobs no worker leased within the pickup timeout, by reason (passed_over: only workers of an incompatible release polled; no_worker: none took it).",
+            "pickup_timeout",
+            "reason",
+        ),
+        (
+            "aicos_pool_job_lease_expiries_total",
+            "Private pool job leases the platform saw run out without an answer, by job kind.",
+            "lease_ran_out",
+            "kind",
+        ),
+        (
+            "aicos_pool_job_renewals_refused_total",
+            "Private pool job leases with at least one refused renewal, by refusal (lease_lost, finished, cancelled).",
+            "renewal_refused",
+            "reason",
+        ),
+        (
+            "aicos_pool_job_renewals_total",
+            "Lease renewals the platform granted to private pool workers, by job kind.",
+            "renewed",
+            "kind",
+        ),
+        (
+            "aicos_pool_job_wait_polls_total",
+            "Poll transactions hosted activities made while waiting for private pool jobs they observed finishing, by job kind.",
+            "observed",
+            "kind",
+        ),
+    ];
+    for (name, help, phase, label) in counters {
+        writeln!(s, "# HELP {name} {help}\n# TYPE {name} counter").unwrap();
+        let mut totals: BTreeMap<String, i64> = BTreeMap::new();
+        for r in rows.iter().filter(|r| r.phase == phase) {
+            let key = if label == "reason" {
+                &r.detail
+            } else {
+                &r.kind
+            };
+            let add = if name == "aicos_pool_job_wait_polls_total" {
+                r.polls
+            } else {
+                r.count
+            };
+            *totals.entry(bounded(key).to_owned()).or_default() += add;
+        }
+        for (value, n) in totals {
+            writeln!(s, "{name}{{{label}=\"{value}\"}} {n}").unwrap();
+        }
+    }
+    s.push_str("# HELP aicos_pool_activity_slots_waiting Hosted activity slots currently waiting on private pool jobs, by state (queued, leased, or finished in the last 60 s and not yet observed).\n# TYPE aicos_pool_activity_slots_waiting gauge\n");
+    for state in ["queued", "leased", "unobserved"] {
+        let n = rows
+            .iter()
+            .find(|r| r.phase == "slots" && r.detail == state)
+            .map_or(0, |r| r.count);
+        writeln!(
+            s,
+            "aicos_pool_activity_slots_waiting{{state=\"{state}\"}} {n}"
+        )
+        .unwrap();
+    }
+    s
+}
+
 pub fn render_gauges(pool: Option<PoolSample>, ops: Option<OperationalSample>) -> String {
     let mut s = String::new();
     if let Some(p) = pool {
@@ -144,4 +285,73 @@ pub fn render_gauges(pool: Option<PoolSample>, ops: Option<OperationalSample>) -
         }
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(phase: &str, kind: &str, detail: &str, count: i64, timed: i64) -> PoolPhaseRow {
+        PoolPhaseRow {
+            phase: phase.into(),
+            kind: kind.into(),
+            detail: detail.into(),
+            count,
+            timed,
+            sum_ms: 1500.0,
+            buckets: vec![
+                0, 0, 0, 0, 1, timed, timed, timed, timed, timed, timed, timed, timed,
+            ],
+            polls: 7,
+        }
+    }
+
+    #[test]
+    fn pool_phases_render_bounded_series() {
+        let rows = [
+            row("leased", "model_step", "", 2, 2),
+            row("completed", "model_step", "", 2, 2),
+            row("observed", "model_step", "completed", 2, 2),
+            row("pickup_timeout", "model_step", "no_worker", 1, 1),
+            row("renewal_refused", "publish", "lease_lost", 1, 0),
+            row("lease_ran_out", "publish", "", 3, 3),
+            row("slots", "", "queued", 4, 0),
+            row("leased", "Evil\"} 1\nx", "", 1, 1),
+        ];
+        let s = render_pool_phases(Some(&rows));
+        assert!(s.contains("aicos_pool_metrics_up 1"));
+        assert!(
+            s.contains("aicos_pool_job_pickup_wait_seconds_bucket{kind=\"model_step\",le=\"1\"} 1")
+        );
+        assert!(s.contains(
+            "aicos_pool_job_pickup_wait_seconds_bucket{kind=\"model_step\",le=\"+Inf\"} 2"
+        ));
+        assert!(s.contains("aicos_pool_job_pickup_wait_seconds_sum{kind=\"model_step\"} 1.5"));
+        assert!(s.contains(
+            "aicos_pool_job_lease_held_seconds_count{kind=\"model_step\",outcome=\"completed\"} 2"
+        ));
+        assert!(s.contains(
+            "aicos_pool_job_lease_held_seconds_count{kind=\"publish\",outcome=\"lease_ran_out\"} 3"
+        ));
+        assert!(s.contains(
+            "aicos_pool_job_completion_observation_lag_seconds_count{kind=\"model_step\"} 2"
+        ));
+        assert!(s.contains("aicos_pool_job_pickup_timeouts_total{reason=\"no_worker\"} 1"));
+        assert!(s.contains("aicos_pool_job_renewals_refused_total{reason=\"lease_lost\"} 1"));
+        assert!(s.contains("aicos_pool_job_lease_expiries_total{kind=\"publish\"} 3"));
+        assert!(s.contains("aicos_pool_job_wait_polls_total{kind=\"model_step\"} 7"));
+        assert!(s.contains("aicos_pool_activity_slots_waiting{state=\"queued\"} 4"));
+        assert!(s.contains("aicos_pool_activity_slots_waiting{state=\"leased\"} 0"));
+        // An unexpected label value is folded, never echoed.
+        assert!(s.contains("kind=\"other\""));
+        assert!(!s.contains("Evil"));
+    }
+
+    #[test]
+    fn pool_phases_report_a_failed_query() {
+        assert_eq!(
+            render_pool_phases(None).lines().last(),
+            Some("aicos_pool_metrics_up 0")
+        );
+    }
 }

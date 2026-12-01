@@ -528,6 +528,10 @@ async fn main() -> Result<()> {
             "/v1/agent-runs/{run_id}/lease-attempts",
             get(resources::runs::attempts),
         )
+        .route(
+            "/v1/agent-runs/{run_id}/pool-timeline",
+            get(resources::runs::pool_timeline),
+        )
         .fallback(http::missing)
         .method_not_allowed_fallback(http::missing)
         .layer(middleware::from_fn(management::label));

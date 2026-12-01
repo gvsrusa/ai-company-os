@@ -526,9 +526,26 @@ async fn report_job(
     }
     let row=sqlx::query(r#"SELECT outcome,to_char(lease_expires_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS expires
         FROM auth.worker_pool_job_report($1,$2::text::uuid,$3::text::uuid,$4,$5::text::jsonb,$6,$7,$8)"#)
-        .bind(digest).bind(job).bind(lease).bind(action).bind(result).bind(error_type).bind(message).bind(retryable)
+        .bind(&digest).bind(&job).bind(lease).bind(action).bind(result).bind(error_type).bind(message).bind(retryable)
         .fetch_optional(&app.db).await?.ok_or(Problem::PoolUnauthorized)?;
-    match row.try_get::<&str, _>("outcome")? {
+    let outcome = row.try_get::<&str, _>("outcome")?;
+    if kind == Report::Renew && matches!(outcome, "lease_lost" | "finished" | "cancelled") {
+        // ADR-0196: a refused renewal is a phase of the job (once per attempt). Recording it
+        // must not change the answer the worker gets.
+        if let Err(e) = sqlx::query(
+            "SELECT auth.worker_pool_renewal_refused($1,$2::text::uuid,$3::text::uuid,$4)",
+        )
+        .bind(&digest)
+        .bind(&job)
+        .bind(lease)
+        .bind(outcome)
+        .execute(&app.db)
+        .await
+        {
+            eprintln!("refused pool renewal could not be recorded: {e}");
+        }
+    }
+    match outcome {
         "accepted" if kind == Report::Renew => Ok(Entity(
             json!({"leaseExpiresAt":row.try_get::<Option<&str>,_>("expires")?}),
         )

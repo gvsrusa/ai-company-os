@@ -40,6 +40,7 @@ export * from './run-files.js';
 export * from './file-start.js';
 export * from './review-questions.js';
 export * from './pool-attempts.js';
+export * from './pool-timeline.js';
 export * from './file-start-attempts.js';
 export * from './knowledge-changes.js';
 export * from './runnable-blockers.js';

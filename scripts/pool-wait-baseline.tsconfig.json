@@ -1,0 +1,15 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "baseUrl": "..",
+    "paths": {
+      "@aicos/domain": ["packages/domain/src/index.ts"],
+      "@aicos/authz": ["packages/authz/src/index.ts"],
+      "@aicos/contracts": ["packages/contracts/src/index.ts"],
+      "@aicos/database": ["packages/database/src/index.ts"],
+      "@aicos/application-catalog": ["packages/application-catalog/src/index.ts"],
+      "@aicos/agent-runtime": ["packages/agent-runtime/src/index.ts"],
+      "@aicos/integrations": ["packages/integrations/src/index.ts"]
+    }
+  }
+}

@@ -1,5 +1,7 @@
 use crate::App;
-use aicos_api_core::metrics::{HttpMetrics, OperationalSample, PoolSample, render_gauges};
+use aicos_api_core::metrics::{
+    HttpMetrics, OperationalSample, PoolPhaseRow, PoolSample, render_gauges, render_pool_phases,
+};
 use axum::{
     body::{Body, Bytes},
     extract::{MatchedPath, Request, State},
@@ -180,6 +182,30 @@ async fn operational(app: &App) -> Result<OperationalSample, sqlx::Error> {
     })
 }
 
+/// ADR-0196: private pool job phase aggregates (bounded labels; no tenant, job or run ids).
+async fn pool_phases(app: &App) -> Result<Vec<PoolPhaseRow>, sqlx::Error> {
+    let mut conn = app.acquire().await?;
+    let rows = sqlx::query(
+        "SELECT phase, kind, detail, n, timed, sum_ms, buckets, polls FROM auth.pool_job_phase_metrics()",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.iter()
+        .map(|r| {
+            Ok(PoolPhaseRow {
+                phase: r.try_get("phase")?,
+                kind: r.try_get("kind")?,
+                detail: r.try_get("detail")?,
+                count: r.try_get("n")?,
+                timed: r.try_get("timed")?,
+                sum_ms: r.try_get("sum_ms")?,
+                buckets: r.try_get("buckets")?,
+                polls: r.try_get("polls")?,
+            })
+        })
+        .collect()
+}
+
 fn reply(status: StatusCode, message: &str) -> Response {
     (
         status,
@@ -222,8 +248,13 @@ pub async fn serve(State(app): State<App>, req: Request) -> Response {
                 max: app.db.options().get_max_connections(),
                 waiting: app.waiting.load(Ordering::Relaxed),
             };
+            let phases = timeout(Duration::from_secs(2), pool_phases(&app))
+                .await
+                .ok()
+                .and_then(Result::ok);
             let mut body = app.metrics.lock().expect("metrics lock").render();
             body.push_str(&render_gauges(Some(pool), ops));
+            body.push_str(&render_pool_phases(phases.as_deref()));
             (
                 [
                     (

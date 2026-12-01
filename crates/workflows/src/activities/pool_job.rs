@@ -82,7 +82,12 @@ impl RunActivities {
         Ok(id)
     }
 
-    async fn poll_job(&self, scope: &WorkEnvelope, id: &str) -> Result<Value, ActivityError> {
+    async fn poll_job(
+        &self,
+        scope: &WorkEnvelope,
+        id: &str,
+        polls: i32,
+    ) -> Result<Value, ActivityError> {
         let mut tx = self.transaction(scope).await?;
         // The order determines the reason when both the last lease and the run deadline elapsed.
         for sql in [
@@ -99,9 +104,43 @@ impl RunActivities {
         ).bind(id).fetch_one(&mut *tx).await?;
         if job["status"] == "queued" || job["status"] == "leased" {
             self.require_pool(&mut tx, scope).await?;
+        } else {
+            // ADR-0196: when this wait noticed the finished job (once per job; the database's
+            // clock), and how many poll transactions it took.
+            sqlx::query("SELECT auth.pool_job_observed($1::text::uuid,'observed',$2,NULL)")
+                .bind(id)
+                .bind(polls)
+                .execute(&mut *tx)
+                .await?;
         }
         tx.commit().await?;
         Ok(job)
+    }
+
+    /// ADR-0196: the pickup timeout as a phase of the job, before the job is cancelled.
+    async fn record_pickup_timeout(&self, scope: &WorkEnvelope, id: &str, job: &Value, polls: i32) {
+        let detail = if job["passed_over_version"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+        {
+            "passed_over"
+        } else {
+            "no_worker"
+        };
+        let recorded = async {
+            let mut tx = self.transaction(scope).await?;
+            sqlx::query("SELECT auth.pool_job_observed($1::text::uuid,'pickup_timeout',$2,$3)")
+                .bind(id)
+                .bind(polls)
+                .bind(detail)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await
+        }
+        .await;
+        if let Err(e) = recorded {
+            eprintln!("private pool pickup timeout could not be recorded: {e}");
+        }
     }
 
     async fn wait_job(
@@ -114,9 +153,11 @@ impl RunActivities {
     ) -> Result<Value, ActivityError> {
         let mut queued_since = Instant::now();
         let mut cancelled_at = None;
+        let mut polls: i32 = 0;
         loop {
             ctx.record_heartbeat(()).await?;
-            let job = self.poll_job(scope, id).await?;
+            polls = polls.saturating_add(1);
+            let job = self.poll_job(scope, id, polls).await?;
             match job["status"].as_str() {
                 Some("completed") => return Ok(job["result"].clone()),
                 Some("failed" | "expired") => return pool_compat::failed(&job, kind, input),
@@ -136,6 +177,7 @@ impl RunActivities {
                 Some("queued")
                     if queued_since.elapsed() > Duration::from_secs(self.pickup_seconds) =>
                 {
+                    self.record_pickup_timeout(scope, id, &job, polls).await;
                     return Err(pool_compat::pickup(&job, self.pickup_seconds));
                 }
                 Some("queued") => (),

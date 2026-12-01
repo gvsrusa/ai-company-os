@@ -1779,9 +1779,11 @@ export function createActivities(deps: Deps) {
       let open = true;
       let queuedSince = Date.now();
       let cancelledAt: number | null = null;
+      let polls = 0;
       try {
         for (;;) {
           activity.heartbeat();
+          polls += 1;
           const job = await withRunTx(db, env, async (trx) => {
             // A lease that ran out: leased again by the pool, or expired after the third lease.
             await sql`UPDATE pool_jobs SET status = 'expired', lease_expires_at = NULL,
@@ -1807,6 +1809,12 @@ export function createActivities(deps: Deps) {
               .select(['passed_over_version', 'operation', 'needs'])
               .where('id', '=', jobId)
               .executeTakeFirstOrThrow();
+            // ADR-0196: when this wait noticed the finished job (once per job; the database's
+            // clock), and how many poll transactions it took.
+            if (row.status !== 'queued' && row.status !== 'leased')
+              await sql`SELECT auth.pool_job_observed(${jobId}::uuid, 'observed', ${polls}::int, NULL)`.execute(
+                trx,
+              );
             if (row.status === 'cancelled') {
               const r = await runRow(trx, env);
               return { ...row, cancelRequested: r.cancel_requested_at !== null };
@@ -1999,8 +2007,18 @@ export function createActivities(deps: Deps) {
               );
           }
           if (job.status !== 'queued') queuedSince = Date.now();
-          else if (Date.now() - queuedSince > pickupSeconds * 1000)
+          else if (Date.now() - queuedSince > pickupSeconds * 1000) {
+            // ADR-0196: the pickup timeout as a phase of the job, before it is cancelled.
+            const detail = job.passed_over_version ? 'passed_over' : 'no_worker';
+            await withRunTx(db, env, (trx) =>
+              sql`SELECT auth.pool_job_observed(${jobId}::uuid, 'pickup_timeout', ${polls}::int, ${detail})`.execute(
+                trx,
+              ),
+            ).catch((e: unknown) =>
+              deps.log.warn({ err: e, runId: env.runId }, 'pool pickup timeout not recorded'),
+            );
             throw poolPickupFailure(job, pickupSeconds);
+          }
           // Rejects with CancelledFailure when the workflow is cancelled (delivered by heartbeat).
           await activity.sleep(500);
         }
