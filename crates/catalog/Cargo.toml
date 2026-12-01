@@ -13,3 +13,4 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 hex = "0.4"
 ring = "0.17"
+jsonschema = { version = "=0.60.2", default-features = false }

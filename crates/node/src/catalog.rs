@@ -48,3 +48,8 @@ pub fn diff_catalog_events(baseline: String, candidate: String, asyncapi: bool) 
 pub fn check_async_api(doc: String) -> Result<String> {
     Ok(aicos_catalog::asyncapi::validate(&parse(&doc)?).to_string())
 }
+
+#[napi]
+pub fn check_open_api(doc: String) -> Result<Option<String>> {
+    Ok(aicos_catalog::openapi::check(&parse(&doc)?).map(|check| check.to_string()))
+}

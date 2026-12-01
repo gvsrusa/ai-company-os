@@ -52,6 +52,7 @@ interface QueuePosition {
 export function catalogEventOperations(doc: string): string;
 export function diffCatalogEvents(baseline: string, candidate: string, asyncapi: boolean): string;
 export function diffOpenApi(baseline: string, candidate: string): string;
+export function checkOpenApi(doc: string): string | null;
 export function checkAsyncApi(doc: string): string;
 export function checkEventSchema(doc: string): string;
 export function schemaStructureIssues(doc: string): string;

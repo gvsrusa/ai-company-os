@@ -1,5 +1,6 @@
 import { validate } from '@readme/openapi-parser';
-import { preflight } from './json-pointer.js';
+import { checkOpenApi } from '@aicos/backend-native';
+import { exceedsNesting, MAX_NESTING } from './json-pointer.js';
 
 export interface ContractOperation {
   method: string;
@@ -27,8 +28,10 @@ export async function validateOpenApi(doc: unknown): Promise<ContractCheck> {
   if (typeof d.openapi !== 'string' || !/^3\.(0|1)\.\d+$/.test(d.openapi)) {
     return { ok: false, errors: ['only OpenAPI 3.0.x and 3.1.x documents are supported'] };
   }
-  const errors = preflight(doc, false);
-  if (errors.length) return { ok: false, errors };
+  if (exceedsNesting(doc))
+    return { ok: false, errors: [`contract is nested deeper than ${MAX_NESTING} levels`] };
+  const checked = checkOpenApi(JSON.stringify(doc));
+  if (checked) return JSON.parse(checked) as ContractCheck;
 
   let result: { valid: boolean; errors?: { message: string }[] };
   try {

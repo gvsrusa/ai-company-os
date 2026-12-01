@@ -30,7 +30,9 @@ Rust compares OpenAPI, AsyncAPI and JSON Schema event contracts for compatibilit
 
 Rust runs manual company reconciliation, compares registered source files with their published contracts, refreshes stale provider observations and records drift, knowledge changes and the run receipt. The manual endpoint and the existing scheduler share finding fingerprints and serialize updates to the same company's findings. Five integration suites passed 45 tests, including a race between the Rust and NestJS endpoints on the same newly detected discrepancy.
 
-Rust validates AsyncAPI 2.0–2.6 and 3.0 documents submitted for publication or impact analysis. Its results matched the previous validator on 1,260 valid and malformed JSON inputs. The catalog unit suite passed 62 tests and six publication and impact integration suites passed 46 tests. OpenAPI publication still uses the TypeScript parser.
+Rust validates AsyncAPI 2.0–2.6 and 3.0 documents submitted for publication or impact analysis. Its results matched the previous validator on 1,260 valid and malformed JSON inputs. The catalog unit suite passed 62 tests and six publication and impact integration suites passed 46 tests.
+
+Rust can validate OpenAPI 3.0 and 3.1 contracts using the same pinned schemas as the existing parser. It checks operations, parameters and response schemas after resolving ordinary local references within a bounded copy. The current entry point uses the existing parser for error code frames, recursive or scoped references, server definitions, security schemes and inconclusive checks. Of 802 comparison cases, Rust handled 279 with identical results and delegated 523. Eight catalog, publication and impact suites passed 79 integration tests.
 
 The four remaining HTTP routes publish an interface version, run a pull request impact check, propose an interface change and simulate an interface change. Cutover also requires the worker and workflow execution paths, scheduled jobs and production entry points listed below. The ten post-migration runs start once the application runs on that backend.
 

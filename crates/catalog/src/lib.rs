@@ -4,6 +4,7 @@ pub mod diff;
 pub mod document;
 pub mod event_schema;
 pub mod events;
+pub mod openapi;
 
 pub fn digest(doc: &serde_json::Value) -> String {
     let canonical = aicos_js_json::stringify::canonical(doc);

@@ -58,6 +58,7 @@ export const {
   catalogEventOperations,
   diffCatalogEvents,
   diffOpenApi,
+  checkOpenApi,
   checkAsyncApi,
   checkEventSchema,
   schemaStructureIssues,
