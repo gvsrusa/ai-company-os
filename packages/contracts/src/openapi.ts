@@ -11,6 +11,7 @@ import {
 } from './project-next-task.js';
 import { TaskCoordinator, TaskCoordinatorUpdate } from './task-coordinator.js';
 import { CompanyAdmission, CompanyAdmissionUpdate } from './company-admission.js';
+import { RunReviewCreate, RunReviewList } from './run-reviews.js';
 import { RunnableBlockers, RunnableBlockersQuery } from './runnable-blockers.js';
 import { RunFileStart } from './file-start.js';
 import { FileStartAttempts, FileStartAttemptsQuery } from './file-start-attempts.js';
@@ -736,6 +737,9 @@ export const API_ROUTES = [
   // ADR-0194: pause or resume new task runs for one company (compare-and-set on generation).
   ['get', '/v1/companies/:companyId/admission'],
   ['put', '/v1/companies/:companyId/admission'],
+  // ADR-0197: independent read-only review of a finished run.
+  ['get', '/v1/agent-runs/:runId/reviews'],
+  ['post', '/v1/agent-runs/:runId/reviews'],
   ['get', '/v1/tenants/:tenantId/reviewer-candidates'],
   ['get', '/v1/tasks/:taskId/reviewer-assignment'],
   ['get', '/v1/tasks/:taskId/review-questions'],
@@ -1810,6 +1814,24 @@ export function buildOpenApi(): OpenApiDocument {
         }),
       },
       '/v1/agent-runs/{runId}': { get: tenantGet({ runId: Uuid }, AgentRun) },
+      // ADR-0197: an independent, read-only review of a finished run's published change.
+      '/v1/agent-runs/{runId}/reviews': {
+        get: tenantGet({ runId: Uuid }, RunReviewList),
+        post: op({
+          requestParams: {
+            path: z.object({ runId: Uuid }),
+            header: tenantHeader.extend(idempotencyHeader.shape),
+          },
+          requestBody: json(RunReviewCreate),
+          responses: {
+            '202': { description: 'Review run queued and dispatched', ...json(AgentRun) },
+            ...errors,
+            '409': problem(
+              'No published change, same AI employee (`reviewer_not_independent`), review in progress (`review_in_progress`), company paused or reviewer cannot run (`review_unavailable`)',
+            ),
+          },
+        }),
+      },
       '/v1/agent-runs/{runId}/events': {
         get: tenantGet(
           { runId: Uuid },

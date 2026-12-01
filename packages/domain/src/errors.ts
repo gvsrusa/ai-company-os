@@ -88,6 +88,12 @@ export const ERROR_CODES = {
   company_paused: 409,
   /** ADR-0194: the company is already in the requested admission state; nothing was recorded. */
   admission_unchanged: 409,
+  /** ADR-0197: the run cannot be reviewed now (no published change, a review, or the reviewer cannot run). */
+  review_unavailable: 409,
+  /** ADR-0197: the reviewer is the AI employee that made the change. */
+  reviewer_not_independent: 409,
+  /** ADR-0197: a review of this run is already queued or running. */
+  review_in_progress: 409,
   /** "Repository change required" was asked for a run that cannot change a repository: its task
    * has no repository or the employee holds no workspace write tool (ADR-0179). */
   repository_change_unavailable: 409,

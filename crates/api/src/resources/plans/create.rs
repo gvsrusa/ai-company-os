@@ -223,6 +223,7 @@ async fn insert(
     let o = &snapshot.objective;
     let a = &snapshot.agent;
     let company: &str = o.try_get("company_id")?;
+    crate::resources::company_admission::require_open(&mut ctx.tx, company).await?;
     let version: i32 = o.try_get("version")?;
     let pool: Option<&str> = a.try_get("worker_pool_id")?;
     let selected=sqlx::query("SELECT id::text, key, status FROM requirements WHERE project_id=$1::text::uuid AND id=ANY($2::text[]::uuid[]) ORDER BY id FOR SHARE")

@@ -55,6 +55,46 @@ fn event(input: &Value, outcome: &str, reason: Option<&str>, output: Option<&str
     p
 }
 
+/// ADR-0197: a reviewer's final answer as findings, or why it is not in the required format.
+pub(super) fn findings(output: &str) -> Result<Vec<Value>, String> {
+    let body = output.trim();
+    let body = body
+        .strip_prefix("```json")
+        .or_else(|| body.strip_prefix("```"))
+        .and_then(|b| b.strip_suffix("```"))
+        .unwrap_or(body)
+        .trim();
+    let v: Value =
+        serde_json::from_str(body).map_err(|_| "the answer is not a JSON object".to_owned())?;
+    let items = v
+        .get("findings")
+        .and_then(Value::as_array)
+        .ok_or("the answer has no findings list")?;
+    if items.len() > 50 {
+        return Err("the answer has more than 50 findings".into());
+    }
+    let text = |f: &Value, k: &str, max: usize| -> Result<Option<String>, String> {
+        match f.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) if s.trim().is_empty() => Ok(None),
+            Some(Value::String(s)) => Ok(Some(clip(s.trim(), max))),
+            _ => Err(format!("finding field {k} is not text")),
+        }
+    };
+    items
+        .iter()
+        .map(|f| {
+            let severity = f["severity"].as_str().filter(|s| matches!(*s, "high" | "medium" | "low")).ok_or("a finding has no severity of high, medium or low")?;
+            let message = text(f, "message", 2000)?.ok_or("a finding has no message")?;
+            let line = match &f["line"] {
+                Value::Null => None,
+                v => Some(v.as_i64().filter(|n| *n > 0 && *n <= i64::from(i32::MAX)).ok_or("a finding line is not a positive integer")?),
+            };
+            Ok(json!({"severity":severity,"path":text(f,"path",1024)?,"line":line,"criterion":text(f,"criterion",500)?,"message":message}))
+        })
+        .collect()
+}
+
 impl RunActivities {
     pub(super) async fn finish(&self, input: Value) -> Result<(), ActivityError> {
         let scope = self.envelope(input["token"].as_str().unwrap_or(""))?;
@@ -122,12 +162,42 @@ impl RunActivities {
         });
         let reason = override_reason.as_deref().or(reason);
         let output = input["output"].as_str().filter(|v| !v.is_empty());
+        let review: bool = sqlx::query_scalar(
+            "SELECT review_of_run_id IS NOT NULL FROM agent_runs WHERE id=$1::text::uuid",
+        )
+        .bind(&scope.run_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let mut unparseable = None;
+        let mut found = vec![];
+        if review && outcome == "completed_unverified" {
+            match findings(output.unwrap_or("")) {
+                Ok(f) => found = f,
+                Err(why) => {
+                    unparseable = Some(format!(
+                        "review_unparseable: {why}; no findings were recorded"
+                    ))
+                }
+            }
+        }
+        let (state, outcome, event_type, reason) = match &unparseable {
+            Some(why) => ("failed", "failed", "RUN_FAILED", Some(why.as_str())),
+            None => (state, outcome, event_type, reason),
+        };
         let changed=sqlx::query("UPDATE agent_runs SET state=$2,outcome=$3,failure_reason=$4,ended_at=now(),usage=$5::text::jsonb,output=$6 WHERE id=$1::text::uuid AND state IN ('queued','running')").bind(&scope.run_id).bind(state).bind(outcome).bind(reason.filter(|v|!v.is_empty()).map(|v|clip(v,2000))).bind(input["usage"].to_string()).bind(output.map(|v|clip(v,20000))).execute(&mut *tx).await?;
         if changed.rows_affected() == 0 {
             tx.commit().await?;
             return Ok(());
         }
+        for (i, f) in found.iter().enumerate() {
+            sqlx::query("INSERT INTO run_review_findings(tenant_id,company_id,run_id,ordinal,severity,path,line,criterion,message) VALUES($1::text::uuid,$2::text::uuid,$3::text::uuid,$4,$5,$6,$7,$8,$9)")
+                .bind(&scope.tenant_id).bind(company).bind(&scope.run_id).bind(i as i32).bind(f["severity"].as_str()).bind(f["path"].as_str())
+                .bind(f["line"].as_i64().map(|n| n as i32)).bind(f["criterion"].as_str()).bind(f["message"].as_str()).execute(&mut *tx).await?;
+        }
         let mut payload = event(&input, outcome, reason, output);
+        if review && unparseable.is_none() && outcome == "completed_unverified" {
+            payload["reviewFindings"] = json!(found.len());
+        }
         if outcome == "failed"
             && let Some(decision) = input.get("decidedBy")
             && let (Some(kind), Some(dec_seq)) = (
@@ -151,5 +221,30 @@ impl RunActivities {
         sqlx::query("INSERT INTO outbox_events(tenant_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload) VALUES($1::text::uuid,'AgentRunFinished','agent_run',$2::text::uuid,1,$3::text::jsonb)").bind(&scope.tenant_id).bind(&scope.run_id).bind(json!({"runId":scope.run_id,"taskId":task,"outcome":outcome,"correlationId":correlation}).to_string()).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::findings;
+
+    #[test]
+    fn findings_accept_the_documented_shape_and_refuse_anything_else() {
+        assert_eq!(findings(r#"{"findings":[]}"#).unwrap().len(), 0);
+        let f = findings("```json\n{\"findings\":[{\"severity\":\"high\",\"path\":\"src/a.js\",\"line\":3,\"criterion\":null,\"message\":\" off by one \"}]}\n```").unwrap();
+        assert_eq!(f[0]["path"], "src/a.js");
+        assert_eq!(f[0]["line"], 3);
+        assert_eq!(f[0]["message"], "off by one");
+        assert!(f[0]["criterion"].is_null());
+        assert!(findings("Looks good to me").is_err());
+        assert!(findings(r#"{"findings":[{"severity":"critical","message":"x"}]}"#).is_err());
+        assert!(findings(r#"{"findings":[{"severity":"low","message":""}]}"#).is_err());
+        assert!(findings(r#"{"findings":[{"severity":"low","message":"x","line":0}]}"#).is_err());
+        assert!(findings(r#"{"findings":[{"severity":"low","message":"x","path":7}]}"#).is_err());
+        let many = format!(
+            r#"{{"findings":[{}]}}"#,
+            vec![r#"{"severity":"low","message":"x"}"#; 51].join(",")
+        );
+        assert!(findings(&many).is_err());
     }
 }

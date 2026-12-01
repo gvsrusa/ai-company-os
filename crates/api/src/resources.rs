@@ -46,6 +46,7 @@ pub mod repositories;
 pub mod required_checks;
 pub mod requirements;
 pub mod review_questions;
+pub mod run_reviews;
 pub mod runs;
 pub mod runtime_config;
 pub mod search;

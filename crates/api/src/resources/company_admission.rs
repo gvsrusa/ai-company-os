@@ -23,16 +23,19 @@ pub fn router() -> Router<App> {
 }
 
 /// What a pause refuses, and what it leaves running. Shown verbatim beside the control.
-const COVERED: [&str; 3] = [
+const COVERED: [&str; 6] = [
     "Starting a task run from a task page or the API",
     "Launching a plan's ready tasks",
     "Runs authorized in advance that would start when their dependencies clear (they fail and need authorizing again after a resume)",
+    "Running work at its next model call, tool call or publication (the run ends as failed)",
+    "New plan drafts and baseline test checks",
+    "Executing approved actions an AI employee asked for",
 ];
 const NOT_COVERED: [&str; 4] = [
-    "Runs already queued or running keep going; cancel them individually",
-    "Plan drafting by the planner",
-    "Approved actions that execute later",
-    "Baseline test checks",
+    "A model call or provider action already sent before the pause finishes and keeps its record",
+    "A plan draft already being written and a baseline check already queued",
+    "Approved actions a person asked for",
+    "Reading, alerts and reconciliation",
 ];
 
 /// Called by every task-run admission before it inserts a run. Locks the company row FOR SHARE

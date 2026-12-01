@@ -15,7 +15,7 @@ import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { startRustApi, type RustTestApi } from '../support/native-api.js';
 import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
-import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runtime.js';
+import { ScriptedModel, startTestWorker, waitForRun, type TestWorker } from '../support/runtime.js';
 
 /**
  * ADR-0194: pausing admission of new task runs for one company. A direct start, a plan launch and
@@ -46,7 +46,19 @@ const PLAN = JSON.stringify({
     { key: 'api', title: 'Build the orders API', dependsOn: ['schema'] },
   ],
 });
-const model = new ScriptedModel(() => ({ content: PLAN, promptTokens: 10, completionTokens: 10 }));
+let mode: 'plan' | 'slow-tool' = 'plan';
+const model = new ScriptedModel((_s, messages) =>
+  mode === 'plan'
+    ? { content: PLAN, promptTokens: 10, completionTokens: 10 }
+    : (messages as { role: string }[]).every((m) => m.role !== 'assistant')
+      ? {
+          toolCalls: [{ id: 'td', name: 'task_details', arguments: {} }],
+          promptTokens: 10,
+          completionTokens: 10,
+          delayMs: 4000,
+        }
+      : { content: 'done', promptTokens: 10, completionTokens: 10 },
+);
 const taskQueue = `test-admission-${randomUUID()}`;
 const ifm = (v: number | string) => ({ ...h, 'If-Match': `"${v}"` });
 const path = (company = p.company) => `/v1/companies/${company}/admission`;
@@ -56,6 +68,13 @@ const decide = (paused: boolean, v: number, who = alice, company = p.company) =>
   who.put(path(company), { paused, reason: paused ? 'Investigating spend' : 'Resolved' }, ifm(v));
 const q = async <T extends Record<string, unknown>>(text: string, values: unknown[] = []) =>
   (await db.su.query<T & pg.QueryResultRow>(text, values)).rows;
+const modelEvents = async (runId: string, type: string) =>
+  (
+    await q<{ n: number }>(
+      'SELECT count(*)::int AS n FROM run_events WHERE run_id = $1 AND type = $2',
+      [runId, type],
+    )
+  )[0]!.n;
 const runsOf = async (taskId: string) =>
   q<{ id: string }>('SELECT id FROM agent_runs WHERE task_id = $1', [taskId]);
 
@@ -178,7 +197,8 @@ describe('company admission (ADR-0194)', () => {
     const a = await read();
     expect(a).toMatchObject({ generation: 0, paused: false, reason: null, history: [] });
     expect(a.covers.join(' ')).toMatch(/plan/);
-    expect(a.doesNotCover.join(' ')).toMatch(/already queued or running/);
+    expect(a.doesNotCover.join(' ')).toMatch(/already sent/);
+    expect(a.covers.join(' ')).toMatch(/Running work at its next/);
     expect(a.changePermitted).toBe(true);
     expect((await read(carol)).changePermitted).toBe(false);
     expect((await read(dave)).changePermitted).toBe(false);
@@ -362,6 +382,51 @@ describe('company admission (ADR-0194)', () => {
     expect(await runsOf(taskId)).toEqual([]);
     await decide(false, v + 1).expect(200);
   });
+
+  it('a pause stops running work at its next effect and refuses plan drafting; earlier receipts stay', async () => {
+    mode = 'slow-tool';
+    try {
+      const taskId = await task('Running when paused');
+      const run = (await start(taskId).expect(202)).body as { id: string };
+      // The first model call is authorized, then takes a while; pause while it runs.
+      await waitForRun(alice, tenant, run.id, (r) => r.state === 'running', 30_000);
+      const until = Date.now() + 20_000;
+      while ((await modelEvents(run.id, 'MODEL_REQUESTED')) === 0) {
+        if (Date.now() > until) throw new Error('no model reservation');
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      const v = (await read()).generation;
+      await decide(true, v).expect(200);
+      const done = await waitForRun(
+        alice,
+        tenant,
+        run.id,
+        (r) => !['queued', 'running'].includes(r.state),
+        60_000,
+      );
+      expect(done.state).toBe('failed');
+      const [r] = await q<{ failure_reason: string }>(
+        'SELECT failure_reason FROM agent_runs WHERE id = $1',
+        [run.id],
+      );
+      expect(r!.failure_reason).toMatch(/company_paused/);
+      // The model call authorized before the pause kept its receipt; the tool after it never ran.
+      expect(await modelEvents(run.id, 'MODEL_COMPLETED')).toBe(1);
+      expect(
+        await q(`SELECT 1 FROM run_events WHERE run_id = $1 AND type = 'TOOL_SUCCEEDED'`, [run.id]),
+      ).toEqual([]);
+      // Planning is refused while paused.
+      const plan = await alice.post(
+        `/v1/objectives/${objective.id}/plan-drafts`,
+        { projectId: p.commerceProject, agentId: ids.planner },
+        h,
+      );
+      expect([plan.status, plan.body.code]).toEqual([409, 'company_paused']);
+      await decide(false, v + 1).expect(200);
+    } finally {
+      mode = 'plan';
+    }
+  }, 120_000);
 
   it('decisions are append-only and only the next generation is accepted', async () => {
     const v = (await read()).generation;

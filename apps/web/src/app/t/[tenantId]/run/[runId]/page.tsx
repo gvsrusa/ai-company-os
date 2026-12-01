@@ -18,6 +18,7 @@ import {
   RunReviewFeedback,
   type ReviewFeedback,
 } from '@aicos/contracts';
+import { RunReviews } from './run-reviews';
 import type { z } from 'zod';
 import { personLabel } from '@/components/person';
 import { TriangleAlert } from 'lucide-react';
@@ -969,6 +970,13 @@ export default async function RunInspector({
             </Table>
           </Section>
         )}
+
+        <RunReviews
+          tenantId={tenantId}
+          run={run}
+          companyId={project.ok ? project.data.companyId : null}
+          write={write}
+        />
 
         <Section id="events-h" title="What happened" className="md:col-span-2">
           <Table>

@@ -64,6 +64,7 @@ async fn insert(
     s: &Selection,
     info: &repositories::Info,
 ) -> Result<Value, Problem> {
+    crate::resources::company_admission::require_open(tx, &s.company).await?;
     let key:String=sqlx::query_scalar("INSERT INTO repository_baseline_checks(tenant_id,company_id,project_id,task_id,agent_id,repository_id,connection_id,owner_name,repo_name,default_branch,commit_sha,runner_image,execution,worker_pool_id,requested_by) VALUES($1::text::uuid,$2::text::uuid,$3::text::uuid,$4::text::uuid,$5::text::uuid,$6::text::uuid,$7::text::uuid,$8,$9,$10,$11,$12,$13,$14::text::uuid,$15::text::uuid) RETURNING id::text")
         .bind(c.tenant).bind(&s.company).bind(&s.project).bind(&s.task).bind(&s.agent).bind(&s.repo).bind(&s.connection).bind(&s.owner).bind(&s.name).bind(&info.branch).bind(&info.head).bind(s.profile["image"].as_str().ok_or(Problem::Internal)?).bind(s.execution()).bind(&s.pool).bind(c.user).fetch_one(&mut **tx).await.map_err(|e|{
             if e.as_database_error().is_some_and(|e|e.is_unique_violation()){

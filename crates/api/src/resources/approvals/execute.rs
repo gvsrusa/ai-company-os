@@ -106,6 +106,16 @@ pub(in crate::resources) async fn execute(
             return Err(error);
         }
         let company: &str = row.try_get("company_id")?;
+        // ADR-0194/0198: an action an agent asked for does not execute while its company is paused.
+        let agent_originated: bool = sqlx::query_scalar(
+            "SELECT run_id IS NOT NULL FROM approval_requests WHERE id=$1::text::uuid",
+        )
+        .bind(key)
+        .fetch_one(&mut *ctx.tx)
+        .await?;
+        if agent_originated {
+            crate::resources::company_admission::require_open(&mut ctx.tx, company).await?;
+        }
         let action: &str = row.try_get("action")?;
         let version: i32 = row.try_get("policy_version")?;
         let required: i32 = row.try_get("required_approvals")?;
