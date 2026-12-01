@@ -2,13 +2,13 @@ use crate::{
     client::{Job, Platform, capped, deadline_header},
     reports::Reports,
 };
-use aicos_worker_execution::{Executor, Mutations};
+use aicos_worker_execution::{Executor, JobError, Mutations};
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 use tokio::{
-    task::JoinSet,
+    task::{JoinHandle, JoinSet},
     time::{Instant, sleep, sleep_until},
 };
 use tokio_util::sync::CancellationToken;
@@ -20,6 +20,8 @@ pub struct Worker {
     pub reports: Reports,
     pub leasing: CancellationToken,
     pub stop: CancellationToken,
+    /// 20 seconds in production; shortened only by tests.
+    pub renew_every: Duration,
 }
 
 #[derive(Deserialize)]
@@ -69,6 +71,30 @@ impl Worker {
         )
     }
     async fn work(&self, mut job: Job, sent: Instant, date: Option<String>) -> Result<()> {
+        let execution = self.executor.clone();
+        let input = std::mem::take(&mut job.input);
+        let kind = job.kind.clone();
+        self.supervise(job, sent, date, move |signal, issued| {
+            tokio::spawn(async move {
+                execution
+                    .execute(&kind, Value::Object(input), &signal, &issued)
+                    .await
+            })
+        })
+        .await
+    }
+    /// Runs one leased job until it finishes or the claim ends. Execution starts only while the
+    /// lease is valid and is cancelled when the claim ends.
+    async fn supervise<F>(
+        &self,
+        job: Job,
+        sent: Instant,
+        date: Option<String>,
+        start: F,
+    ) -> Result<()>
+    where
+        F: FnOnce(CancellationToken, Mutations) -> JoinHandle<Result<Value, JobError>>,
+    {
         let mut expiry = job.lease_expires_at.clone();
         let mut deadline = deadline_header(sent, &expiry, date.as_deref()).unwrap_or(sent);
         let mutations = Mutations::default();
@@ -78,16 +104,9 @@ impl Worker {
             return Ok(());
         }
         let cancel = CancellationToken::new();
-        let execution = self.executor.clone();
-        let input = std::mem::take(&mut job.input);
-        let (signal, kind, issued) = (cancel.clone(), job.kind.clone(), mutations.clone());
-        let mut task = tokio::spawn(async move {
-            execution
-                .execute(&kind, Value::Object(input), &signal, &issued)
-                .await
-        });
+        let mut task = start(cancel.clone(), mutations.clone());
         let mut renewals = JoinSet::new();
-        let every = Duration::from_secs(20);
+        let every = self.renew_every;
         let mut timer = tokio::time::interval_at(Instant::now() + every, every);
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let stopped = loop {
@@ -144,3 +163,7 @@ impl Worker {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "worker_tests.rs"]
+mod tests;

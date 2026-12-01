@@ -81,6 +81,7 @@ async fn main() -> Result<()> {
         reports,
         leasing: leasing.clone(),
         stop: stop.clone(),
+        renew_every: Duration::from_secs(20),
     };
     let mut loops = JoinSet::new();
     for _ in 0..config.concurrency {
