@@ -129,6 +129,7 @@ async fn create(
         ));
     }
     let company: &str = t.try_get("company_id")?;
+    crate::resources::company_admission::require_open(&mut ctx.tx, company).await?;
     let agent = data["agentId"].as_str().ok_or(Problem::Internal)?;
     let a = readiness::employee(&mut ctx.tx, company, agent, true)
         .await?

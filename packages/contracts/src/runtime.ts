@@ -841,6 +841,8 @@ export const RUN_INTENT_FAILURES = [
    * of the employee's private pool with that feature). Nothing started.
    */
   'publish_gate_unavailable',
+  /** ADR-0194: the company paused new task runs before the dependencies cleared. Nothing started. */
+  'company_paused',
 ] as const;
 /**
  * A person's advance authorization for one employee to start one run on a task once its

@@ -10,6 +10,7 @@ pub mod catalog;
 mod change;
 pub mod changes;
 mod collation;
+pub mod company_admission;
 pub mod connections;
 pub mod contract_evidence;
 pub mod design_systems;

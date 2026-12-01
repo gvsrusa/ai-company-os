@@ -10,6 +10,7 @@ import {
   ProjectNextTaskUpdate,
 } from './project-next-task.js';
 import { TaskCoordinator, TaskCoordinatorUpdate } from './task-coordinator.js';
+import { CompanyAdmission, CompanyAdmissionUpdate } from './company-admission.js';
 import { RunnableBlockers, RunnableBlockersQuery } from './runnable-blockers.js';
 import { RunFileStart } from './file-start.js';
 import { FileStartAttempts, FileStartAttemptsQuery } from './file-start-attempts.js';
@@ -732,6 +733,9 @@ export const API_ROUTES = [
   // ADR-0192: a task's coordinator (compare-and-set on its own revision).
   ['get', '/v1/tasks/:taskId/coordinator'],
   ['put', '/v1/tasks/:taskId/coordinator'],
+  // ADR-0194: pause or resume new task runs for one company (compare-and-set on generation).
+  ['get', '/v1/companies/:companyId/admission'],
+  ['put', '/v1/companies/:companyId/admission'],
   ['get', '/v1/tenants/:tenantId/reviewer-candidates'],
   ['get', '/v1/tasks/:taskId/reviewer-assignment'],
   ['get', '/v1/tasks/:taskId/review-questions'],
@@ -1263,6 +1267,32 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/tasks/{taskId}/reviewer-assignment': {
         get: tenantGet({ taskId: Uuid }, ReviewerAssignment),
+      },
+      // ADR-0194: pause or resume admission of new task runs for one company.
+      '/v1/companies/{companyId}/admission': {
+        get: op({
+          requestParams: { path: z.object({ companyId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': { description: 'OK', headers: etag, ...json(CompanyAdmission) },
+            ...errors,
+          },
+        }),
+        put: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(CompanyAdmissionUpdate),
+          responses: {
+            '200': { description: 'Recorded', headers: etag, ...json(CompanyAdmission) },
+            ...errors,
+            '409': problem('The company is already in the requested state (`admission_unchanged`)'),
+            '412': problem(
+              'Someone changed the admission decision since it was read ("0" before any)',
+            ),
+            '428': problem('If-Match required'),
+          },
+        }),
       },
       // ADR-0192: who agreed to move the task forward; take responsibility or hand off.
       '/v1/tasks/{taskId}/coordinator': {

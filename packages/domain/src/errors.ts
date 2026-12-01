@@ -84,6 +84,10 @@ export const ERROR_CODES = {
    * repository or the employee holds no workspace tools (ADR-0122). */
   test_repair_unavailable: 409,
   publish_gate_unavailable: 409,
+  /** ADR-0194: the company paused new task runs; nothing started. */
+  company_paused: 409,
+  /** ADR-0194: the company is already in the requested admission state; nothing was recorded. */
+  admission_unchanged: 409,
   /** "Repository change required" was asked for a run that cannot change a repository: its task
    * has no repository or the employee holds no workspace write tool (ADR-0179). */
   repository_change_unavailable: 409,

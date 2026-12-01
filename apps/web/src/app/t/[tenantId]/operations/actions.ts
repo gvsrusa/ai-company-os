@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { revalidatePath } from 'next/cache';
 import {
+  CompanyAdmission,
   ProjectSpendLimit,
   ProjectSpendTarget,
   SpendReconciliation,
@@ -147,4 +148,42 @@ export async function reconcileHoldAction(
   revalidatePath(`/t/${tenantId}/p/${projectId}`);
   revalidatePath(`/t/${tenantId}/operations`);
   return { done: 'Settled from the provider’s usage record.' };
+}
+
+/** Pauses or resumes new task runs for one company (ADR-0194). */
+export async function setAdmissionAction(
+  tenantId: string,
+  companyId: string,
+  companyName: string,
+  generation: number,
+  paused: boolean,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const reason = text(fd, 'reason').trim();
+  if (!reason)
+    return {
+      fieldErrors: { reason: 'Give a reason; it is recorded with the decision.' },
+      values: { reason },
+      nextKey: randomUUID(),
+    };
+  const r = await api(
+    CompanyAdmission,
+    `/v1/companies/${encodeURIComponent(companyId)}/admission`,
+    {
+      method: 'PUT',
+      body: { paused, reason },
+      tenantId,
+      ifMatch: generation,
+      canWriteCookies: true,
+    },
+  );
+  if (!r.ok) return fromProblem(r.problem, { reason });
+  revalidatePath(`/t/${tenantId}/operations`);
+  return {
+    nextKey: randomUUID(),
+    done: paused
+      ? `Paused new task runs for ${companyName}. Work already admitted keeps going.`
+      : `New task runs are admitted again for ${companyName}.`,
+  };
 }

@@ -80,6 +80,7 @@ pub(in crate::resources) async fn released(
                             "source_unavailable"
                         }
                         "publish_gate_unavailable" => "publish_gate_unavailable",
+                        "company_paused" => "company_paused",
                         _ => "not_ready",
                     };
                     failure = Some((reason, detail.to_owned()));

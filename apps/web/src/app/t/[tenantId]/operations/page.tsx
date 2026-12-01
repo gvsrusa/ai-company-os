@@ -28,6 +28,7 @@ import { ActionForm } from '@/components/action-form';
 import { setSpendLimitAction, setSpendTargetAction } from './actions';
 import { monthLabel, recentMonths, spendStatus, usdInput } from './spend';
 import { DeliveryCostSection } from './delivery-cost';
+import { AdmissionSection } from './admission';
 import type { Metadata } from 'next';
 import type { z } from 'zod';
 
@@ -145,6 +146,7 @@ export default async function Operations({
 
       {ops && tab === 'health' && (
         <div className="grid items-start gap-5 md:grid-cols-2">
+          <AdmissionSection tenantId={tenantId} />
           <Section id="runs-h" title="Agent runs">
             {states.length === 0 ? (
               <p className="m-0 px-4 py-5 text-muted-foreground">No runs in this period.</p>
