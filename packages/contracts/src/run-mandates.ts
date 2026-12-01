@@ -1,6 +1,15 @@
 import { z } from 'zod';
 import { Timestamp, Uuid } from './common.js';
 
+export const RunMandateGrader = z
+  .object({
+    agentId: Uuid,
+    role: z.enum(['grader', 'adviser']),
+    shareMicros: z.number().int().positive(),
+  })
+  .strict()
+  .meta({ id: 'RunMandateGrader' });
+
 /**
  * ADR-0201: the terms a sponsor approves before an implementing run starts. The reviewer's share
  * is reserved out of the budget; the implementer may spend the rest.
@@ -13,6 +22,8 @@ export const RunMandateTerms = z
     budgetMicros: z.number().int().positive(),
     reviewShareMicros: z.number().int().min(0),
     expiresAt: Timestamp,
+    /** ADR-0206: up to three graders or advisers sharing the review pool. */
+    graders: z.array(RunMandateGrader).max(3).optional(),
   })
   .strict()
   .meta({ id: 'RunMandateTerms' });
@@ -21,7 +32,10 @@ export const RunMandateTerms = z
 export const RunMandatePreview = z
   .object({
     taskId: Uuid,
-    terms: RunMandateTerms.extend({ implementerBudgetMicros: z.number().int().min(0) }).strict(),
+    terms: RunMandateTerms.extend({
+      implementerBudgetMicros: z.number().int().min(0),
+      graders: z.array(RunMandateGrader),
+    }).strict(),
     summary: z
       .object({
         companyId: Uuid,
@@ -42,6 +56,8 @@ export const RunHandoff = z
     state: z.enum(['requested', 'started', 'refused']),
     childRunId: Uuid.nullable(),
     refusedReason: z.string().nullable(),
+    role: z.enum(['reviewer', 'grader', 'adviser']),
+    reservedMicros: z.number().int().nullable(),
     createdAt: Timestamp,
   })
   .strict()
@@ -71,6 +87,7 @@ export const RunMandate = z
         .strict(),
     ),
     handoffs: z.array(RunHandoff),
+    graders: z.array(RunMandateGrader),
     /** ADR-0205: expiry-only renewals, oldest first. */
     renewals: z.array(
       z

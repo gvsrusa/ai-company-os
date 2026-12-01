@@ -460,6 +460,61 @@ describe('mandates and the reviewer handoff (ADR-0201)', () => {
     expect(settled.handoffs[0]!.refusedReason).toMatch(/no longer an active AI employee/);
   }, 120_000);
 
+  it('fans out to graders within one shared review pool: the last allowance is reserved once', async () => {
+    const t = await task('Fan out');
+    const g1 = await agent('grader-one');
+    const g2 = await agent('adviser-two');
+    const graders = [
+      { agentId: g1, role: 'grader', shareMicros: 200_000 },
+      { agentId: g2, role: 'adviser', shareMicros: 200_000 },
+    ];
+    const preview = RunMandatePreview.parse(
+      (await alice.post(`/v1/tasks/${t}/mandates/preview`, terms({ graders }), h).expect(200)).body,
+    );
+    expect(preview.summary.lines.join(' ')).toMatch(/grader-one also reads it as a grader/);
+    expect(preview.summary.lines.join(' ')).toMatch(
+      /whoever starts after the pool runs out is refused/,
+    );
+    // A grader cannot be the implementer, appear twice, or ask for more than the pool.
+    for (const bad of [
+      [{ agentId: ids.builder, role: 'grader', shareMicros: 1 }],
+      [graders[0], graders[0]],
+      [{ agentId: g1, role: 'grader', shareMicros: 400_000 }],
+      [{ agentId: g1, role: 'boss', shareMicros: 1 }],
+    ])
+      await alice.post(`/v1/tasks/${t}/mandates/preview`, terms({ graders: bad }), h).expect(400);
+    const m = await approve(t, { graders });
+    expect(m.graders).toHaveLength(2);
+    const parent = AgentRun.parse((await startUnder(t, m.id).expect(202)).body);
+    answer = () => ({ content: '{"findings":[]}' });
+    await published(parent.id, t);
+    const settled = await handoffSettled(m.id);
+    expect(settled.handoffs).toHaveLength(3);
+    const by = Object.fromEntries(settled.handoffs.map((x) => [x.role, x]));
+    expect(by.reviewer).toMatchObject({ state: 'started' });
+    const started = settled.handoffs.filter((x) => x.state === 'started');
+    const refused = settled.handoffs.filter((x) => x.state === 'refused');
+    expect(started).toHaveLength(2);
+    expect(refused).toHaveLength(1);
+    expect(refused[0]!.refusedReason).toMatch(/review budget exhausted/);
+    const reserved = started.reduce((n, x) => n + (x.reservedMicros ?? 0), 0);
+    expect(reserved).toBeLessThanOrEqual(m.reviewShareMicros);
+    // Each child's cost limit is its reservation; every child is read-only.
+    for (const x of started) {
+      const [row] = await q<{ cap: string; review_of: string; tools: string[] }>(
+        `SELECT limits->>'maxCostMicros' AS cap, review_of_run_id::text AS review_of, effective_tools AS tools FROM agent_runs WHERE id = $1`,
+        [x.childRunId],
+      );
+      expect(row).toMatchObject({ cap: String(x.reservedMicros), review_of: parent.id });
+      expect(row!.tools.every((tool) => tool === 'task_details')).toBe(true);
+    }
+    // A second delivery creates nothing new.
+    await q('SELECT * FROM auth.claim_mandate_handoffs(20, 120)');
+    expect(
+      await q('SELECT id FROM run_handoffs WHERE parent_run_id = $1', [parent.id]),
+    ).toHaveLength(3);
+  }, 120_000);
+
   it('refuses expired, mismatched and foreign use; only the sponsor or an owner/admin revokes, with a fresh version', async () => {
     const t = await task('Refusals');
     const m = await approve(t);

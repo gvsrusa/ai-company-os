@@ -109,6 +109,45 @@ fn terms(req: &Request) -> Result<Value, Problem> {
             "The reviewer must be a different AI employee",
         ));
     }
+    let mut graders = vec![];
+    if let Some(list) = obj.get("graders") {
+        match list.as_array() {
+            Some(a) if a.len() <= 3 => {
+                for g in a {
+                    let agent = g
+                        .get("agentId")
+                        .and_then(Value::as_str)
+                        .filter(|s| valid_dto_uuid(s));
+                    let role = g
+                        .get("role")
+                        .and_then(Value::as_str)
+                        .filter(|r| matches!(*r, "grader" | "adviser"));
+                    let share = g
+                        .get("shareMicros")
+                        .and_then(Value::as_i64)
+                        .filter(|n| *n > 0 && *n <= share);
+                    let extra = g.as_object().is_some_and(|o| {
+                        o.keys()
+                            .any(|k| !matches!(k.as_str(), "agentId" | "role" | "shareMicros"))
+                    });
+                    match (agent, role, share, extra) {
+                        (Some(a), Some(r), Some(s), false)
+                            if Some(a) != obj.get("agentId").and_then(Value::as_str)
+                                && Some(a) != obj.get("reviewerAgentId").and_then(Value::as_str)
+                                && !graders.iter().any(|x: &Value| x["agentId"] == a) =>
+                        {
+                            graders.push(json!({"agentId":a,"role":r,"shareMicros":s}))
+                        }
+                        _ => errors.push(issue("graders", "Each grader or adviser is another AI employee with a share of at most the review pool")),
+                    }
+                }
+            }
+            _ => errors.push(issue("graders", "At most three graders or advisers")),
+        }
+        if !graders.is_empty() && !ops.iter().any(|o| o == "request_review") {
+            errors.push(issue("graders", "Graders and advisers need request_review"));
+        }
+    }
     input::check_keys(
         obj,
         &[
@@ -118,6 +157,7 @@ fn terms(req: &Request) -> Result<Value, Problem> {
             "budgetMicros",
             "reviewShareMicros",
             "expiresAt",
+            "graders",
         ],
         &mut errors,
     );
@@ -126,7 +166,7 @@ fn terms(req: &Request) -> Result<Value, Problem> {
     }
     Ok(
         json!({"agentId":obj["agentId"],"reviewerAgentId":obj["reviewerAgentId"],"permittedOperations":ops,
-        "budgetMicros":budget,"reviewShareMicros":share,"implementerBudgetMicros":budget-share,
+        "budgetMicros":budget,"reviewShareMicros":share,"implementerBudgetMicros":budget-share,"graders":graders,
         "expiresAt":expires.ok_or(Problem::Internal)?.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)}),
     )
 }
@@ -187,6 +227,44 @@ async fn explain(tx: &mut Tx, task: &str, t: &Value) -> Result<Value, Problem> {
     if review {
         lines.push(format!("When {agent} publishes a change, {reviewer} reviews it read-only with up to {}; {reviewer} cannot change, test or publish anything.", usd(t["reviewShareMicros"].as_i64().unwrap_or(0))));
     }
+    for g in t["graders"].as_array().into_iter().flatten() {
+        let name: Option<(String, String)> = sqlx::query_as(
+            "SELECT a.name, a.status FROM agents a JOIN tasks tk ON tk.company_id=a.company_id WHERE tk.id=$1::text::uuid AND a.id=$2::text::uuid",
+        )
+        .bind(task)
+        .bind(g["agentId"].as_str())
+        .fetch_optional(&mut **tx)
+        .await?;
+        let Some((name, status)) = name else {
+            return Err(Problem::MissingDetail(
+                "Every grader or adviser must belong to this task's company.",
+            ));
+        };
+        if status != "active" {
+            return Err(Problem::CodedConflict(
+                "mandate_unavailable",
+                format!(
+                    "{name} is not active, so it cannot work under a mandate; nothing was recorded."
+                ),
+                None,
+            ));
+        }
+        lines.push(format!(
+            "{name} also reads it as {} {} with up to {} of the review pool, if that much is left when it starts.",
+            if g["role"] == "grader" { "a" } else { "an" },
+            g["role"].as_str().unwrap_or(""),
+            usd(g["shareMicros"].as_i64().unwrap_or(0))
+        ));
+    }
+    let asked: i64 = t["graders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|g| g["shareMicros"].as_i64())
+        .sum();
+    if asked >= t["reviewShareMicros"].as_i64().unwrap_or(0) && asked > 0 {
+        lines.push("Graders and advisers together ask for at least the whole review pool: the reviewer keeps a minimal share, and whoever starts after the pool runs out is refused.".into());
+    }
     let until = t["expiresAt"]
         .as_str()
         .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
@@ -242,13 +320,17 @@ async fn view(tx: &mut Tx, mandate: &str) -> Result<Value, Problem> {
         .bind(mandate).fetch_all(&mut **tx).await?
         .iter().map(|r| Ok(json!({"runId":r.try_get::<&str,_>("id")?,"state":r.try_get::<&str,_>("state")?,"role":if r.try_get::<bool,_>("review")? {"reviewer"} else {"implementer"}})))
         .collect::<Result<Vec<_>, Problem>>()?;
-    let handoffs = sqlx::query(r#"SELECT id::text, parent_run_id::text, request_id::text, state, child_run_id::text, refused_reason,
+    let handoffs = sqlx::query(r#"SELECT id::text, parent_run_id::text, request_id::text, state, child_run_id::text, refused_reason, role, reserved_micros,
             to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at
           FROM run_handoffs WHERE mandate_id=$1::text::uuid ORDER BY created_at"#)
         .bind(mandate).fetch_all(&mut **tx).await?
         .iter().map(|h| Ok(json!({"id":h.try_get::<&str,_>("id")?,"parentRunId":h.try_get::<&str,_>("parent_run_id")?,"requestId":h.try_get::<&str,_>("request_id")?,
-            "state":h.try_get::<&str,_>("state")?,"childRunId":h.try_get::<Option<&str>,_>("child_run_id")?,"refusedReason":h.try_get::<Option<&str>,_>("refused_reason")?,
+            "state":h.try_get::<&str,_>("state")?,"childRunId":h.try_get::<Option<&str>,_>("child_run_id")?,"refusedReason":h.try_get::<Option<&str>,_>("refused_reason")?,"role":h.try_get::<&str,_>("role")?,"reservedMicros":h.try_get::<Option<i64>,_>("reserved_micros")?,
             "createdAt":h.try_get::<&str,_>("created_at")?})))
+        .collect::<Result<Vec<_>, Problem>>()?;
+    let recipients = sqlx::query("SELECT agent_id::text, role, requested_share_micros FROM run_mandate_recipients WHERE mandate_id=$1::text::uuid ORDER BY role, agent_id")
+        .bind(mandate).fetch_all(&mut **tx).await?
+        .iter().map(|r| Ok(json!({"agentId":r.try_get::<&str,_>("agent_id")?,"role":r.try_get::<&str,_>("role")?,"shareMicros":r.try_get::<i64,_>("requested_share_micros")?})))
         .collect::<Result<Vec<_>, Problem>>()?;
     let renewals = sqlx::query(r#"SELECT to_char(previous_expires_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS previous,
             to_char(expires_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS until, renewed_by::text,
@@ -271,7 +353,7 @@ async fn view(tx: &mut Tx, mandate: &str) -> Result<Value, Problem> {
         "permittedOperations":m.try_get::<Vec<String>,_>("permitted_operations")?,"budgetMicros":m.try_get::<i64,_>("budget_micros")?,
         "reviewShareMicros":m.try_get::<i64,_>("review_share_micros")?,"status":status,"revokedReason":m.try_get::<Option<&str>,_>("revoked_reason")?,
         "revokedAt":m.try_get::<Option<&str>,_>("revoked_at")?,"expiresAt":m.try_get::<&str,_>("expires_at")?,"createdAt":m.try_get::<&str,_>("created_at")?,
-        "version":m.try_get::<i32,_>("version")?,"runs":runs,"handoffs":handoffs,"renewals":renewals}),
+        "version":m.try_get::<i32,_>("version")?,"runs":runs,"handoffs":handoffs,"renewals":renewals,"graders":recipients}),
     )
 }
 
@@ -315,6 +397,12 @@ async fn create_inner(
                 .bind(serde_json::from_value::<Vec<String>>(t["permittedOperations"].clone()).map_err(|_| Problem::Internal)?)
                 .bind(t["budgetMicros"].as_i64()).bind(t["reviewShareMicros"].as_i64()).bind(t["expiresAt"].as_str())
                 .fetch_one(&mut *ctx.tx).await?;
+        for g in t["graders"].as_array().into_iter().flatten() {
+            sqlx::query("INSERT INTO run_mandate_recipients (tenant_id,company_id,mandate_id,agent_id,role,requested_share_micros)
+                    VALUES ($1::text::uuid,$2::text::uuid,$3::text::uuid,$4::text::uuid,$5,$6)")
+                    .bind(&ctx.tenant).bind(company).bind(&key).bind(g["agentId"].as_str()).bind(g["role"].as_str()).bind(g["shareMicros"].as_i64())
+                    .execute(&mut *ctx.tx).await?;
+        }
         Change {
             tenant: &ctx.tenant,
             user: &ctx.user,
@@ -670,10 +758,17 @@ pub(crate) async fn report(app: &App) -> Result<(usize, Vec<String>), Problem> {
 async fn one(app: &App, tenant: String, handoff: &str, claim: &str) -> Result<(), Problem> {
     let id = RequestId(uuid::Uuid::new_v4().to_string());
     let mut ctx = service_scope(app.db.begin().await?, tenant).await?;
-    let h = sqlx::query("SELECT h.parent_run_id::text, h.recipient_agent_id::text, h.request_id::text, m.id::text AS mandate, m.status,
+    // Serialize every child of the mandate on its row: reservations from the pool cannot overlap.
+    sqlx::query("SELECT 1 FROM run_mandates m JOIN run_handoffs h ON h.mandate_id=m.id WHERE h.id=$1::text::uuid FOR UPDATE OF m")
+        .bind(handoff)
+        .execute(&mut *ctx.tx)
+        .await?;
+    let h = sqlx::query("SELECT h.parent_run_id::text, h.recipient_agent_id::text, h.request_id::text, h.role, m.id::text AS mandate, m.status,
+            coalesce(h.requested_share_micros, m.review_share_micros) AS wanted,
+            (m.review_share_micros - coalesce((SELECT sum(x.reserved_micros) FROM run_handoffs x WHERE x.mandate_id=m.id AND x.state='started'),0))::bigint AS remaining,
             m.expires_at <= now() AS expired, m.review_share_micros, m.sponsor_id::text, m.company_id::text,
             EXISTS (SELECT 1 FROM memberships s WHERE s.tenant_id=m.tenant_id AND s.user_id=m.sponsor_id AND s.state='active' AND s.role IN ('owner','admin','member')) AS sponsor_ok,
-            EXISTS (SELECT 1 FROM agents a WHERE a.tenant_id=m.tenant_id AND a.id=m.reviewer_agent_id AND a.status='active') AS reviewer_ok
+            EXISTS (SELECT 1 FROM agents a WHERE a.tenant_id=m.tenant_id AND a.id=h.recipient_agent_id AND a.status='active') AS reviewer_ok
           FROM run_handoffs h JOIN run_mandates m ON m.id=h.mandate_id
          WHERE h.id=$1::text::uuid AND h.claim_token=$2::text::uuid AND h.state='requested' FOR UPDATE OF h")
         .bind(handoff).bind(claim).fetch_optional(&mut *ctx.tx).await?;
@@ -686,6 +781,12 @@ async fn one(app: &App, tenant: String, handoff: &str, claim: &str) -> Result<()
         Some("the sponsor can no longer start runs in this organization".to_owned())
     } else if !h.try_get::<bool, _>("reviewer_ok")? {
         Some("the named reviewer is no longer an active AI employee".to_owned())
+    } else if h.try_get::<i64, _>("remaining")? < h.try_get::<i64, _>("wanted")? {
+        Some(format!(
+            "review budget exhausted: {} micro-dollars left in the review pool, {} needed",
+            h.try_get::<i64, _>("remaining")?,
+            h.try_get::<i64, _>("wanted")?
+        ))
     } else {
         None
     };
@@ -698,7 +799,7 @@ async fn one(app: &App, tenant: String, handoff: &str, claim: &str) -> Result<()
                 .await?;
             let opts = run_reviews::Child {
                 mandate: h.try_get("mandate")?,
-                cost_cap: h.try_get("review_share_micros")?,
+                cost_cap: h.try_get("wanted")?,
                 initiated_by: h.try_get("sponsor_id")?,
             };
             match run_reviews::start_child(
@@ -728,8 +829,8 @@ async fn one(app: &App, tenant: String, handoff: &str, claim: &str) -> Result<()
     };
     let child = match &outcome {
         Ok(child) => {
-            sqlx::query("UPDATE run_handoffs SET state='started', child_run_id=$2::text::uuid, decided_at=now(), claim_token=NULL, claimed_until=NULL WHERE id=$1::text::uuid")
-                .bind(handoff).bind(child).execute(&mut *ctx.tx).await?;
+            sqlx::query("UPDATE run_handoffs SET state='started', child_run_id=$2::text::uuid, reserved_micros=$3, decided_at=now(), claim_token=NULL, claimed_until=NULL WHERE id=$1::text::uuid")
+                .bind(handoff).bind(child).bind(h.try_get::<i64, _>("wanted")?).execute(&mut *ctx.tx).await?;
             Some(child.clone())
         }
         Err(reason) => {
