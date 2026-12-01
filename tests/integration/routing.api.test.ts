@@ -121,8 +121,12 @@ async function agent(slug: string, modelRoutes: string[]): Promise<string> {
   return created.id;
 }
 
-async function run(agentId: string, repositoryId: string | null = null) {
-  const taskId = await readyTask(`Task ${randomUUID().slice(0, 8)}`, repositoryId);
+async function run(
+  agentId: string,
+  repositoryId: string | null = null,
+  taskTitle = `Task ${randomUUID().slice(0, 8)}`,
+) {
+  const taskId = await readyTask(taskTitle, repositoryId);
   const preview = await compareApiRead(
     rustAlice,
     alice,
@@ -729,7 +733,11 @@ describe.skipIf(!ollamaUp)("live: Ollama's OpenAI-compatible endpoint", () => {
   });
 
   it('falls back from a closed port to Ollama in a real run', { timeout: 300_000 }, async () => {
-    const r = await run(await agent('live-fallback', [ROUTES.down, ROUTES.local]));
+    const r = await run(
+      await agent('live-fallback', [ROUTES.down, ROUTES.local]),
+      null,
+      'Confirm availability by replying with the single word Ready. /no_think',
+    );
     const done = await finished(r.id, 280_000);
     const ev = await events(alice, h['X-Tenant-Id']!, r.id);
     expect(done.outcome, JSON.stringify(ev.slice(-3))).toBe('completed_unverified');
