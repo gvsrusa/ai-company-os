@@ -172,6 +172,15 @@ impl Jobs {
     pub(crate) fn start(app: &App) -> Result<Self> {
         let (stop, receiver) = watch::channel(false);
         let mut tasks = JoinSet::new();
+        // ADR-0200: trace export runs whenever a collector is configured; it only reads and
+        // settles the span outbox, so it is independent of the recovery jobs' switch.
+        if let Some(cfg) = crate::trace_export::Config::from_env()? {
+            tasks.spawn(crate::trace_export::run(
+                app.db.clone(),
+                cfg,
+                receiver.clone(),
+            ));
+        }
         if !enabled("AICOS_BACKGROUND_JOBS")? {
             return Ok(Self { stop, tasks });
         }

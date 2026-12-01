@@ -162,7 +162,35 @@ async fn scope(
                 .ok_or(Problem::TenantRequired)?,
         )?,
     };
-    member_scope(app, user, tenant, action).await
+    let mut ctx = member_scope(app, user, tenant, action).await?;
+    caller_trace_context(&mut ctx.tx, headers).await?;
+    Ok(ctx)
+}
+
+/// ADR-0200: a caller's `traceparent` and `X-Request-Id`, when well formed, are offered to the
+/// database as links/attributes on the spans this request's decisions produce. They never become a
+/// trace or span id and grant nothing; the database validates them again.
+async fn caller_trace_context(tx: &mut Tx, headers: &HeaderMap) -> Result<(), Problem> {
+    let traceparent = headers
+        .get("traceparent")
+        .and_then(|h| h.to_str().ok())
+        .filter(|v| crate::trace_export::valid_traceparent(v));
+    let request = headers
+        .get("x-request-id")
+        .and_then(|h| h.to_str().ok())
+        .and_then(parsed_uuid)
+        .map(|u| u.to_string());
+    if traceparent.is_none() && request.is_none() {
+        return Ok(());
+    }
+    sqlx::query(
+        "SELECT set_config('app.caller_traceparent',$1,true),set_config('app.caller_request_id',$2,true)",
+    )
+    .bind(traceparent.unwrap_or(""))
+    .bind(request.as_deref().unwrap_or(""))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 async fn member_scope(

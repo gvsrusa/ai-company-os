@@ -8,6 +8,7 @@ mod management;
 mod request;
 mod resources;
 mod tenants;
+mod trace_export;
 
 use aicos_api_core::RateLimiter;
 use anyhow::{Context, Result, ensure};
@@ -533,6 +534,7 @@ async fn main() -> Result<()> {
             "/v1/agent-runs/{run_id}/pool-timeline",
             get(resources::runs::pool_timeline),
         )
+        .route("/v1/agent-runs/{run_id}/trace", get(resources::runs::trace))
         .fallback(http::missing)
         .method_not_allowed_fallback(http::missing)
         .layer(middleware::from_fn(management::label));

@@ -7,6 +7,7 @@ mod files;
 mod leases;
 mod pool_timeline;
 pub(crate) mod publication;
+mod trace;
 
 use super::{TenantScope, scope, uuid_param};
 use crate::{
@@ -59,6 +60,25 @@ pub async fn pool_timeline(
         let run = uuid_param("runId", &run)?;
         visible_run(&mut ctx, &run).await?;
         let dto = pool_timeline::read(&mut ctx.tx, &ctx.tenant, &run).await?;
+        ctx.tx.commit().await?;
+        Ok(Entity(dto).into_response())
+    }
+    .await;
+    result.unwrap_or_else(|p: Problem| p.response(&id))
+}
+
+/// ADR-0200: the run's spans (and its review runs'), with observers and export state.
+pub async fn trace(
+    State(app): State<App>,
+    Extension(id): Extension<RequestId>,
+    Path(run): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let result = async {
+        let mut ctx = scope(&app, &headers, None, "run.read").await?;
+        let run = uuid_param("runId", &run)?;
+        visible_run(&mut ctx, &run).await?;
+        let dto = trace::read(&mut ctx.tx, &ctx.tenant, &run).await?;
         ctx.tx.commit().await?;
         Ok(Entity(dto).into_response())
     }

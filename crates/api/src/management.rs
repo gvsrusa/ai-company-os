@@ -206,6 +206,21 @@ async fn pool_phases(app: &App) -> Result<Vec<PoolPhaseRow>, sqlx::Error> {
         .collect()
 }
 
+/// ADR-0200: the trace export gap (pending spans, oldest age), across tenants, without ids.
+async fn trace_gap(app: &App) -> Result<(i64, i64, f64), sqlx::Error> {
+    let mut conn = app.acquire().await?;
+    let r = sqlx::query(
+        "SELECT pending, failing, coalesce(extract(epoch FROM clock_timestamp() - oldest_pending_at), 0)::float8 AS age FROM auth.trace_export_metrics()",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok((
+        r.try_get("pending")?,
+        r.try_get("failing")?,
+        r.try_get("age")?,
+    ))
+}
+
 fn reply(status: StatusCode, message: &str) -> Response {
     (
         status,
@@ -255,6 +270,18 @@ pub async fn serve(State(app): State<App>, req: Request) -> Response {
             let mut body = app.metrics.lock().expect("metrics lock").render();
             body.push_str(&render_gauges(Some(pool), ops));
             body.push_str(&render_pool_phases(phases.as_deref()));
+            let gap = timeout(Duration::from_secs(2), trace_gap(&app))
+                .await
+                .ok()
+                .and_then(Result::ok);
+            body.push_str(&crate::trace_export::render_metrics(
+                crate::trace_export::Config::from_env()
+                    .ok()
+                    .flatten()
+                    .is_some(),
+                gap,
+                crate::trace_export::gap_alert_seconds(),
+            ));
             (
                 [
                     (

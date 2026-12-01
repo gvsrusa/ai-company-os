@@ -50,6 +50,7 @@ import {
   WorkerPoolJobStopRecorded,
 } from './pool-attempts.js';
 import { RunPoolTimeline } from './pool-timeline.js';
+import { RunTrace } from './run-trace.js';
 import {
   FileWriteSearchPage,
   FileWriteSearchQuery,
@@ -605,6 +606,8 @@ export const API_ROUTES = [
   ['get', '/v1/agent-runs/:runId/lease-attempts'],
   // ADR-0196: the phases of the run's private pool jobs and who observed each.
   ['get', '/v1/agent-runs/:runId/pool-timeline'],
+  // ADR-0200: the run's spans from the durable trace outbox, with observers and export state.
+  ['get', '/v1/agent-runs/:runId/trace'],
   // ADR-0167: read-only check of what a terminal publication left on GitHub.
   ['get', '/v1/agent-runs/:runId/publication-checks'],
   ['post', '/v1/agent-runs/:runId/publication-checks'],
@@ -2082,6 +2085,9 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/agent-runs/{runId}/pool-timeline': {
         get: tenantGet({ runId: Uuid }, RunPoolTimeline),
+      },
+      '/v1/agent-runs/{runId}/trace': {
+        get: tenantGet({ runId: Uuid }, RunTrace),
       },
       '/v1/agent-runs/{runId}/publication-checks': {
         get: tenantGet({ runId: Uuid }, RunPublicationChecks),
