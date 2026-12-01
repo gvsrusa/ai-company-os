@@ -19,7 +19,9 @@ use axum::{
     http::StatusCode,
     routing::{patch, post},
 };
-pub(super) use start::{ProviderHead, Ready, mark_ready, released, settle, start_plan_task};
+pub(super) use start::{
+    ProviderHead, Ready, mark_ready, released, settle, start_followup, start_plan_task,
+};
 
 pub fn router() -> Router<App> {
     Router::new()

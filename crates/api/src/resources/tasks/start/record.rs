@@ -128,8 +128,13 @@ impl Run<'_> {
         common["agentId"] = json!(self.agent);
         common["feedbackTransitionId"] = json!(self.feedback);
         common["testRepair"] = json!(repair);
-        c.record(
+        // A mandate's follow-up is started by the tenant's service principal (ADR-0208).
+        let kind: String = sqlx::query_scalar("SELECT auth.current_user_kind()")
+            .fetch_one(&mut **tx)
+            .await?;
+        c.record_as(
             tx,
+            &kind,
             "agent_run.queued",
             "AgentRunQueued",
             common,

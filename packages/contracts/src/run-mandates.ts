@@ -18,7 +18,9 @@ export const RunMandateTerms = z
   .object({
     agentId: Uuid,
     reviewerAgentId: Uuid,
-    permittedOperations: z.array(z.enum(['implement', 'request_review'])).min(1),
+    permittedOperations: z
+      .array(z.enum(['implement', 'request_review', 'address_findings']))
+      .min(1),
     budgetMicros: z.number().int().positive(),
     reviewShareMicros: z.number().int().min(0),
     expiresAt: Timestamp,
@@ -72,7 +74,7 @@ export const RunMandate = z
     sponsorId: Uuid,
     agentId: Uuid,
     reviewerAgentId: Uuid,
-    permittedOperations: z.array(z.enum(['implement', 'request_review'])),
+    permittedOperations: z.array(z.enum(['implement', 'request_review', 'address_findings'])),
     budgetMicros: z.number().int(),
     reviewShareMicros: z.number().int(),
     status: z.enum(['active', 'revoked', 'expired']),
@@ -88,6 +90,17 @@ export const RunMandate = z
     ),
     handoffs: z.array(RunHandoff),
     graders: z.array(RunMandateGrader),
+    /** ADR-0208: the follow-up started (or refused) after reviews reported findings. */
+    wakes: z.array(
+      z
+        .object({
+          parentRunId: Uuid,
+          state: z.enum(['requested', 'started', 'refused']),
+          followupRunId: Uuid.nullable(),
+          refusedReason: z.string().nullable(),
+        })
+        .strict(),
+    ),
     /** ADR-0205: expiry-only renewals, oldest first. */
     renewals: z.array(
       z
@@ -117,7 +130,9 @@ export const RunMandateRenew = z
     expiresAt: Timestamp,
     agentId: Uuid.optional(),
     reviewerAgentId: Uuid.optional(),
-    permittedOperations: z.array(z.enum(['implement', 'request_review'])).optional(),
+    permittedOperations: z
+      .array(z.enum(['implement', 'request_review', 'address_findings']))
+      .optional(),
     budgetMicros: z.number().int().optional(),
     reviewShareMicros: z.number().int().optional(),
   })

@@ -28,7 +28,7 @@ pub fn router() -> Router<App> {
         .route("/v1/mandates/{mandate_id}/renew", post(renew))
 }
 
-const OPERATIONS: [&str; 2] = ["implement", "request_review"];
+const OPERATIONS: [&str; 3] = ["implement", "request_review", "address_findings"];
 
 /// The terms as submitted, validated and normalized. Nothing is written.
 fn terms(req: &Request) -> Result<Value, Problem> {
@@ -97,6 +97,12 @@ fn terms(req: &Request) -> Result<Value, Problem> {
             vec![]
         }
     };
+    if ops.iter().any(|o| o == "address_findings") && !ops.iter().any(|o| o == "request_review") {
+        errors.push(issue(
+            "permittedOperations",
+            "address_findings needs request_review",
+        ));
+    }
     if !ops.iter().any(|o| o == "implement") {
         errors.push(issue(
             "permittedOperations",
@@ -256,6 +262,12 @@ async fn explain(tx: &mut Tx, task: &str, t: &Value) -> Result<Value, Problem> {
             usd(g["shareMicros"].as_i64().unwrap_or(0))
         ));
     }
+    if t["permittedOperations"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|v| v == "address_findings"))
+    {
+        lines.push(format!("If the review reports findings, {agent} runs once more to address them with what is left of its budget."));
+    }
     let asked: i64 = t["graders"]
         .as_array()
         .into_iter()
@@ -328,6 +340,11 @@ async fn view(tx: &mut Tx, mandate: &str) -> Result<Value, Problem> {
             "state":h.try_get::<&str,_>("state")?,"childRunId":h.try_get::<Option<&str>,_>("child_run_id")?,"refusedReason":h.try_get::<Option<&str>,_>("refused_reason")?,"role":h.try_get::<&str,_>("role")?,"reservedMicros":h.try_get::<Option<i64>,_>("reserved_micros")?,
             "createdAt":h.try_get::<&str,_>("created_at")?})))
         .collect::<Result<Vec<_>, Problem>>()?;
+    let wakes = sqlx::query(r#"SELECT parent_run_id::text, state, followup_run_id::text, refused_reason FROM run_wakes WHERE mandate_id=$1::text::uuid ORDER BY created_at"#)
+        .bind(mandate).fetch_all(&mut **tx).await?
+        .iter().map(|r| Ok(json!({"parentRunId":r.try_get::<&str,_>("parent_run_id")?,"state":r.try_get::<&str,_>("state")?,
+            "followupRunId":r.try_get::<Option<&str>,_>("followup_run_id")?,"refusedReason":r.try_get::<Option<&str>,_>("refused_reason")?})))
+        .collect::<Result<Vec<_>, Problem>>()?;
     let recipients = sqlx::query("SELECT agent_id::text, role, requested_share_micros FROM run_mandate_recipients WHERE mandate_id=$1::text::uuid ORDER BY role, agent_id")
         .bind(mandate).fetch_all(&mut **tx).await?
         .iter().map(|r| Ok(json!({"agentId":r.try_get::<&str,_>("agent_id")?,"role":r.try_get::<&str,_>("role")?,"shareMicros":r.try_get::<i64,_>("requested_share_micros")?})))
@@ -353,7 +370,7 @@ async fn view(tx: &mut Tx, mandate: &str) -> Result<Value, Problem> {
         "permittedOperations":m.try_get::<Vec<String>,_>("permitted_operations")?,"budgetMicros":m.try_get::<i64,_>("budget_micros")?,
         "reviewShareMicros":m.try_get::<i64,_>("review_share_micros")?,"status":status,"revokedReason":m.try_get::<Option<&str>,_>("revoked_reason")?,
         "revokedAt":m.try_get::<Option<&str>,_>("revoked_at")?,"expiresAt":m.try_get::<&str,_>("expires_at")?,"createdAt":m.try_get::<&str,_>("created_at")?,
-        "version":m.try_get::<i32,_>("version")?,"runs":runs,"handoffs":handoffs,"renewals":renewals,"graders":recipients}),
+        "version":m.try_get::<i32,_>("version")?,"runs":runs,"handoffs":handoffs,"renewals":renewals,"graders":recipients,"wakes":wakes}),
     )
 }
 
@@ -690,15 +707,21 @@ async fn renew_inner(
 
 /// Run start under a mandate: the terms must still hold, and the run's cost limit becomes the
 /// implementer's part of the budget. Returns that limit.
+/// No row lock: the service principal (follow-ups) cannot lock mandates, and a revocation
+/// racing the start is caught by `mandate_fence()` at the run's first effect.
 pub(in crate::resources) async fn for_start(
     tx: &mut Tx,
     mandate: &str,
     task: &str,
     agent: &str,
+    followup: bool,
 ) -> Result<i64, Problem> {
-    let m = sqlx::query("SELECT task_id::text, agent_id::text, status, expires_at <= now() AS expired, budget_micros - review_share_micros AS cap,
-            EXISTS (SELECT 1 FROM agent_runs r WHERE r.mandate_id=m.id AND r.review_of_run_id IS NULL) AS used
-          FROM run_mandates m WHERE id=$1::text::uuid FOR SHARE")
+    let m = sqlx::query("SELECT task_id::text, agent_id::text, status, expires_at <= now() AS expired,
+            (budget_micros - review_share_micros - coalesce((SELECT sum((r.usage->>'costMicros')::bigint) FROM agent_runs r
+                WHERE r.mandate_id=m.id AND r.review_of_run_id IS NULL), 0))::bigint AS cap,
+            (SELECT count(*) FROM agent_runs r WHERE r.mandate_id=m.id AND r.review_of_run_id IS NULL) AS implementing,
+            'address_findings' = ANY (permitted_operations) AS may_follow_up
+          FROM run_mandates m WHERE id=$1::text::uuid")
         .bind(mandate).fetch_optional(&mut **tx).await?
         .ok_or(Problem::MissingDetail("The mandate was not found."))?;
     let refuse = |why: &str| {
@@ -717,7 +740,15 @@ pub(in crate::resources) async fn for_start(
     if m.try_get::<bool, _>("expired")? {
         return refuse("The mandate expired");
     }
-    if m.try_get::<bool, _>("used")? {
+    let implementing: i64 = m.try_get("implementing")?;
+    if followup {
+        if !m.try_get::<bool, _>("may_follow_up")? || implementing != 1 {
+            return refuse("The mandate allows no further implementing run");
+        }
+        if m.try_get::<i64, _>("cap")? <= 0 {
+            return refuse("The implementer's part of the budget is used up");
+        }
+    } else if implementing > 0 {
         return refuse(
             "The mandate already started its implementing run; approve a new mandate for another",
         );
@@ -752,7 +783,24 @@ pub(crate) async fn report(app: &App) -> Result<(usize, Vec<String>), Problem> {
             ));
         }
     }
-    Ok((n, failed))
+    let mut tx = app.db.begin().await?;
+    let wakes: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT tenant_id::text, wake_id::text, claim_token::text FROM auth.claim_mandate_wakes(20, 120)",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    for (tenant, wake, claim) in &wakes {
+        if let Err(e) = one_wake(app, tenant.clone(), wake, claim).await {
+            let (_, code, detail) = e.description();
+            eprintln!("mandate wake {wake} not settled: {code}");
+            failed.push(format!(
+                "{code}: {}",
+                detail.chars().take(300).collect::<String>()
+            ));
+        }
+    }
+    Ok((n + wakes.len(), failed))
 }
 
 async fn one(app: &App, tenant: String, handoff: &str, claim: &str) -> Result<(), Problem> {
@@ -858,6 +906,123 @@ async fn one(app: &App, tenant: String, handoff: &str, claim: &str) -> Result<()
                 user: &user,
                 id: &id,
                 key: &child,
+                kind: "agent_run",
+                version: 1,
+            },
+            None,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// ADR-0208: start the one follow-up implementing run with the reviews' findings as feedback,
+/// under current authority, or record why not.
+async fn one_wake(app: &App, tenant: String, wake: &str, claim: &str) -> Result<(), Problem> {
+    let id = RequestId(uuid::Uuid::new_v4().to_string());
+    let mut ctx = service_scope(app.db.begin().await?, tenant).await?;
+    let w = sqlx::query("SELECT w.parent_run_id::text, m.id::text AS mandate, m.status, m.expires_at <= now() AS expired,
+            m.agent_id::text, m.reviewer_agent_id::text, m.task_id::text, m.company_id::text,
+            EXISTS (SELECT 1 FROM memberships s WHERE s.tenant_id=m.tenant_id AND s.user_id=m.sponsor_id AND s.state='active' AND s.role IN ('owner','admin','member')) AS sponsor_ok,
+            (SELECT t.state FROM tasks t WHERE t.id=m.task_id) AS task_state
+          FROM run_wakes w JOIN run_mandates m ON m.id=w.mandate_id
+         WHERE w.id=$1::text::uuid AND w.claim_token=$2::text::uuid AND w.state='requested' FOR UPDATE OF w")
+        .bind(wake).bind(claim).fetch_optional(&mut *ctx.tx).await?;
+    let Some(w) = w else { return Ok(()) };
+    let parent: String = w.try_get("parent_run_id")?;
+    let refusal = if w.try_get::<&str, _>("status")? != "active" {
+        Some("the mandate was revoked before the follow-up could start".to_owned())
+    } else if w.try_get::<bool, _>("expired")? {
+        Some("the mandate expired before the follow-up could start".to_owned())
+    } else if !w.try_get::<bool, _>("sponsor_ok")? {
+        Some("the sponsor can no longer start runs in this organization".to_owned())
+    } else if w.try_get::<Option<&str>, _>("task_state")? != Some("in_review") {
+        Some("the task is no longer waiting for review (a person already decided it)".to_owned())
+    } else {
+        None
+    };
+    let outcome = match refusal {
+        Some(r) => Err(r),
+        None => {
+            sqlx::query("SAVEPOINT wake").execute(&mut *ctx.tx).await?;
+            let attempt = async {
+                let task: String = w.try_get("task_id")?;
+                let rows: Vec<(String, Option<String>, Option<i32>, String)> = sqlx::query_as(
+                    "SELECT f.severity, f.path, f.line, f.message FROM run_handoffs h JOIN run_review_findings f ON f.run_id=h.child_run_id
+                      WHERE h.parent_run_id=$1::text::uuid ORDER BY f.run_id, f.ordinal LIMIT 20",
+                )
+                .bind(&parent)
+                .fetch_all(&mut *ctx.tx)
+                .await?;
+                let mut note = String::from("Independent AI review findings to address:");
+                for (sev, path, line, msg) in &rows {
+                    let at = match (path, line) {
+                        (Some(p), Some(l)) => format!(" ({p}:{l})"),
+                        (Some(p), None) => format!(" ({p})"),
+                        _ => String::new(),
+                    };
+                    note.push_str(&format!("\n- [{sev}]{at} {msg}"));
+                }
+                let note: String = note.chars().take(2000).collect();
+                // The reviewers' findings send the task back; the reviewer is recorded as the actor.
+                sqlx::query("UPDATE tasks SET state='ready' WHERE id=$1::text::uuid AND state='in_review'")
+                    .bind(&task).execute(&mut *ctx.tx).await?;
+                sqlx::query("INSERT INTO task_transitions(tenant_id,company_id,task_id,from_state,to_state,actor_type,actor_id,reason,correlation_id)
+                    VALUES($1::text::uuid,$2::text::uuid,$3::text::uuid,'in_review','ready','agent',$4::text::uuid,$5,$6::text::uuid)")
+                    .bind(&ctx.tenant).bind(w.try_get::<&str,_>("company_id")?).bind(&task)
+                    .bind(w.try_get::<&str,_>("reviewer_agent_id")?).bind(&note).bind(&id.0)
+                    .execute(&mut *ctx.tx).await?;
+                let dto = crate::resources::tasks::start_followup(app, &mut ctx, &id, &task, w.try_get("agent_id")?, w.try_get("mandate")?).await?;
+                Ok::<_, Problem>(dto["id"].as_str().ok_or(Problem::Internal)?.to_owned())
+            }
+            .await;
+            match attempt {
+                Ok(run) => Ok(run),
+                Err(e) => {
+                    let (status, _, detail) = e.description();
+                    if !status.is_client_error() {
+                        return Err(e);
+                    }
+                    let detail = detail.to_owned();
+                    sqlx::query("ROLLBACK TO SAVEPOINT wake")
+                        .execute(&mut *ctx.tx)
+                        .await?;
+                    Err(detail)
+                }
+            }
+        }
+    };
+    let followup = match &outcome {
+        Ok(run) => {
+            sqlx::query("UPDATE run_wakes SET state='started', followup_run_id=$2::text::uuid, decided_at=now(), claim_token=NULL, claimed_until=NULL WHERE id=$1::text::uuid")
+                .bind(wake).bind(run).execute(&mut *ctx.tx).await?;
+            Some(run.clone())
+        }
+        Err(reason) => {
+            sqlx::query("UPDATE run_wakes SET state='refused', refused_reason=left($2,1000), decided_at=now(), claim_token=NULL, claimed_until=NULL WHERE id=$1::text::uuid")
+                .bind(wake).bind(reason).execute(&mut *ctx.tx).await?;
+            None
+        }
+    };
+    Change { tenant: &ctx.tenant, user: &ctx.user, id: &id, key: wake, kind: "run_wake", version: 1 }
+        .record_as(&mut ctx.tx, "service", if followup.is_some() { "run_wake.started" } else { "run_wake.refused" }, "RunWakeDecided",
+            json!({"parentRunId":parent,"followupRunId":followup,"refusedReason":outcome.as_ref().err()}),
+            json!({"wakeId":wake,"parentRunId":parent,"followupRunId":followup}))
+        .await?;
+    let (tenant, user) = (ctx.tenant.clone(), ctx.user.clone());
+    ctx.tx.commit().await?;
+    if let (Some(run), Some(key)) = (followup, app.work_key.as_deref()) {
+        dispatch::Dispatcher {
+            db: &app.db,
+            execution: &app.execution,
+            signing_key: key.as_bytes(),
+        }
+        .deliver(
+            &Change {
+                tenant: &tenant,
+                user: &user,
+                id: &id,
+                key: &run,
                 kind: "agent_run",
                 version: 1,
             },

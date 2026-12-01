@@ -97,6 +97,19 @@ async fn handle(app: &App, id: &RequestId, task: &str, req: Request) -> Result<R
     Ok((status, Entity(dto)).into_response())
 }
 
+/// ADR-0208: the one follow-up implementing run a mandate starts after its reviews found issues.
+pub(in crate::resources) async fn start_followup(
+    app: &App,
+    ctx: &mut TenantScope,
+    id: &RequestId,
+    task: &str,
+    agent: &str,
+    mandate: &str,
+) -> Result<Value, Problem> {
+    let data = json!({"agentId": agent, "mandateId": mandate, "mandateFollowUp": true});
+    create(app, ctx, id, task, &data, None, None).await
+}
+
 pub(in crate::resources) async fn start_plan_task(
     app: &App,
     ctx: &mut TenantScope,
@@ -142,8 +155,14 @@ async fn create(
     }
     let mut capped = assessment.preview.clone();
     if let Some(mandate) = data["mandateId"].as_str() {
-        let cap =
-            crate::resources::run_mandates::for_start(&mut ctx.tx, mandate, task, agent).await?;
+        let cap = crate::resources::run_mandates::for_start(
+            &mut ctx.tx,
+            mandate,
+            task,
+            agent,
+            data["mandateFollowUp"] == true,
+        )
+        .await?;
         let policy = capped["limits"]["maxCostMicros"]
             .as_i64()
             .unwrap_or(i64::MAX);

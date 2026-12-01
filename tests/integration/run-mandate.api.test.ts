@@ -515,6 +515,57 @@ describe('mandates and the reviewer handoff (ADR-0201)', () => {
     ).toHaveLength(3);
   }, 120_000);
 
+  it('wakes the work once when the review reports findings: one follow-up under current authority with the findings as feedback', async () => {
+    const t = await task('Wake on findings');
+    const m = await approve(t, {
+      permittedOperations: ['implement', 'request_review', 'address_findings'],
+    });
+    const parent = AgentRun.parse((await startUnder(t, m.id).expect(202)).body);
+    answer = () => ({
+      content: JSON.stringify({
+        findings: [{ severity: 'high', path: 'src/total.js', line: 1, message: 'Tax is missing.' }],
+      }),
+    });
+    await published(parent.id, t);
+    const settled = await handoffSettled(m.id);
+    const child = settled.handoffs[0]!.childRunId!;
+    // The follow-up's answer: done.
+    await waitForRun(alice, tenant, child, (r) => !['queued', 'running'].includes(r.state), 60_000);
+    answer = () => ({ content: 'Added tax.' });
+    // Deliver the wake twice: one follow-up.
+    await settle();
+    await settle();
+    const after = await mandate(m.id);
+    expect(after.wakes).toHaveLength(1);
+    expect(after.wakes[0]).toMatchObject({ parentRunId: parent.id, state: 'started' });
+    const followup = after.wakes[0]!.followupRunId!;
+    expect(after.runs.filter((x) => x.role === 'implementer')).toHaveLength(2);
+    const [row] = await q<{ feedback: string; mandate: string; cap: string; initiated_by: string }>(
+      `SELECT tr.reason AS feedback, r.mandate_id::text AS mandate, r.limits->>'maxCostMicros' AS cap, r.initiated_by::text
+         FROM agent_runs r JOIN task_transitions tr ON tr.id = r.feedback_transition_id WHERE r.id = $1`,
+      [followup],
+    );
+    expect(row!.feedback).toMatch(/Tax is missing/);
+    expect(row!.mandate).toBe(m.id);
+    expect(Number(row!.cap)).toBeLessThanOrEqual(600_000);
+    const [tr] = await q<{ actor_type: string; actor_id: string }>(
+      `SELECT actor_type, actor_id::text FROM task_transitions WHERE task_id = $1 AND from_state = 'in_review' AND to_state = 'ready'`,
+      [t],
+    );
+    expect(tr).toEqual({ actor_type: 'agent', actor_id: ids.reviewer });
+    const done = await waitForRun(
+      alice,
+      tenant,
+      followup,
+      (r) => !['queued', 'running'].includes(r.state),
+      60_000,
+    );
+    expect(done.state).toBe('succeeded');
+    // No third implementing run, however often the job runs.
+    await settle();
+    expect((await mandate(m.id)).runs.filter((x) => x.role === 'implementer')).toHaveLength(2);
+  }, 180_000);
+
   it('refuses expired, mismatched and foreign use; only the sponsor or an owner/admin revokes, with a fresh version', async () => {
     const t = await task('Refusals');
     const m = await approve(t);
