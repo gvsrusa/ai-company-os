@@ -125,8 +125,7 @@ impl Read {
                         if matches!(e.code(), Code::OutOfRange | Code::ResourceExhausted)
                             && ["larger", "length", "size", "limit"]
                                 .iter()
-                                .any(|k| e.message().to_lowercase().contains(k)) =>
-                    {}
+                                .any(|k| e.message().to_lowercase().contains(k)) => {}
                     Err(e) if e.code() == Code::NotFound => bail!(
                         "history_read_failed: {who} run {run_id} page after event {} not found",
                         history.events.len()
