@@ -27,7 +27,7 @@ stylesheet survives in `@layer legacy` for screens not yet rebuilt; see "Migrati
 | `--foreground`         | #09090b | #fafafa           | body text                               |
 | `--sidebar`, `--muted` | #f4f4f5 | #18181b / #27272a | canvas behind the surface, muted fills  |
 | `--muted-foreground`   | #52525b | #a1a1aa           | secondary text                          |
-| `--border`             | #e4e4e7 | #27272a           | borders, table rules                    |
+| `--border`             | #e4e4e7 | #3f3f46           | borders, table rules (dark 1.9:1)       |
 | `--input`              | #71717a | #8b8b94           | form-control borders (3:1, WCAG 1.4.11) |
 | `--primary`, `--ring`  | #4338ca | #818cf8           | primary action, focus ring, current tab |
 | `--primary-foreground` | #ffffff | #09090b           | text on primary                         |
@@ -36,6 +36,11 @@ stylesheet survives in `@layer legacy` for screens not yet rebuilt; see "Migrati
 | `--warning`            | #92400e | #fbbf24           | waiting states, attention edge          |
 | `--info`               | #1d4ed8 | #60a5fa           | informational (reserved)                |
 | `--radius`             | 0.5rem  |                   | 8 px cards and controls, 12 px surface  |
+
+System settings (`globals.css`, utilities layer): `prefers-contrast: more` raises `--border`
+and `--line` to #71717a / #8b8b94 and secondary text to #3f3f46 / #d4d4d8;
+`prefers-reduced-transparency` swaps the blurred dialog scrim for solid 50% black; on
+`pointer: coarse` fields are 44 px tall with 16 px text (no iOS focus zoom).
 
 The legacy layer still reads `--ink`, `--fog`, `--paper`, `--slate`, `--line`, `--teal*` and
 `--alert*`; they hold the Ledger values above and disappear with that layer.

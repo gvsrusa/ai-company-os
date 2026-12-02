@@ -164,7 +164,7 @@ export async function AdmissionSection({ tenantId }: { tenantId: string }) {
         </ul>
       )}
       {coverage && (
-        <div className="border-t px-4 py-2 text-xs text-muted-foreground">
+        <div className="border-t px-4 py-3 text-[13px] text-muted-foreground">
           <p className="m-0">A pause does not cancel work already admitted. It does not cover:</p>
           <ul className="m-0 list-disc ps-5">
             {coverage.doesNotCover.map((x) => (

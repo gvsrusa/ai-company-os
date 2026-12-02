@@ -63,7 +63,10 @@ export function CodingSetupPanel({
             className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2"
             aria-current={s === next ? 'step' : undefined}
           >
-            <span className="w-5 shrink-0 text-muted-foreground tabular-nums" aria-hidden="true">
+            <span
+              className="w-6 shrink-0 text-right whitespace-nowrap text-muted-foreground tabular-nums"
+              aria-hidden="true"
+            >
               {i + 1}.
             </span>
             <span className="min-w-52 flex-1">

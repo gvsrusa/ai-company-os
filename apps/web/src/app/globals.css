@@ -30,7 +30,7 @@
     --fog: #18181b;
     --paper: #09090b;
     --slate: #a1a1aa;
-    --line: #27272a;
+    --line: #3f3f46;
     --teal: #818cf8;
     --teal-ink: #09090b;
     --teal-wash: #1e1b4b;
@@ -88,12 +88,30 @@
     --success: #4ade80;
     --warning: #fbbf24;
     --info: #60a5fa;
-    --border: #27272a;
+    --border: #3f3f46;
     --input: #8b8b94;
     --ring: #818cf8;
     --sidebar: #18181b;
   }
 }
+/* Increase Contrast (unlayered, so it beats the token blocks above): stronger separators and secondary text in both appearances. */
+@media (prefers-contrast: more) {
+  :root {
+    --border: #71717a;
+    --line: #71717a;
+    --muted-foreground: #3f3f46;
+    --slate: #3f3f46;
+  }
+}
+@media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+  :root {
+    --border: #8b8b94;
+    --line: #8b8b94;
+    --muted-foreground: #d4d4d8;
+    --slate: #d4d4d8;
+  }
+}
+
 @theme inline {
   --font-sans: var(--font-inter), system-ui, sans-serif;
   --font-mono: ui-monospace, 'SFMono-Regular', Menlo, monospace;
@@ -144,6 +162,101 @@
   }
 }
 
+/* Disclosure (HIG disclosure-controls.md): every summary that still shows the browser's
+   triangle gets the rail's chevron instead, pointing right when closed and down when open.
+   Summaries that draw their own indicator are left alone. */
+@layer legacy {
+  summary:where(
+    :not(
+      .rail-more > *,
+      .rail-toggle > *,
+      .att-more > *,
+      .more-group > details > *,
+      [class*='list-none']
+    )
+  ) {
+    list-style: none;
+    cursor: pointer;
+  }
+  summary:where(
+      :not(
+        .rail-more > *,
+        .rail-toggle > *,
+        .att-more > *,
+        .more-group > details > *,
+        [class*='list-none']
+      )
+    )::-webkit-details-marker {
+    display: none;
+  }
+  summary:where(
+      :not(
+        .rail-more > *,
+        .rail-toggle > *,
+        .att-more > *,
+        .more-group > details > *,
+        [class*='list-none']
+      )
+    )::before {
+    content: '' / '';
+    display: inline-block;
+    flex: none;
+    width: 0.4rem;
+    height: 0.4rem;
+    margin: 0 0.6rem 0.1rem 0.15rem;
+    vertical-align: middle;
+    border-right: 1.5px solid currentColor;
+    border-bottom: 1.5px solid currentColor;
+    transform: rotate(-45deg);
+    transition: transform 0.15s;
+  }
+  details[open]
+    > summary:where(
+      :not(
+        .rail-more > *,
+        .rail-toggle > *,
+        .att-more > *,
+        .more-group > details > *,
+        [class*='list-none']
+      )
+    )::before {
+    transform: translateY(-0.1rem) rotate(45deg);
+  }
+}
+
+/* Touch and system settings (HIG accessibility.md, typography.md, color.md). */
+@layer utilities {
+  /* Touch screens: 44 px fields, and 16 px text in fields so iOS Safari does not zoom on focus. */
+  @media (pointer: coarse) {
+    input:where(:not([type='checkbox'], [type='radio'], [type='hidden'], [type='range'])),
+    select,
+    textarea {
+      font-size: max(1rem, 1em);
+    }
+    input:where(:not([type='checkbox'], [type='radio'], [type='hidden'], [type='range'])),
+    select {
+      min-height: 44px;
+    }
+    html {
+      -webkit-tap-highlight-color: transparent;
+    }
+    summary:where(
+      :not(.rail-more > *, .rail-toggle > *, .att-more > *, .more-group > details > *)
+    ) {
+      display: flex;
+      align-items: center;
+      min-height: 44px;
+    }
+  }
+  /* Reduce Transparency: solid scrim instead of a blurred one behind dialogs and sheets. */
+  @media (prefers-reduced-transparency: reduce) {
+    [data-slot$='-overlay'] {
+      backdrop-filter: none;
+      background: rgb(0 0 0 / 0.5);
+    }
+  }
+}
+
 @layer legacy {
   /* Tailwind's reset removes the browser defaults the legacy screens were written against; put
    them back for everything that is not a shadcn/ui part (those carry data-slot). */
@@ -162,6 +275,16 @@
   }
   html {
     -webkit-text-size-adjust: 100%;
+  }
+  /* No orphans: balanced short headings, pretty body text (Baseline; ignored elsewhere). */
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+  p,
+  li {
+    text-wrap: pretty;
   }
   body {
     margin: 0;
@@ -386,10 +509,19 @@
       font-weight: 600;
     }
     .rail-toggle .menu-label::after {
-      content: ' ▾' / '';
+      content: '' / '';
+      display: inline-block;
+      width: 0.4rem;
+      height: 0.4rem;
+      margin: 0 0.15rem 0.2rem 0.5rem;
+      vertical-align: middle;
+      border-right: 1.5px solid currentColor;
+      border-bottom: 1.5px solid currentColor;
+      transform: rotate(45deg);
+      transition: transform 0.15s;
     }
     .rail-toggle[open] .menu-label::after {
-      content: ' ▴' / '';
+      transform: translateY(0.2rem) rotate(-135deg);
     }
     .rail-body {
       padding-bottom: 0.5rem;
@@ -562,7 +694,8 @@
     font: inherit;
     color: var(--ink);
     background: var(--paper);
-    border: 1px solid var(--line);
+    /* Control boundary needs 3:1 (WCAG 1.4.11): --input is 4.8:1 light, 5.9:1 dark. */
+    border: 1px solid var(--input);
     border-radius: var(--radius-control);
     padding: 0.5rem 0.65rem;
     width: 100%;
@@ -1793,7 +1926,7 @@
   .rail-more > summary {
     display: flex;
     align-items: center;
-    gap: 0.25rem;
+    gap: 0.45rem;
     min-height: 2rem;
     padding: 0.15rem 0.5rem;
     border-radius: var(--radius-control);
@@ -1816,7 +1949,7 @@
   }
   .rail-more[open] > summary::after {
     content: '' / '';
-    transform: rotate(45deg);
+    transform: translateY(-0.15rem) rotate(45deg);
   }
   .rail li a[aria-current='page'] {
     background: var(--teal-wash);

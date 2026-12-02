@@ -326,7 +326,7 @@ export default async function TaskRecord({
       : undefined;
   // Rework (ADR-0056): the reviewer names the run being sent back (latest by default) and may
   // cite evidence of the task, its runs or its pull requests; the next run gets both.
-  const runsNewestFirst = [...d.runs].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const runsNewestFirst = d.runs.toSorted((a, b) => b.createdAt.localeCompare(a.createdAt));
   const citable = evidence.evidence
     .filter((e) => ['task', 'run', 'pull_request'].includes(e.subjectType))
     .slice(-20)
@@ -410,7 +410,7 @@ export default async function TaskRecord({
   );
   // ADR-0080: the pull request the reviewer reviewed, at the head and CI read shown here. The
   // acceptance refuses it if either changed since; the default is the latest run's latest one.
-  const prsNewestFirst = [...evidence.pullRequests].sort((a, b) => b.number - a.number);
+  const prsNewestFirst = evidence.pullRequests.toSorted((a, b) => b.number - a.number);
   // Only the default run's own pull request is a valid default: the server refuses a pull request
   // of another run, so with none of its own the default is "I did not review a pull request".
   const defaultPr = prsNewestFirst.find((pr) => pr.runId === runsNewestFirst[0]?.id);

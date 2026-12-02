@@ -863,7 +863,7 @@ export default async function TenantPage({
                   />
                 </FormOverlay>
                 <Link
-                  className={buttonVariants({ variant: 'outline', size: 'lg' })}
+                  className={buttonVariants({ variant: 'outline', size: 'sm' })}
                   href={`/t/${tenantId}/people/invitations`}
                 >
                   Outstanding invitations

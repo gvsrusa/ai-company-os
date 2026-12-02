@@ -302,7 +302,8 @@ export default async function Portfolio({
               </TableBody>
             </Table>
           )}
-          {write && !canRegister && (
+          {/* The empty state already says "add a product first"; don't say it twice. */}
+          {write && !canRegister && (apps.items.length > 0 || products.items.length > 0) && (
             <p className="m-0 border-t px-4 py-3 text-muted-foreground">
               An application needs a product and an owning project. Add{' '}
               {products.items.length === 0 ? 'a product' : 'a project on the company page'} first.
