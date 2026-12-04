@@ -153,7 +153,6 @@ export function Section({
 
 /**
  * Flight strip (ADR-0211): a record's key facts as fixed bays of label + value under its title.
- * The first bay is the record's state and carries the primary edge.
  */
 export function Strip({
   label: name,
@@ -167,14 +166,10 @@ export function Strip({
   return (
     <div role="group" aria-label={name} className="mb-6">
       <dl className="m-0 grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border bg-card sm:grid-cols-3 lg:auto-cols-fr lg:grid-flow-col lg:grid-cols-none">
-        {bays.map((b, i) => (
+        {bays.map((b) => (
           <div
             key={b.label}
-            className={`min-w-0 px-3 py-2 ${
-              i === 0
-                ? 'rounded-tl-[11px] shadow-[inset_0_0_0_2px_var(--primary),1px_1px_0_0_var(--border)] forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid lg:rounded-bl-[11px]'
-                : 'shadow-[1px_1px_0_0_var(--border)]'
-            }`}
+            className="min-w-0 px-3 py-2 shadow-[1px_1px_0_0_var(--border)]"
           >
             <dt className="text-xs leading-4 text-muted-foreground">{b.label}</dt>
             <dd

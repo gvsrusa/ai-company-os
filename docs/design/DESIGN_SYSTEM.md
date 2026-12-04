@@ -54,7 +54,7 @@ The legacy layer still reads `--ink`, `--fog`, `--paper`, `--slate`, `--line`, `
   400/500/600/700 (500 and 700 are in use across screens). Both SIL OFL 1.1, self-hosted by
   `next/font`.
 - Flight strip (`Strip` in `components/bits.tsx`): a record's key facts as bays of label + value
-  under its title (approval request, agent run). First bay = state, edged in `--primary`.
+  under its title (approval request, agent run). First bay = state.
 - Clearance: the human decision panel has a 4 px `--primary` left edge.
 - Strip rows ("Waiting for you"): a rounded chip with a 2 px `--primary` border names the hold.
 - Lists: server cursor pages (`ListPages`) when the API pages; otherwise `Paged`
