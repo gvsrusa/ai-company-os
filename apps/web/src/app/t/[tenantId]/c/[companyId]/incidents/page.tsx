@@ -18,14 +18,7 @@ import { Mono, Section, StatusBadge, TabNav } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { Badge } from '@/components/ui/badge';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
+import { TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ActionForm } from '@/components/action-form';
 import { assignSignalAction, disableSignalSourceAction } from '@/app/admin-actions';
 import { personFields, personLabel } from '@/components/person';
@@ -40,6 +33,7 @@ import { SectionTitle } from '@/components/catalog-bits';
 import { api } from '@/server/api';
 import { canCreateProjects, canManageCompanies, loadPeople, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
+import { Paged } from '@/components/paged';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
 export const metadata: Metadata = { title: 'Incidents' };
@@ -191,22 +185,27 @@ export default async function Incidents({
                 {write && <EmptyContent>{reportSignal('Report a signal')}</EmptyContent>}
               </Empty>
             ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="pl-4">Signal</TableHead>
-                    <TableHead>Kind</TableHead>
-                    <TableHead>Severity</TableHead>
-                    <TableHead>Application</TableHead>
-                    <TableHead>Received</TableHead>
-                    <TableHead>Task</TableHead>
-                    <TableHead className="pr-4">
-                      <span className="sr-only">Preview</span>
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {open.items.map((s) => (
+              <Paged
+                label="open signals"
+                head={
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="pl-4">Signal</TableHead>
+                      <TableHead>Kind</TableHead>
+                      <TableHead>Severity</TableHead>
+                      <TableHead>Application</TableHead>
+                      <TableHead>Received</TableHead>
+                      <TableHead>Task</TableHead>
+                      <TableHead className="pr-4">
+                        <span className="sr-only">Preview</span>
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                }
+                rows={open.items.map((s) => ({
+                  key: s.id,
+                  text: `${s.title} ${s.applicationId ? appName(s.applicationId) : ''}`,
+                  node: (
                     <TableRow key={s.id}>
                       <TableCell className="max-w-96 min-w-48 pl-4 font-semibold whitespace-normal">
                         <Link href={`/t/${tenantId}/s/${s.id}`}>{s.title}</Link>
@@ -234,9 +233,9 @@ export default async function Incidents({
                         <Peek tenantId={tenantId} kind="signal" id={s.id} name={s.title} />
                       </TableCell>
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
+                  ),
+                }))}
+              />
             )}
           </Section>
 
@@ -246,55 +245,64 @@ export default async function Incidents({
                 Every open signal names its application.
               </p>
             ) : (
-              <ul className="m-0 list-none divide-y p-0">
-                {untriaged.map((s) => (
-                  <li key={s.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
-                    <div className="min-w-0 flex-1">
-                      <Link href={`/t/${tenantId}/s/${s.id}`} className="font-semibold">
-                        {s.title}
-                      </Link>{' '}
-                      <span className="text-muted-foreground">
-                        ({label(s.kind)}, {s.severity}, received {when(s.receivedAt)})
-                      </span>
-                    </div>
-                    {write && apps.length > 0 && (
-                      <FormOverlay
-                        trigger={
-                          <>
-                            Assign<span className="sr-only"> “{s.title}”</span>
-                          </>
-                        }
-                        size="sm"
-                        title="Assign to application"
-                        description={`Name the application “${s.title}” belongs to.`}
-                      >
-                        <div role="group" aria-label={`Assign “${s.title}”`}>
-                          <ActionForm
-                            id={`assign-${s.id}`}
-                            action={assignSignalAction.bind(
-                              null,
-                              tenantId,
-                              companyId,
-                              s.id,
-                              s.version,
-                            )}
-                            submit="Assign to application"
-                            pending="Assigning…"
-                            fields={[
-                              {
-                                kind: 'select',
-                                name: 'applicationId',
-                                label: `Application for “${s.title}”`,
-                                options: apps,
-                              },
-                            ]}
-                          />
-                        </div>
-                      </FormOverlay>
-                    )}
-                  </li>
-                ))}
-              </ul>
+              <Paged
+                label="signals waiting for triage"
+                className="m-0 list-none divide-y p-0"
+                rows={untriaged.map((s) => ({
+                  key: s.id,
+                  text: s.title,
+                  node: (
+                    <li
+                      key={s.id}
+                      className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <Link href={`/t/${tenantId}/s/${s.id}`} className="font-semibold">
+                          {s.title}
+                        </Link>{' '}
+                        <span className="text-muted-foreground">
+                          ({label(s.kind)}, {s.severity}, received {when(s.receivedAt)})
+                        </span>
+                      </div>
+                      {write && apps.length > 0 && (
+                        <FormOverlay
+                          trigger={
+                            <>
+                              Assign<span className="sr-only"> “{s.title}”</span>
+                            </>
+                          }
+                          size="sm"
+                          title="Assign to application"
+                          description={`Name the application “${s.title}” belongs to.`}
+                        >
+                          <div role="group" aria-label={`Assign “${s.title}”`}>
+                            <ActionForm
+                              id={`assign-${s.id}`}
+                              action={assignSignalAction.bind(
+                                null,
+                                tenantId,
+                                companyId,
+                                s.id,
+                                s.version,
+                              )}
+                              submit="Assign to application"
+                              pending="Assigning…"
+                              fields={[
+                                {
+                                  kind: 'select',
+                                  name: 'applicationId',
+                                  label: `Application for “${s.title}”`,
+                                  options: apps,
+                                },
+                              ]}
+                            />
+                          </div>
+                        </FormOverlay>
+                      )}
+                    </li>
+                  ),
+                }))}
+              />
             )}
           </Section>
         </div>
@@ -305,24 +313,29 @@ export default async function Incidents({
           {owners.items.length === 0 ? (
             <p className="m-0 px-4 py-5 text-muted-foreground">No applications registered.</p>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="pl-4">Application</TableHead>
-                  <TableHead>Owning project</TableHead>
-                  <TableHead>Department</TableHead>
-                  <TableHead>Manager</TableHead>
-                  <TableHead>On call</TableHead>
-                  <TableHead className={write ? '' : 'pr-4'}>Open signals</TableHead>
-                  {write && (
-                    <TableHead className="pr-4">
-                      <span className="sr-only">Actions</span>
-                    </TableHead>
-                  )}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {owners.items.map((o) => (
+            <Paged
+              label="applications"
+              head={
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="pl-4">Application</TableHead>
+                    <TableHead>Owning project</TableHead>
+                    <TableHead>Department</TableHead>
+                    <TableHead>Manager</TableHead>
+                    <TableHead>On call</TableHead>
+                    <TableHead className={write ? '' : 'pr-4'}>Open signals</TableHead>
+                    {write && (
+                      <TableHead className="pr-4">
+                        <span className="sr-only">Actions</span>
+                      </TableHead>
+                    )}
+                  </TableRow>
+                </TableHeader>
+              }
+              rows={owners.items.map((o) => ({
+                key: o.applicationId,
+                text: `${o.applicationName} ${o.owningProjectName} ${o.departmentName ?? ''}`,
+                node: (
                   <TableRow key={o.applicationId}>
                     <TableCell className="pl-4 font-semibold">
                       <Link href={`/t/${tenantId}/a/${o.applicationId}`}>{o.applicationName}</Link>
@@ -379,9 +392,9 @@ export default async function Incidents({
                       </TableCell>
                     )}
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                ),
+              }))}
+            />
           )}
         </Section>
       )}
@@ -526,20 +539,25 @@ export default async function Incidents({
             {sources.length === 0 ? (
               <p className="m-0 px-4 py-5 text-muted-foreground">No sources.</p>
             ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="pl-4">Name</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Webhook path</TableHead>
-                    <TableHead>Secret</TableHead>
-                    <TableHead className="pr-4">
-                      <span className="sr-only">Actions</span>
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {sources.map((s) => (
+              <Paged
+                label="signal sources"
+                head={
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="pl-4">Name</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead>Webhook path</TableHead>
+                      <TableHead>Secret</TableHead>
+                      <TableHead className="pr-4">
+                        <span className="sr-only">Actions</span>
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                }
+                rows={sources.map((s) => ({
+                  key: s.id,
+                  text: `${s.name} ${s.webhookPath}`,
+                  node: (
                     <TableRow key={s.id}>
                       <TableCell className="pl-4 font-semibold">{s.name}</TableCell>
                       <TableCell>
@@ -572,9 +590,9 @@ export default async function Incidents({
                         )}
                       </TableCell>
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
+                  ),
+                }))}
+              />
             )}
           </Section>
         </div>

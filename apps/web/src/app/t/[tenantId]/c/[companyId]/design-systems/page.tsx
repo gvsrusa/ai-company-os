@@ -6,20 +6,14 @@ import { when } from '@/components/chrome';
 import { Mono, Section } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
+import { TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ActionForm } from '@/components/action-form';
 import { createDesignSystemAction } from '@/app/design-actions';
 import { SectionTitle } from '@/components/catalog-bits';
 import { api } from '@/server/api';
 import { canCreateProjects, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
+import { Paged } from '@/components/paged';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
 export const metadata: Metadata = { title: 'Design systems' };
@@ -94,16 +88,21 @@ export default async function DesignSystemsPage({
             {write && <EmptyContent>{newSystem('Create the first design system')}</EmptyContent>}
           </Empty>
         ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="pl-4">Name</TableHead>
-                <TableHead>Latest version</TableHead>
-                <TableHead className="pr-4">Created</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {systems.items.map((s) => (
+          <Paged
+            label="design systems"
+            head={
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="pl-4">Name</TableHead>
+                  <TableHead>Latest version</TableHead>
+                  <TableHead className="pr-4">Created</TableHead>
+                </TableRow>
+              </TableHeader>
+            }
+            rows={systems.items.map((s) => ({
+              key: s.id,
+              text: s.name,
+              node: (
                 <TableRow key={s.id}>
                   <TableCell className="pl-4 font-semibold">
                     <Link href={`/t/${tenantId}/ds/${s.id}`}>{s.name}</Link>
@@ -115,9 +114,9 @@ export default async function DesignSystemsPage({
                     <span className="tabular-nums">{when(s.createdAt)}</span>
                   </TableCell>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+              ),
+            }))}
+          />
         )}
       </Section>
     </>

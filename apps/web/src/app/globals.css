@@ -1,4 +1,4 @@
-/* Enterprise UI, Ledger direction (docs/design/enterprise-ui.md, ADR-0049).
+/* Enterprise UI on shadcn/ui (ADR-0049), Holding Pattern identity (ADR-0211).
    Layer order: Tailwind's reset < the pre-Tailwind stylesheet ("legacy") < shadcn/ui components
    and utilities. Screens move out of the legacy layer as they are rebuilt. */
 @layer theme, base, legacy, components, utilities;
@@ -7,114 +7,119 @@
 @import 'tailwindcss' source('..');
 @import 'tw-animate-css';
 
+/* Holding Pattern identity (docs/design/visual-identity.md, ADR-0211): plum neutrals, lime
+   clearance primary, blue marks agent-authored work. Dark follows the system setting. */
 :root {
-  /* Legacy token names, Ledger values. ponytail: --teal* now hold the indigo primary; the names
-     go away with the legacy layer. */
-  --ink: #09090b;
-  --fog: #f4f4f5;
+  /* Legacy token names, Holding Pattern values. ponytail: --teal* now hold the primary; the
+     names go away with the legacy layer. */
+  --ink: #1c1224;
+  --fog: #f4f0f7;
   --paper: #ffffff;
-  --slate: #52525b;
-  --line: #e4e4e7;
-  --teal: #4338ca;
+  --slate: #574a63;
+  --line: #ddd3e5;
+  --teal: #3f6b00;
   --teal-ink: #ffffff;
-  --teal-wash: #eef2ff;
-  --alert: #b91c1c;
-  --alert-wash: #fef2f2;
-  --radius-control: 8px;
+  --teal-wash: #e9f2dc;
+  --alert: #b4181e;
+  --alert-wash: #fdecec;
+  --radius-control: 12px;
   --space: 1rem;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --ink: #fafafa;
-    --fog: #18181b;
-    --paper: #09090b;
-    --slate: #a1a1aa;
-    --line: #3f3f46;
-    --teal: #818cf8;
-    --teal-ink: #09090b;
-    --teal-wash: #1e1b4b;
-    --alert: #f87171;
-    --alert-wash: #450a0a;
+    --ink: #f1eaf6;
+    --fog: #160f1c;
+    --paper: #21182a;
+    --slate: #b3a6c0;
+    --line: #3a2e47;
+    --teal: #b8f25c;
+    --teal-ink: #160f1c;
+    --teal-wash: #26331a;
+    --alert: #ff7b7b;
+    --alert-wash: #3a1418;
     color-scheme: dark;
   }
 }
 
-/* shadcn/ui theme variables — Ledger: zinc neutrals, indigo primary. Values and their
-   measured contrast: docs/design/DESIGN_SYSTEM.md. Dark follows the system setting. */
+/* shadcn/ui theme variables. Values and their measured contrast: docs/design/DESIGN_SYSTEM.md. */
 :root {
-  --radius: 0.5rem;
-  --background: #ffffff;
-  --foreground: #09090b;
+  --radius: 0.75rem;
+  --background: #f4f0f7;
+  --foreground: #1c1224;
   --card: #ffffff;
-  --card-foreground: #09090b;
+  --card-foreground: #1c1224;
   --popover: #ffffff;
-  --popover-foreground: #09090b;
-  --primary: #4338ca;
+  --popover-foreground: #1c1224;
+  --primary: #3f6b00;
   --primary-foreground: #ffffff;
-  --secondary: #f4f4f5;
-  --secondary-foreground: #18181b;
-  --muted: #f4f4f5;
-  --muted-foreground: #52525b;
-  --accent: #f4f4f5;
-  --accent-foreground: #18181b;
-  --destructive: #b91c1c;
-  --success: #166534;
-  --warning: #92400e;
-  --info: #1d4ed8;
-  --border: #e4e4e7;
-  /* Control boundaries need 3:1 against the surface (WCAG 1.4.11): 4.8:1 on white. */
-  --input: #71717a;
-  --ring: #4338ca;
-  --sidebar: #f4f4f5;
+  --secondary: #ece4f2;
+  --secondary-foreground: #1c1224;
+  --muted: #ece4f2;
+  --muted-foreground: #574a63;
+  --accent: #ece4f2;
+  --accent-foreground: #1c1224;
+  --destructive: #b4181e;
+  --success: #17703c;
+  --warning: #8f4a00;
+  --info: #005f8a;
+  /* Agent-authored content (actor chips, "requested by agent"). */
+  --agent: #005f8a;
+  --border: #ddd3e5;
+  /* Control boundaries need 3:1 against the surface (WCAG 1.4.11): 3.9:1 on white. */
+  --input: #8a7c97;
+  --ring: #3f6b00;
+  --sidebar: #ffffff;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #09090b;
-    --foreground: #fafafa;
-    --card: #09090b;
-    --card-foreground: #fafafa;
-    --popover: #18181b;
-    --popover-foreground: #fafafa;
-    --primary: #818cf8;
-    --primary-foreground: #09090b;
-    --secondary: #27272a;
-    --secondary-foreground: #fafafa;
-    --muted: #27272a;
-    --muted-foreground: #a1a1aa;
-    --accent: #27272a;
-    --accent-foreground: #fafafa;
-    --destructive: #f87171;
-    --success: #4ade80;
-    --warning: #fbbf24;
-    --info: #60a5fa;
-    --border: #3f3f46;
-    --input: #8b8b94;
-    --ring: #818cf8;
-    --sidebar: #18181b;
+    --background: #160f1c;
+    --foreground: #f1eaf6;
+    --card: #21182a;
+    --card-foreground: #f1eaf6;
+    --popover: #21182a;
+    --popover-foreground: #f1eaf6;
+    --primary: #b8f25c;
+    --primary-foreground: #160f1c;
+    --secondary: #2c2236;
+    --secondary-foreground: #f1eaf6;
+    --muted: #2c2236;
+    --muted-foreground: #b3a6c0;
+    --accent: #2c2236;
+    --accent-foreground: #f1eaf6;
+    --destructive: #ff7b7b;
+    --success: #5ed38a;
+    --warning: #f2b14c;
+    --info: #7fd3ff;
+    --agent: #7fd3ff;
+    --border: #3a2e47;
+    --input: #7d6e8c;
+    --ring: #b8f25c;
+    --sidebar: #21182a;
   }
 }
 /* Increase Contrast (unlayered, so it beats the token blocks above): stronger separators and secondary text in both appearances. */
 @media (prefers-contrast: more) {
   :root {
-    --border: #71717a;
-    --line: #71717a;
-    --muted-foreground: #3f3f46;
-    --slate: #3f3f46;
+    --border: #6f6280;
+    --line: #6f6280;
+    --muted-foreground: #3d3248;
+    --slate: #3d3248;
   }
 }
 @media (prefers-contrast: more) and (prefers-color-scheme: dark) {
   :root {
-    --border: #8b8b94;
-    --line: #8b8b94;
-    --muted-foreground: #d4d4d8;
-    --slate: #d4d4d8;
+    --border: #8f80a0;
+    --line: #8f80a0;
+    --muted-foreground: #d9cfe3;
+    --slate: #d9cfe3;
   }
 }
 
 @theme inline {
-  --font-sans: var(--font-inter), system-ui, sans-serif;
-  --font-mono: ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  --font-sans: var(--font-plex-sans), system-ui, sans-serif;
+  --font-mono: var(--font-plex-mono), ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  --color-agent: var(--agent);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -290,7 +295,7 @@
     margin: 0;
     background: var(--fog);
     color: var(--ink);
-    font-family: var(--font-inter), system-ui, sans-serif;
+    font-family: var(--font-plex-sans), system-ui, sans-serif;
     font-size: 0.875rem;
     line-height: 1.45;
   }
@@ -1047,7 +1052,7 @@
   .code-field textarea,
   code,
   .digest {
-    font-family: ui-monospace, 'SFMono-Regular', Menlo, monospace;
+    font-family: var(--font-plex-mono), ui-monospace, 'SFMono-Regular', Menlo, monospace;
     font-size: 0.85rem;
   }
   .code-field textarea {
@@ -1264,7 +1269,7 @@
     gap: 0.35rem;
   }
   .once input {
-    font-family: ui-monospace, 'SFMono-Regular', Menlo, monospace;
+    font-family: var(--font-plex-mono), ui-monospace, 'SFMono-Regular', Menlo, monospace;
     font-size: 0.85rem;
   }
   .inline-forms {
@@ -2131,7 +2136,8 @@
     border: 1px solid var(--line);
     border-radius: 4px;
     font:
-      0.6875rem ui-monospace,
+      0.6875rem var(--font-plex-mono),
+      ui-monospace,
       monospace;
     color: var(--slate);
   }

@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { Paged } from './paged';
 import type { z } from 'zod';
 import type { ApprovalList } from '@aicos/contracts';
 import { buttonVariants } from '@/components/ui/button';
@@ -58,32 +59,41 @@ export function Waiting({
   if (items.length === 0) return null;
   return (
     <Section id="waiting-h" title="Waiting for you" count={items.length} className="mb-5">
-      <ul className="m-0 list-none divide-y p-0">
-        {items.map((a) => {
+      <Paged
+        label="approvals waiting for you"
+        size={10}
+        className="m-0 list-none divide-y p-0"
+        rows={items.map((a) => {
           const company = companyName?.(a.companyId);
-          return (
-            <li
-              key={`${a.kind}-${a.id}`}
-              className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5"
-            >
-              <span className="min-w-52 flex-1">
-                <strong className="font-semibold">{approvalKind(a)}</strong> · {a.title}
-              </span>
-              <span className="text-muted-foreground">
-                {company ? `${company} · ` : ''}waiting {elapsed(a.requestedAt)}
-              </span>
-              <Link
-                data-slot="button"
-                className={buttonVariants({ variant: 'outline', size: 'sm' })}
-                href={approvalHref(tenantId, a)}
+          return {
+            key: `${a.kind}-${a.id}`,
+            text: `${approvalKind(a)} ${a.title} ${company ?? ''}`,
+            node: (
+              <li
+                key={`${a.kind}-${a.id}`}
+                className="grid min-h-10 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1.5 px-4 py-2 sm:grid-cols-[auto_minmax(0,1fr)_auto_auto]"
               >
-                {a.kind === 'task_review' ? 'Review task' : 'Open approval'}
-                <span className="sr-only">: {a.title}</span>
-              </Link>
-            </li>
-          );
+                {/* Strip chip: the kind of hold, edged in the clearance colour. */}
+                <span className="rounded-full border-2 border-primary px-2 text-xs leading-5 font-semibold">
+                  {approvalKind(a)}
+                </span>
+                <span className="[overflow-wrap:anywhere]">{a.title}</span>
+                <span className="text-[13px] text-muted-foreground max-sm:col-span-2">
+                  {company ? `${company} · ` : ''}waiting {elapsed(a.requestedAt)}
+                </span>
+                <Link
+                  data-slot="button"
+                  className={`${buttonVariants({ variant: 'outline', size: 'sm' })} max-sm:col-span-2 max-sm:w-full`}
+                  href={approvalHref(tenantId, a)}
+                >
+                  {a.kind === 'task_review' ? 'Review task' : 'Open approval'}
+                  <span className="sr-only">: {a.title}</span>
+                </Link>
+              </li>
+            ),
+          };
         })}
-      </ul>
+      />
     </Section>
   );
 }

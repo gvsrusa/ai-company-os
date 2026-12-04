@@ -9,19 +9,13 @@ import {
 import { RailPlace } from '@/components/rail';
 import { label as cap, when } from '@/components/chrome';
 import { PageHead, Section, StatusBadge } from '@/components/bits';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
+import { TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ActionForm } from '@/components/action-form';
 import { approvePlanAction } from '@/app/portfolio-actions';
 import { api } from '@/server/api';
 import { canManageCompanies, loadMe, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
+import { Paged } from '@/components/paged';
 
 /** Page title (WCAG 2.4.2): the versions the plan covers; the root layout appends the product name. */
 export async function generateMetadata({
@@ -162,19 +156,24 @@ export default async function MigrationPlanPage({
           {plan.items.length === 0 ? (
             <p className="m-0 px-4 py-5 text-muted-foreground">No registered consumers.</p>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="pl-4">Consumer</TableHead>
-                  <TableHead>Team</TableHead>
-                  <TableHead>Repositories</TableHead>
-                  <TableHead>Migration task</TableHead>
-                  <TableHead>Required contract tests</TableHead>
-                  <TableHead className="pr-4">Status</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {plan.items.map((i) => (
+            <Paged
+              label="consumers"
+              head={
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="pl-4">Consumer</TableHead>
+                    <TableHead>Team</TableHead>
+                    <TableHead>Repositories</TableHead>
+                    <TableHead>Migration task</TableHead>
+                    <TableHead>Required contract tests</TableHead>
+                    <TableHead className="pr-4">Status</TableHead>
+                  </TableRow>
+                </TableHeader>
+              }
+              rows={plan.items.map((i) => ({
+                key: `${i.consumerApplicationId}-${i.environment}`,
+                text: `${i.consumerName} ${i.owningProjectName} ${i.migrationTask?.title ?? ''}`,
+                node: (
                   <TableRow key={`${i.consumerApplicationId}-${i.environment}`}>
                     <TableCell className="pl-4 font-semibold">
                       <Link href={`/t/${tenantId}/a/${i.consumerApplicationId}`}>
@@ -217,9 +216,9 @@ export default async function MigrationPlanPage({
                       <StatusBadge status={i.status} text={label(i.status)} />
                     </TableCell>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                ),
+              }))}
+            />
           )}
         </Section>
       </div>

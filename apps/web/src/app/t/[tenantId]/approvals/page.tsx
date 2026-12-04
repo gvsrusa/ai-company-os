@@ -3,14 +3,8 @@ import Link from 'next/link';
 import { ApprovalList, CompanyPage } from '@aicos/contracts';
 import { ago } from '@/components/chrome';
 import { PageHead, Section } from '@/components/bits';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
+import { Paged } from '@/components/paged';
+import { TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { approvalDetail, approvalHref, approvalKind, type Approval } from '@/components/approvals';
 import { api } from '@/server/api';
 import { loadMe, loadTenant, must } from '@/server/data';
@@ -51,18 +45,24 @@ export default async function Approvals({ params }: { params: Promise<{ tenantId
   }
   const yours = list.items.filter((a) => a.canDecide);
   const others = list.items.filter((a) => !a.canDecide);
-  const rows = (items: Approval[]) => (
-    <Table className="sm:table-fixed">
-      <TableHeader>
-        <TableRow>
-          <TableHead className="pl-4 sm:w-[42%]">Request</TableHead>
-          <TableHead className="hidden sm:table-cell sm:w-[33%]">Status</TableHead>
-          <TableHead className="hidden sm:table-cell sm:w-[13%]">Company</TableHead>
-          <TableHead className="pr-4 sm:w-[12%]">Waiting since</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {items.map((a) => (
+  const rows = (items: Approval[], label: string) => (
+    <Paged
+      label={label}
+      className="sm:table-fixed"
+      head={
+        <TableHeader>
+          <TableRow>
+            <TableHead className="pl-4 sm:w-[42%]">Request</TableHead>
+            <TableHead className="hidden sm:table-cell sm:w-[33%]">Status</TableHead>
+            <TableHead className="hidden sm:table-cell sm:w-[13%]">Company</TableHead>
+            <TableHead className="pr-4 sm:w-[12%]">Waiting since</TableHead>
+          </TableRow>
+        </TableHeader>
+      }
+      rows={items.map((a) => ({
+        key: `${a.kind}-${a.id}`,
+        text: `${a.title} ${approvalKind(a)} ${company.get(a.companyId) ?? ''}`,
+        node: (
           <TableRow key={`${a.kind}-${a.id}`}>
             <TableCell className="pl-4 whitespace-normal [overflow-wrap:anywhere]">
               <Link href={approvalHref(tenantId, a)}>{a.title}</Link>
@@ -83,9 +83,9 @@ export default async function Approvals({ params }: { params: Promise<{ tenantId
             </TableCell>
             <TableCell className="pr-4 text-muted-foreground">{ago(a.requestedAt)}</TableCell>
           </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+        ),
+      }))}
+    />
   );
   return (
     <>
@@ -109,14 +109,14 @@ export default async function Approvals({ params }: { params: Promise<{ tenantId
               Nothing is waiting for your decision.
             </p>
           ) : (
-            rows(yours)
+            rows(yours, 'approvals waiting for you')
           )}
         </Section>
         <Section id="others-h" title="Waiting for someone else" count={others.length}>
           {others.length === 0 ? (
             <p className="m-0 px-4 py-5 text-muted-foreground">Nothing else is pending.</p>
           ) : (
-            rows(others)
+            rows(others, 'approvals waiting for someone else')
           )}
         </Section>
       </div>

@@ -13,14 +13,7 @@ import { label as cap, when } from '@/components/chrome';
 import { Section, StatusBadge } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
+import { TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ActionForm } from '@/components/action-form';
 import { createCapabilityAction } from '@/app/reuse-actions';
 import { proposeReuseAction } from '@/app/portfolio-actions';
@@ -28,6 +21,7 @@ import { SectionTitle } from '@/components/catalog-bits';
 import { api } from '@/server/api';
 import { canCreateProjects, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
+import { Paged } from '@/components/paged';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
 export const metadata: Metadata = { title: 'Cross-team requests' };
@@ -182,18 +176,23 @@ export default async function Requests({
               </EmptyHeader>
             </Empty>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="pl-4">Request</TableHead>
-                  <TableHead className="max-sm:hidden">From</TableHead>
-                  <TableHead className="max-sm:hidden">To</TableHead>
-                  <TableHead className="max-sm:pr-4">State</TableHead>
-                  <TableHead className="pr-4 max-sm:hidden">Opened</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {list.items.map((r) => (
+            <Paged
+              label="requests"
+              head={
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="pl-4">Request</TableHead>
+                    <TableHead className="max-sm:hidden">From</TableHead>
+                    <TableHead className="max-sm:hidden">To</TableHead>
+                    <TableHead className="max-sm:pr-4">State</TableHead>
+                    <TableHead className="pr-4 max-sm:hidden">Opened</TableHead>
+                  </TableRow>
+                </TableHeader>
+              }
+              rows={list.items.map((r) => ({
+                key: r.id,
+                text: `${r.title} ${appName.get(r.consumerApplicationId) ?? ''} ${appName.get(r.providerApplicationId) ?? ''}`,
+                node: (
                   <TableRow key={r.id}>
                     <TableCell className="max-w-96 pl-4 font-semibold sm:min-w-48 whitespace-normal">
                       <Link href={`/t/${tenantId}/cr/${r.id}`}>{r.title}</Link>
@@ -221,9 +220,9 @@ export default async function Requests({
                       <span className="tabular-nums">{when(r.createdAt)}</span>
                     </TableCell>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                ),
+              }))}
+            />
           )}
         </Section>
 
@@ -300,24 +299,30 @@ export default async function Requests({
           {proposals.items.length === 0 ? (
             <p className="m-0 px-4 py-5 text-muted-foreground">No proposals yet.</p>
           ) : (
-            <ul className="m-0 list-none divide-y p-0">
-              {proposals.items.map((x) => (
-                <li key={x.id} className="px-4 py-3">
-                  {x.requestIds.map((id) => titleOf.get(id) ?? 'request').join(', ')} → owned by{' '}
-                  {projectName.get(x.proposedOwnerProjectId) ?? 'Unknown'}: {label(x.status)}
-                  {x.approvalRequestId && (
-                    <>
-                      {' '}
-                      (
-                      <Link href={`/t/${tenantId}/approvals/${x.approvalRequestId}`}>
-                        approval {x.approvalStatus ?? ''}
-                      </Link>
-                      )
-                    </>
-                  )}
-                </li>
-              ))}
-            </ul>
+            <Paged
+              label="reuse proposals"
+              className="m-0 list-none divide-y p-0"
+              rows={proposals.items.map((x) => ({
+                key: x.id,
+                text: `${x.requestIds.map((id) => titleOf.get(id) ?? '').join(' ')} ${projectName.get(x.proposedOwnerProjectId) ?? ''}`,
+                node: (
+                  <li key={x.id} className="px-4 py-3">
+                    {x.requestIds.map((id) => titleOf.get(id) ?? 'request').join(', ')} → owned by{' '}
+                    {projectName.get(x.proposedOwnerProjectId) ?? 'Unknown'}: {label(x.status)}
+                    {x.approvalRequestId && (
+                      <>
+                        {' '}
+                        (
+                        <Link href={`/t/${tenantId}/approvals/${x.approvalRequestId}`}>
+                          approval {x.approvalStatus ?? ''}
+                        </Link>
+                        )
+                      </>
+                    )}
+                  </li>
+                ),
+              }))}
+            />
           )}
         </Section>
       </div>

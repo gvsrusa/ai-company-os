@@ -11,6 +11,7 @@ import {
 } from '@aicos/contracts';
 import type { z } from 'zod';
 import { when } from '@/components/chrome';
+import { Paged } from '@/components/paged';
 import { Mono, Section } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
@@ -161,80 +162,95 @@ export default async function Blueprints({
               {manage && <EmptyContent>{newBlueprint('New blueprint')}</EmptyContent>}
             </Empty>
           ) : (
-            <div className="divide-y">
-              {details.map(({ blueprint: b, versions: vs }) => (
-                <div key={b.id} role="group" aria-labelledby={`bp-${b.id}-h`}>
-                  <div className="flex flex-wrap items-start gap-x-4 gap-y-2 px-4 py-3">
-                    <div className="min-w-60 flex-1">
-                      <h3 id={`bp-${b.id}-h`} className="m-0 text-sm font-semibold">
-                        {b.name}
-                      </h3>
-                      {b.description && <p className="mt-1 mb-0">{b.description}</p>}
-                      <p className="mt-1 mb-0 text-muted-foreground">
-                        Owned by{' '}
-                        {b.companyId === companyId ? 'this company' : companyName(b.companyId)},
-                        created {when(b.createdAt)}.
-                      </p>
+            <Paged
+              label="blueprints"
+              className="m-0 list-none divide-y p-0"
+              rows={details.map(({ blueprint: b, versions: vs }) => ({
+                key: b.id,
+                text: `${b.name} ${b.description ?? ''}`,
+                node: (
+                  <li key={b.id}>
+                    <div role="group" aria-labelledby={`bp-${b.id}-h`}>
+                      <div className="flex flex-wrap items-start gap-x-4 gap-y-2 px-4 py-3">
+                        <div className="min-w-60 flex-1">
+                          <h3 id={`bp-${b.id}-h`} className="m-0 text-sm font-semibold">
+                            {b.name}
+                          </h3>
+                          {b.description && <p className="mt-1 mb-0">{b.description}</p>}
+                          <p className="mt-1 mb-0 text-muted-foreground">
+                            Owned by{' '}
+                            {b.companyId === companyId ? 'this company' : companyName(b.companyId)},
+                            created {when(b.createdAt)}.
+                          </p>
+                        </div>
+                        {manage && b.companyId === companyId && (
+                          <ActionForm
+                            id={`capture-${b.id}`}
+                            action={captureBlueprintAction.bind(null, tenantId, companyId, b.id)}
+                            idempotencyKey={randomUUID()}
+                            submit={`Capture new version of ${b.name}`}
+                            secondary
+                            compact
+                            pending="Capturing…"
+                            fields={[]}
+                          />
+                        )}
+                      </div>
+                      {vs.length === 0 ? (
+                        <p className="m-0 border-t px-4 py-3 text-muted-foreground">
+                          No versions captured yet.
+                        </p>
+                      ) : (
+                        <div className="border-t">
+                          <Paged
+                            label={`versions of ${b.name}`}
+                            head={
+                              <>
+                                <caption className="sr-only">Versions of {b.name}</caption>
+                                <TableHeader>
+                                  <TableRow>
+                                    <TableHead className="pl-4">Version</TableHead>
+                                    <TableHead>Digest</TableHead>
+                                    <TableHead>Contents</TableHead>
+                                    <TableHead className="pr-4">Captured</TableHead>
+                                  </TableRow>
+                                </TableHeader>
+                              </>
+                            }
+                            rows={vs.map((v) => ({
+                              key: v.id,
+                              text: `${v.number} ${v.digest} ${companyName(v.capturedFromCompanyId)}`,
+                              node: (
+                                <TableRow key={v.id}>
+                                  <TableCell className="pl-4 font-semibold">
+                                    <Mono>{v.number}</Mono>
+                                  </TableCell>
+                                  <TableCell>
+                                    <span title={v.digest}>
+                                      <Mono>{shortDigest(v.digest)}</Mono>
+                                    </span>
+                                  </TableCell>
+                                  <TableCell className="max-w-96 whitespace-normal">
+                                    {v.counts.departments} departments, {v.counts.agents} AI
+                                    employees, {v.counts.projects} projects ({v.counts.requirements}{' '}
+                                    requirements, {v.counts.tasks} tasks),{' '}
+                                    {v.counts.approvalPolicies} approval policies
+                                    {v.counts.executionPolicy ? ', execution policy' : ''}
+                                  </TableCell>
+                                  <TableCell className="pr-4">
+                                    {when(v.createdAt)} from {companyName(v.capturedFromCompanyId)}
+                                  </TableCell>
+                                </TableRow>
+                              ),
+                            }))}
+                          />
+                        </div>
+                      )}
                     </div>
-                    {manage && b.companyId === companyId && (
-                      <ActionForm
-                        id={`capture-${b.id}`}
-                        action={captureBlueprintAction.bind(null, tenantId, companyId, b.id)}
-                        idempotencyKey={randomUUID()}
-                        submit={`Capture new version of ${b.name}`}
-                        secondary
-                        compact
-                        pending="Capturing…"
-                        fields={[]}
-                      />
-                    )}
-                  </div>
-                  {vs.length === 0 ? (
-                    <p className="m-0 border-t px-4 py-3 text-muted-foreground">
-                      No versions captured yet.
-                    </p>
-                  ) : (
-                    <div className="border-t">
-                      <Table>
-                        <caption className="sr-only">Versions of {b.name}</caption>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead className="pl-4">Version</TableHead>
-                            <TableHead>Digest</TableHead>
-                            <TableHead>Contents</TableHead>
-                            <TableHead className="pr-4">Captured</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {vs.map((v) => (
-                            <TableRow key={v.id}>
-                              <TableCell className="pl-4 font-semibold">
-                                <Mono>{v.number}</Mono>
-                              </TableCell>
-                              <TableCell>
-                                <span title={v.digest}>
-                                  <Mono>{shortDigest(v.digest)}</Mono>
-                                </span>
-                              </TableCell>
-                              <TableCell className="max-w-96 whitespace-normal">
-                                {v.counts.departments} departments, {v.counts.agents} AI employees,{' '}
-                                {v.counts.projects} projects ({v.counts.requirements} requirements,{' '}
-                                {v.counts.tasks} tasks), {v.counts.approvalPolicies} approval
-                                policies
-                                {v.counts.executionPolicy ? ', execution policy' : ''}
-                              </TableCell>
-                              <TableCell className="pr-4">
-                                {when(v.createdAt)} from {companyName(v.capturedFromCompanyId)}
-                              </TableCell>
-                            </TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
+                  </li>
+                ),
+              }))}
+            />
           )}
         </Section>
 

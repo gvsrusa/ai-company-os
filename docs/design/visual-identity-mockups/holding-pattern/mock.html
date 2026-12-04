@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI Company OS — Holding Pattern + IBM Plex</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{overflow-x:clip}
+#app>.mk{border:0;border-radius:0;min-height:100vh}
+#app .shell{min-height:calc(100vh - 0px)}
+.mk a:focus-visible,.mk button:focus-visible{outline:3px solid var(--ring);outline-offset:2px}
+
+.mk{container-type:inline-size;background:var(--bg2);color:var(--fg);border:1px solid var(--bd);font-family:var(--fb);font-size:14px;line-height:1.45;border-radius:var(--r);overflow:hidden}
+.mk *{border-color:var(--bd)}
+.mk .mut{color:var(--mu)}.mk .ok{color:var(--ok)}.mk .wa{color:var(--wa)}.mk .de{color:var(--de)}.mk .ac{color:var(--ac)}
+.mk .ic{width:15px;height:15px;flex:none;vertical-align:-3px}
+.mk code,.mk .mono{font-family:var(--fm);font-size:.9em}
+.mk p{margin:0}
+.mk a{color:var(--lk)}
+.mk button{font:600 14px var(--fb);cursor:pointer;min-height:var(--row);border-radius:calc(var(--r)*.6)}
+.mk .btn{background:var(--pr);color:var(--prf);border:1px solid var(--pr);padding:0 14px}
+.mk .btn2{background:transparent;color:var(--fg);border:1px solid var(--mu);padding:0 14px}
+.mk .lab{color:var(--mu);font:600 var(--ls) var(--fl);text-transform:var(--lt);letter-spacing:var(--lsp);font-variant:var(--lv)}
+.mk .shell{display:grid;grid-template-columns:200px minmax(0,1fr);min-height:560px}
+.mk .rail{background:var(--bg2);padding:14px 8px;border-right:1px solid;display:flex;flex-direction:column;gap:2px}
+.mk .rail .org{font-weight:600;padding:2px 10px 10px;display:flex;justify-content:space-between}
+.mk .rail a{display:flex;justify-content:space-between;align-items:center;padding:0 10px;min-height:34px;border-radius:calc(var(--r)*.6);color:var(--fg);text-decoration:none}
+.mk .rail a.on{background:var(--sel);font-weight:600;box-shadow:inset 3px 0 0 var(--pr)}
+.mk .rail .lab{padding:12px 10px 4px}
+.mk .rail .cnt{font:600 12px var(--fm);background:var(--pr);color:var(--prf);border-radius:999px;padding:0 7px;line-height:20px}
+.mk .rail .me{margin-top:auto;padding:10px;color:var(--mu);font-size:13px}
+.mk .main{background:var(--sf);padding:14px clamp(14px,3cqi,28px) 24px}
+.mk .crumb{display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap;border-bottom:1px solid;padding-bottom:10px;margin-bottom:14px}
+.mk .k{border:1px solid;padding:3px 9px;border-radius:calc(var(--r)*.6);font-size:12.5px;color:var(--mu);background:var(--bg2)}
+.mk h1{font:600 22px/1.2 var(--fb);margin:0 0 4px}
+.mk h2{font:600 16px/1.3 var(--fb);margin:22px 0 8px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:baseline}
+.mk .sub{color:var(--mu);margin-bottom:12px}
+/* strip */
+.mk .strip{display:grid;grid-template-columns:var(--cols);background:var(--bg2);border:1px solid}
+.mk .strip>div{padding:7px 10px;border-right:1px solid}
+.mk .strip>div:last-child{border-right:0}
+.mk .v{font-weight:600;margin-top:1px;display:flex;gap:5px;align-items:center;flex-wrap:wrap}
+.mk .rowstrip{grid-template-columns:110px minmax(0,2.2fr) 1.2fr .8fr auto;align-items:center}
+.mk .rowstrip>div{padding:6px 10px}
+.mk .rowstrip+.rowstrip{border-top:0}
+.s-edge .strip{border-left:5px solid var(--pr)}
+.s-pill .strip{background:transparent;border:0;gap:6px}
+.s-pill .strip>div{background:var(--bg2);border:1px solid;border-radius:calc(var(--r) + 2px)}
+.s-pill .strip>div:first-child{border:2px solid var(--pr)}
+.s-pill .strip.big>div:last-child{border-right:1px solid var(--bd)}
+.s-pill .rowstrip+.rowstrip{margin-top:6px}
+.s-pill .rowstrip>div:last-child{background:transparent;border:0}
+.mk .cols{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:12px;margin-top:12px;align-items:start}
+.l-below .cols{grid-template-columns:1fr}
+.l-below .clr{display:flex;gap:8px 12px;align-items:center;flex-wrap:wrap;border-left:4px solid var(--pr)!important}
+.l-below .clr .grow{flex:1 1 220px}.l-below .route-wrap{order:2}
+.l-below .clr.limits{display:block;border-left-width:1px!important}
+.mk .box{background:var(--bg2);border:1px solid;padding:10px 12px;border-radius:calc(var(--r)*.6)}
+.mk .clr{border-top:4px solid var(--pr)}
+.l-side .clr .btn,.l-side .clr .btn2{width:100%;margin-top:6px}
+.mk ul.list{list-style:none;margin:4px 0 0;padding:0}
+.mk ul.list li{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:8px;min-height:var(--row);align-items:center;border-bottom:1px solid}
+.mk ul.list li:last-child{border-bottom:0}
+.mk .tl li{grid-template-columns:52px 18px minmax(0,1fr)!important}
+.mk .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.mk .meter{height:8px;background:var(--bd);border-radius:99px;overflow:hidden;margin:6px 0 4px}.mk .meter i{display:block;height:100%;background:var(--pr)}
+.mk .chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.mk .chip{border:1px solid;padding:0 10px;min-height:30px;display:inline-flex;align-items:center;border-radius:99px;font-size:13px}
+.mk .chip.on{background:var(--fg);color:var(--bg2);border-color:var(--fg)}
+.mk .mob{display:none}
+@container (max-width:900px){.mk .rowstrip{grid-template-columns:110px minmax(0,1fr) auto}.mk .rowstrip>div:nth-child(3),.mk .rowstrip>div:nth-child(4){display:none}}
+@container (max-width:980px){.mk .strip.big{grid-template-columns:repeat(3,minmax(0,1fr))!important}.mk .strip.big>div:nth-child(-n+3){border-bottom:1px solid}}
+@container (max-width:600px){.mk .shell{grid-template-columns:1fr}.mk .rail{display:none}.mk .mob{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-bottom:1px solid;background:var(--bg2)}
+ .mk .cols,.mk .grid2{grid-template-columns:1fr!important}.mk .clr{order:-1}.mk .strip.big{grid-template-columns:repeat(2,minmax(0,1fr))}.mk .strip.big>div{border-bottom:1px solid}
+ .mk .rowstrip{grid-template-columns:auto minmax(0,1fr)}.mk .rowstrip>div:nth-child(5){display:block;grid-column:1/-1;text-align:start!important}.mk .rowstrip>div:nth-child(5) .btn{width:100%}
+ .mk button,.mk .rail a{min-height:44px}.mk .crumb .k{display:none}}
+
+</style></head><body>
+<a href="#main" style="position:absolute;left:-9999px">Skip to content</a>
+<div id="app"></div>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<symbol id="i-ok" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M4.8 8.2l2.2 2.2 4.2-4.6" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
+<symbol id="i-wait" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 4v4.3l2.6 1.6" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
+<symbol id="i-warn" viewBox="0 0 16 16"><path d="M8 1.8l6.6 12H1.4z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M8 6.3v3.6M8 11.4v1" stroke="currentColor" stroke-width="1.8"/></symbol>
+<symbol id="i-x" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M5.5 5.5l5 5M10.5 5.5l-5 5" stroke="currentColor" stroke-width="1.8"/></symbol>
+<symbol id="i-run" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M6.5 5v6l4.5-3z" fill="currentColor"/></symbol>
+<symbol id="i-bot" viewBox="0 0 16 16"><rect x="2.5" y="4.5" width="11" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 1.8v2.7" stroke="currentColor" stroke-width="1.6"/><circle cx="6" cy="9" r="1.1" fill="currentColor"/><circle cx="10" cy="9" r="1.1" fill="currentColor"/></symbol>
+<symbol id="i-person" viewBox="0 0 16 16"><circle cx="8" cy="5.5" r="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M2.5 14.5c.8-3 3-4.5 5.5-4.5s4.7 1.5 5.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+</svg>
+<script>
+{
+
+// [bg, surface, fg, muted, border, primary, on-primary, accent]
+const F=[
+{id:'glass-cockpit',k:10,n:'Glass Cockpit',i:'Modern flight deck: graphite, green for go, magenta for the agent, soft rounded bays.',f:['Titillium Web','Titillium Web','Roboto Mono'],lab:'caps',s:'pill',l:'side',r:10,row:36,first:'D',
+ L:['#eff1f3','#ffffff','#121416','#4e555c','#d3d8dc','#0f7038','#ffffff','#93248e'],D:['#121416','#1c1f22','#eef1f3','#a2a9b0','#33383d','#4be08a','#121416','#e57ce0']},
+{id:'ops-teal',k:11,n:'Ops Teal',i:'Calm daytime operations centre: teal, rounded, roomy, sentence-case labels.',f:['Manrope','Manrope','DM Mono'],lab:'plain',s:'pill',l:'below',r:12,row:40,first:'L',
+ L:['#f1f5f5','#ffffff','#0f1d1d','#4a5c5c','#d2dfdf','#0c6b6b','#ffffff','#8f1a85'],D:['#0b1414','#122020','#e4efef','#9bb3b3','#233838','#4fd1c5','#0b1414','#f07ae6']},
+{id:'holding-pattern',k:19,n:'Holding Pattern',i:'Dusk over the stack: plum night, lime clearance, rounded chips.',f:['DM Sans','DM Sans','DM Mono'],lab:'plain',s:'pill',l:'below',r:12,row:40,first:'D',
+ L:['#f4f0f7','#ffffff','#1c1224','#574a63','#ddd3e5','#3f6b00','#ffffff','#005f8a'],D:['#160f1c','#21182a','#f1eaf6','#b3a6c0','#3a2e47','#b8f25c','#160f1c','#7fd3ff']}];
+const STATUS={L:{ok:'#17703c',wa:'#8f4a00',de:'#b4181e'},D:{ok:'#5ed38a',wa:'#f2b14c',de:'#ff7b7b'}};
+const LAB={caps:['12px','uppercase','.06em','normal'],small:['13px','none','.03em','small-caps'],plain:['12.5px','none','0','normal']};
+const lum=h=>{const c=[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)/255).map(v=>v<=.03928?v/12.92:((v+.055)/1.055)**2.4);return .2126*c[0]+.7152*c[1]+.0722*c[2]};
+const cr=(a,b)=>{const x=lum(a),y=lum(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05)};
+const ic=n=>`<svg class="ic" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+
+const rail=(on)=>`<nav class="rail" aria-label="Sample sidebar"><div class="org"><span>Acme Labs</span><span class="mut">▾</span></div>
+<a href="#" onclick="return false" class="${on==='home'?'on':''}">Home</a>
+<a href="#" onclick="return false" class="${on==='list'||on==='req'?'on':''}">Approvals <span class="cnt">2</span></a>
+<a href="#" onclick="return false">Operations</a>
+<div class="lab">Companies</div>
+<a href="#" onclick="return false" class="${on==='run'?'on':''}">Acme API</a><a href="#" onclick="return false">Acme Web</a>
+<div class="me">${ic('person')} Priya Raman · owner</div></nav>`;
+const top=(c)=>`<div class="mob"><strong>Acme Labs</strong><button class="btn2">Menu</button></div>`;
+const crumb=t=>`<div class="crumb"><span class="lab">${t}</span><span class="k">Search or jump to… ⌘K</span></div>`;
+const row=(state,stc,sti,title,who,pol,act)=>`<div class="strip rowstrip"><div><div class="v ${stc}">${ic(sti)} ${state}</div></div><div><div class="v">${title}</div></div><div>${who}</div><div class="mono">${pol}</div><div style="text-align:end">${act}</div></div>`;
+
+const S={
+home:v=>`${crumb('Acme Labs')}<h1>Good afternoon, Priya</h1><p class="sub">2 decisions wait for you. Agents are working in 1 company.</p>
+<h2><span>Waiting for you</span><a href="#" onclick="return false">All approvals</a></h2>
+${row('HOLD','wa','wait','Merge acme/api#412 into main',`<span class="ac">${ic('bot')} Agent · R-8f3c</span>`,'1 / 2','<button class="btn">Review</button>')}
+${row('HOLD','wa','wait','Promote acme-web r-2c1 to production',`<span class="ac">${ic('bot')} Agent · R-77a0</span>`,'0 / 1','<button class="btn">Review</button>')}
+<div class="grid2" style="margin-top:4px">
+<div><h2><span>Needs attention</span></h2><div class="box"><ul class="list">
+<li><span class="de">${ic('x')}</span><span>Run R-71d2 failed tests in Acme Web</span><a href="#" onclick="return false">Open</a></li>
+<li><span class="wa">${ic('warn')}</span><span>Staging drifted from release r-2b9</span><a href="#" onclick="return false">Open</a></li>
+<li><span class="ok">${ic('ok')}</span><span>Nightly backup verified 04:00</span><span class="mut">Info</span></li></ul></div></div>
+<div><h2><span>Companies</span></h2><div class="box"><ul class="list">
+<li><span class="ac">${ic('run')}</span><span><strong>Acme API</strong><br><span class="mut">1 run active · 3 projects</span></span><span class="mono">$42.10</span></li>
+<li><span class="mut">${ic('ok')}</span><span><strong>Acme Web</strong><br><span class="mut">Idle · 2 projects</span></span><span class="mono">$18.75</span></li></ul>
+<p class="mut" style="margin-top:6px;font-size:13px">Spend this month</p></div></div></div>`,
+
+list:v=>`${crumb('Acme Labs / Approvals')}<h1>Approvals</h1><p class="sub">High-risk agent actions wait here until enough people approve them.</p>
+<div class="chips"><span class="chip on">Waiting (3)</span><span class="chip">Approved</span><span class="chip">Rejected</span><span class="chip">Expired</span></div>
+<h2><span>Waiting for you</span><span class="mut" style="font-weight:400;font-size:13px">Oldest first</span></h2>
+${row('HOLD','wa','wait','Merge acme/api#412 into main',`<span class="ac">${ic('bot')} Agent · R-8f3c</span>`,'1 / 2 · admin','<button class="btn">Review</button>')}
+${row('HOLD','wa','wait','Promote acme-web r-2c1 to production',`<span class="ac">${ic('bot')} Agent · R-77a0</span>`,'0 / 1 · owner','<button class="btn">Review</button>')}
+<h2><span>Waiting for someone else</span></h2>
+${row('HOLD','mut','lock','Rotate secret STRIPE_KEY in Acme API',`${ic('person')} Dana Ortiz`,'0 / 1 · owner','<span class="mut">You requested it</span>')}`,
+
+req:v=>{const below=v.l==='below';
+ const clr=below?`<div class="grow"><div class="lab">Clearance · 1 of 2 · admin</div><p>Approve the merge into <code>main</code>?</p></div><button class="btn">Approve</button><button class="btn2">Reject</button>`
+ :`<div class="lab">Clearance · 1 of 2</div><p class="mut" style="margin-top:4px">Needs admin. You approved at 13:41; another admin must decide.</p><button class="btn">Approve</button><button class="btn2">Reject</button>`;
+ return `${crumb('Acme Labs / Approvals / v7')}<h1>Merge acme/api#412 into main</h1><p class="sub">Raised by an AI employee in run R-8f3c. Expires 4 Dec, 18:00.</p>
+<div class="strip big" style="--cols:118px minmax(0,1.3fr) minmax(0,1.6fr) minmax(0,.8fr) minmax(0,1fr) minmax(0,.6fr)">
+<div><div class="lab">State</div><div class="v wa">${ic('wait')} HOLD</div></div><div><div class="lab">Requester</div><div class="v ac">${ic('bot')} Agent · R-8f3c</div></div>
+<div><div class="lab">Target</div><div class="v"><code>acme/api#412 @ 3f9c1a2b</code></div></div><div><div class="lab">Policy</div><div class="v">1 / 2 · admin</div></div>
+<div><div class="lab">Expires</div><div class="v">4 Dec, 18:00</div></div><div><div class="lab">Version</div><div class="v"><code>v7</code></div></div></div>
+<div class="cols"><div class="box route-wrap"><div class="lab">Route</div><ul class="list">
+<li><span class="ok">${ic('ok')}</span><span>Checks</span><span class="ok">6 of 6 passed</span></li>
+<li><span class="ok">${ic('ok')}</span><span>Merge evidence</span><span>Contract tests bound</span></li>
+<li><span class="ok">${ic('ok')}</span><span>Release drift</span><span>None</span></li>
+<li><span class="ok">${ic('ok')}</span><span>Priya Raman (owner)</span><span class="mono">13:41</span></li>
+<li><span class="ac">${ic('bot')}</span><span>Run R-8f3c</span><span class="mono">$1.84</span></li></ul>
+<p class="mut" style="margin-top:8px">Adds per-tenant rate limits; agent ran the full suite.</p></div>
+<div class="box clr">${clr}</div></div>`},
+
+run:v=>`${crumb('Acme API / Runs / R-8f3c')}<h1>Add per-tenant rate limits</h1><p class="sub">Backend engineer agent working on task T-219 in project api-core.</p>
+<div class="strip big" style="--cols:118px minmax(0,1.4fr) minmax(0,1.4fr) minmax(0,1fr) minmax(0,.9fr) minmax(0,.6fr)">
+<div><div class="lab">State</div><div class="v wa">${ic('wait')} AWAITING</div></div><div><div class="lab">Agent</div><div class="v ac">${ic('bot')} Backend engineer</div></div>
+<div><div class="lab">Model</div><div class="v"><code>claude-sonnet-5-5</code></div></div><div><div class="lab">Spend</div><div class="v">$1.84 of $5.00</div></div>
+<div><div class="lab">Started</div><div class="v">13:02</div></div><div><div class="lab">Version</div><div class="v"><code>v12</code></div></div></div>
+<div class="cols" style="grid-template-columns:minmax(0,1fr) 260px"><div class="box"><div class="lab">What happened</div><ul class="list tl">
+<li><span class="mono mut">13:02</span><span class="ac">${ic('bot')}</span><span>Planned 4 steps from requirement R-31</span></li>
+<li><span class="mono mut">13:05</span><span class="ac">${ic('bot')}</span><span>Edited 6 files in <code>crates/api</code></span></li>
+<li><span class="mono mut">13:19</span><span class="ok">${ic('ok')}</span><span>Tests passed: unit 214, database 38, end-to-end 12</span></li>
+<li><span class="mono mut">13:22</span><span class="ac">${ic('bot')}</span><span>Opened pull request <code>acme/api#412</code></span></li>
+<li><span class="mono mut">13:23</span><span class="wa">${ic('wait')}</span><span>Asked for approval to merge · <a href="#" onclick="return false">Review</a></span></li></ul></div>
+<div class="box clr limits"><div class="lab">Limits</div><p style="margin-top:4px"><strong>$1.84</strong> <span class="mut">of $5.00 run budget</span></p><div class="meter" role="img" aria-label="37 percent of budget used"><i style="width:37%"></i></div><p class="mut" style="font-size:13px">37% used · 41 model calls</p><button class="btn2" style="width:100%;margin-top:10px">Stop run…</button></div></div>`};
+
+
+const q=new URLSearchParams(location.search);
+const screen=q.get('screen')||'home', sc=q.get('scheme')==='light'?'L':'D';
+const v=F.find(x=>x.k===19), t=v[sc], St=STATUS[sc], lb=LAB[v.lab];
+const [bg,sf,fg,mu,bd,pr,prf,ac]=t, lk=sc==='L'?pr:ac;
+const sel=`color-mix(in srgb,${pr} 14%,${bg})`;
+document.documentElement.style.cssText=`color-scheme:${sc==='D'?'dark':'light'};background:${bg};--bg2:${bg};--sf:${sf};--fg:${fg};--mu:${mu};--bd:${bd};--pr:${pr};--prf:${prf};--ac:${ac};--lk:${lk};--sel:${sel};--ring:${sc==='D'?'#b8f25c':'#3f6b00'};--ok:${St.ok};--wa:${St.wa};--de:${St.de};--fb:'IBM Plex Sans',system-ui,sans-serif;--fl:'IBM Plex Sans',system-ui,sans-serif;--fm:'IBM Plex Mono',ui-monospace,monospace;--r:${v.r}px;--row:${v.row}px;--ls:${lb[0]};--lt:${lb[1]};--lsp:${lb[2]};--lv:${lb[3]}`;
+document.getElementById('app').innerHTML=`<div class="mk s-${v.s} l-${v.l}">${top()}<div class="shell">${rail(screen)}<main class="main" id="main">${S[screen](v)}</main></div></div>`;
+document.title=({home:'Home',list:'Approvals',req:'Merge acme/api#412 into main',run:'Run R-8f3c'})[screen]+' — AI Company OS';
+}
+</script>
+</body></html>

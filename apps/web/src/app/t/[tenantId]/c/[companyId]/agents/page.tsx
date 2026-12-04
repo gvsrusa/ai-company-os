@@ -34,6 +34,7 @@ import {
 import { api } from '@/server/api';
 import { canManageCompanies, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
+import { Paged } from '@/components/paged';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
 export const metadata: Metadata = { title: 'AI employees' };
@@ -298,24 +299,29 @@ export default async function Agents({
               {manage && <EmptyContent>{newAgent('New AI employee')}</EmptyContent>}
             </Empty>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="pl-4">Name</TableHead>
-                  <TableHead className="max-sm:hidden">Role</TableHead>
-                  <TableHead className="max-sm:hidden">Design role</TableHead>
-                  <TableHead className="max-sm:hidden">Granted tools</TableHead>
-                  <TableHead className="max-sm:hidden">Model</TableHead>
-                  <TableHead>Status</TableHead>
-                  {manage && (
-                    <TableHead className="pr-4">
-                      <span className="sr-only">Actions</span>
-                    </TableHead>
-                  )}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {agents.items.map((a) => (
+            <Paged
+              label="AI employees"
+              head={
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="pl-4">Name</TableHead>
+                    <TableHead className="max-sm:hidden">Role</TableHead>
+                    <TableHead className="max-sm:hidden">Design role</TableHead>
+                    <TableHead className="max-sm:hidden">Granted tools</TableHead>
+                    <TableHead className="max-sm:hidden">Model</TableHead>
+                    <TableHead>Status</TableHead>
+                    {manage && (
+                      <TableHead className="pr-4">
+                        <span className="sr-only">Actions</span>
+                      </TableHead>
+                    )}
+                  </TableRow>
+                </TableHeader>
+              }
+              rows={agents.items.map((a) => ({
+                key: a.id,
+                text: `${a.name} ${a.roleTitle}`,
+                node: (
                   <TableRow key={a.id}>
                     <TableCell className="pl-4 font-semibold max-sm:whitespace-normal">
                       {a.name}
@@ -489,9 +495,9 @@ export default async function Agents({
                       </TableCell>
                     )}
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                ),
+              }))}
+            />
           )}
         </Section>
       )}
@@ -846,25 +852,30 @@ export default async function Agents({
                 No endpoints. Runs use local Ollama models only.
               </p>
             ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="pl-4">Alias</TableHead>
-                    <TableHead className="max-sm:hidden">Base URL</TableHead>
-                    <TableHead className="max-sm:hidden">Credential</TableHead>
-                    <TableHead className="max-sm:hidden">
-                      Price per 1k tokens (prompt / completion)
-                    </TableHead>
-                    <TableHead className="max-sm:hidden">Completion receipts</TableHead>
-                    {manage && (
-                      <TableHead className="pr-4">
-                        <span className="sr-only">Actions</span>
+              <Paged
+                label="endpoints"
+                head={
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="pl-4">Alias</TableHead>
+                      <TableHead className="max-sm:hidden">Base URL</TableHead>
+                      <TableHead className="max-sm:hidden">Credential</TableHead>
+                      <TableHead className="max-sm:hidden">
+                        Price per 1k tokens (prompt / completion)
                       </TableHead>
-                    )}
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {endpoints.items.map((e) => (
+                      <TableHead className="max-sm:hidden">Completion receipts</TableHead>
+                      {manage && (
+                        <TableHead className="pr-4">
+                          <span className="sr-only">Actions</span>
+                        </TableHead>
+                      )}
+                    </TableRow>
+                  </TableHeader>
+                }
+                rows={endpoints.items.map((e) => ({
+                  key: e.id,
+                  text: `${e.alias} ${e.baseUrl}`,
+                  node: (
                     <TableRow key={e.id}>
                       <TableCell className="pl-4 max-sm:whitespace-normal">
                         <Mono>{e.alias}</Mono>
@@ -954,9 +965,9 @@ export default async function Agents({
                         </TableCell>
                       )}
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
+                  ),
+                }))}
+              />
             )}
           </Section>
         </>

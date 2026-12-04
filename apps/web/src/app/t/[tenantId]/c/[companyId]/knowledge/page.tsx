@@ -15,14 +15,7 @@ import { Mono, Section } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
+import { TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ActionForm } from '@/components/action-form';
 import { createKnowledgeAction, rebuildSummaryAction } from '@/app/knowledge-actions';
 import { editKnowledgeAction, invalidateKnowledgeAction } from '@/app/admin-actions';
@@ -40,6 +33,7 @@ import { ReflectionProposalsSection } from '@/components/knowledge-quarantine';
 import { api } from '@/server/api';
 import { canCreateProjects, canManageCompanies, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
+import { Paged } from '@/components/paged';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
 export const metadata: Metadata = { title: 'Knowledge' };
@@ -381,55 +375,61 @@ export default async function Knowledge({
               {searching ? 'Nothing recorded matches.' : 'Nothing has been recorded yet.'}
             </p>
           ) : (
-            <ul className="m-0 list-none divide-y p-0">
-              {result.items.map((h) => (
-                <li key={h.id} className="px-4 py-4">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <KindBadge kind={h.kind} />
-                    <Link
-                      className="font-semibold"
-                      href={`/t/${tenantId}/c/${companyId}/knowledge/${h.id}`}
-                    >
-                      {h.title}
-                    </Link>
-                    {h.classification !== 'internal' && (
-                      <Badge variant="outline">{label(h.classification)}</Badge>
-                    )}
-                  </div>
-                  <p className="mt-2 mb-3 max-w-[80ch] break-words">{h.excerpt}</p>
-                  <dl className="m-0 grid gap-x-6 gap-y-2 sm:grid-cols-2">
-                    <div>
-                      <dt className="text-xs font-medium text-muted-foreground">Source</dt>
-                      <dd className="m-0 break-words">
-                        <Provenance p={h.provenance} />
-                      </dd>
+            <Paged
+              label="knowledge entries"
+              className="m-0 list-none divide-y p-0"
+              rows={result.items.map((h) => ({
+                key: h.id,
+                text: `${h.title} ${h.excerpt}`,
+                node: (
+                  <li key={h.id} className="px-4 py-4">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <KindBadge kind={h.kind} />
+                      <Link
+                        className="font-semibold"
+                        href={`/t/${tenantId}/c/${companyId}/knowledge/${h.id}`}
+                      >
+                        {h.title}
+                      </Link>
+                      {h.classification !== 'internal' && (
+                        <Badge variant="outline">{label(h.classification)}</Badge>
+                      )}
                     </div>
-                    <div>
-                      <dt className="text-xs font-medium text-muted-foreground">Freshness</dt>
-                      <dd className="m-0">
-                        <Freshness f={h.freshness} />
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-xs font-medium text-muted-foreground">About</dt>
-                      <dd className="m-0">{scopeName.get(h.scopeId) ?? label(h.scopeType)}</dd>
-                    </div>
-                    <div>
-                      <dt className="text-xs font-medium text-muted-foreground">Author</dt>
-                      <dd className="m-0">{AUTHOR[h.authorType]}</dd>
-                    </div>
-                  </dl>
-                  {write &&
-                    (h.freshness.status === 'current' || h.freshness.status === 'stale') && (
-                      <p className="mt-3 mb-0">
-                        <Link href={`?edit=${h.id}#edit-h`}>
-                          Edit or invalidate<span className="sr-only"> “{h.title}”</span>
-                        </Link>
-                      </p>
-                    )}
-                </li>
-              ))}
-            </ul>
+                    <p className="mt-2 mb-3 max-w-[80ch] break-words">{h.excerpt}</p>
+                    <dl className="m-0 grid gap-x-6 gap-y-2 sm:grid-cols-2">
+                      <div>
+                        <dt className="text-xs font-medium text-muted-foreground">Source</dt>
+                        <dd className="m-0 break-words">
+                          <Provenance p={h.provenance} />
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs font-medium text-muted-foreground">Freshness</dt>
+                        <dd className="m-0">
+                          <Freshness f={h.freshness} />
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs font-medium text-muted-foreground">About</dt>
+                        <dd className="m-0">{scopeName.get(h.scopeId) ?? label(h.scopeType)}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs font-medium text-muted-foreground">Author</dt>
+                        <dd className="m-0">{AUTHOR[h.authorType]}</dd>
+                      </div>
+                    </dl>
+                    {write &&
+                      (h.freshness.status === 'current' || h.freshness.status === 'stale') && (
+                        <p className="mt-3 mb-0">
+                          <Link href={`?edit=${h.id}#edit-h`}>
+                            Edit or invalidate<span className="sr-only"> “{h.title}”</span>
+                          </Link>
+                        </p>
+                      )}
+                  </li>
+                ),
+              }))}
+            />
           )}
           {result.truncated && (
             <p className="m-0 border-t px-4 py-3 text-muted-foreground">
@@ -454,16 +454,21 @@ export default async function Knowledge({
           ) : failures.data.items.length === 0 ? (
             <p className="m-0 px-4 py-5 text-muted-foreground">No failures.</p>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="pl-4">When</TableHead>
-                  <TableHead className="max-sm:hidden">From</TableHead>
-                  <TableHead className="pr-4">Error</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {failures.data.items.map((f) => (
+            <Paged
+              label="recording failures"
+              head={
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="pl-4">When</TableHead>
+                    <TableHead className="max-sm:hidden">From</TableHead>
+                    <TableHead className="pr-4">Error</TableHead>
+                  </TableRow>
+                </TableHeader>
+              }
+              rows={failures.data.items.map((f) => ({
+                key: f.id,
+                text: `${f.subjectType.replace('_', ' ')} ${f.error} ${f.errorCode ?? ''}`,
+                node: (
                   <TableRow key={f.id}>
                     <TableCell className="pl-4">
                       <span className="tabular-nums">{when(f.at)}</span>
@@ -497,9 +502,9 @@ export default async function Knowledge({
                       )}
                     </TableCell>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                ),
+              }))}
+            />
           )}
           {failures.ok && failures.data.truncated && (
             <p className="m-0 border-t px-4 py-3 text-muted-foreground">

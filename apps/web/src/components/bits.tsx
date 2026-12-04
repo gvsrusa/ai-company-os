@@ -26,9 +26,9 @@ const OFF = new Set(['offline']);
 /** A record status as a word plus an icon, so the state never rests on colour alone. */
 export function StatusBadge({ status, text }: { status: string; text?: string }) {
   const words = text ?? label(status.replace(/_/g, ' '));
-  // One shape for every state: a squared chip with a quiet tint; the word (and, for states that
+  // One shape for every state: a rounded strip chip with a quiet tint; the word (and, for states that
   // ask for attention, an icon) carries the meaning, never colour alone.
-  const base = 'rounded-md border-transparent px-1.5';
+  const base = 'rounded-full border-transparent px-2';
   if (GOOD.has(status))
     return (
       <Badge variant="outline" className={`${base} bg-success/10 text-success`}>
@@ -148,6 +148,44 @@ export function Section({
       </CardHeader>
       <CardContent className="px-0">{children}</CardContent>
     </Card>
+  );
+}
+
+/**
+ * Flight strip (ADR-0211): a record's key facts as fixed bays of label + value under its title.
+ * The first bay is the record's state and carries the primary edge.
+ */
+export function Strip({
+  label: name,
+  bays,
+}: {
+  label: string;
+  bays: { label: string; value: ReactNode; mono?: boolean }[];
+}) {
+  // ponytail: 1 px right/bottom shadows draw the rules between bays; the container clips the
+  // outer ones, and an unfilled last row stays the surface colour.
+  return (
+    <div role="group" aria-label={name} className="mb-6">
+      <dl className="m-0 grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border bg-card sm:grid-cols-3 lg:auto-cols-fr lg:grid-flow-col lg:grid-cols-none">
+        {bays.map((b, i) => (
+          <div
+            key={b.label}
+            className={`min-w-0 px-3 py-2 ${
+              i === 0
+                ? 'rounded-tl-[11px] shadow-[inset_0_0_0_2px_var(--primary),1px_1px_0_0_var(--border)] forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid lg:rounded-bl-[11px]'
+                : 'shadow-[1px_1px_0_0_var(--border)]'
+            }`}
+          >
+            <dt className="text-xs leading-4 text-muted-foreground">{b.label}</dt>
+            <dd
+              className={`m-0 mt-1 leading-5 [overflow-wrap:anywhere] ${b.mono ? 'font-mono text-[13px]' : 'text-sm font-medium'}`}
+            >
+              {b.value}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </div>
   );
 }
 

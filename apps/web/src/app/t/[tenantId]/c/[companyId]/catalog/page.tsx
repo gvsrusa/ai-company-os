@@ -4,18 +4,12 @@ import { CatalogSearchResult, Company } from '@aicos/contracts';
 import { label } from '@/components/chrome';
 import { Mono, Section } from '@/components/bits';
 import { Button } from '@/components/ui/button';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
+import { TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { SectionTitle } from '@/components/catalog-bits';
 import { api } from '@/server/api';
 import { must } from '@/server/data';
 import type { Metadata } from 'next';
+import { Paged } from '@/components/paged';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
 export const metadata: Metadata = { title: 'Find an API' };
@@ -100,18 +94,23 @@ export default async function CatalogSearch({
               <Link href={`/t/${tenantId}/c/${companyId}/requests`}>Ask another team</Link>
             </p>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="pl-4">Match</TableHead>
-                  <TableHead>Type</TableHead>
-                  <TableHead>Application</TableHead>
-                  <TableHead>Owner</TableHead>
-                  <TableHead className="pr-4">Version</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {result.items.map((h, n) => (
+            <Paged
+              label="catalog matches"
+              head={
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="pl-4">Match</TableHead>
+                    <TableHead>Type</TableHead>
+                    <TableHead>Application</TableHead>
+                    <TableHead>Owner</TableHead>
+                    <TableHead className="pr-4">Version</TableHead>
+                  </TableRow>
+                </TableHeader>
+              }
+              rows={result.items.map((h, n) => ({
+                key: `${h.kind}-${h.applicationId}-${h.interfaceId ?? ''}-${h.method ?? ''}-${h.path ?? ''}-${n}`,
+                text: `${h.title} ${h.path ?? ''} ${h.applicationName} ${h.owningProjectName}`,
+                node: (
                   <TableRow
                     key={`${h.kind}-${h.applicationId}-${h.interfaceId ?? ''}-${h.method ?? ''}-${h.path ?? ''}-${n}`}
                   >
@@ -145,9 +144,9 @@ export default async function CatalogSearch({
                       )}
                     </TableCell>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                ),
+              }))}
+            />
           )}
           {result.truncated && (
             <p className="m-0 border-t px-4 py-3 text-muted-foreground">

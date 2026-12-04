@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { TriangleAlert } from 'lucide-react';
 import { ApprovalRequest, DeploymentLiveRelease, PullRequest } from '@aicos/contracts';
 import { when } from '@/components/chrome';
-import { Mono, PageHead, Section, StatusBadge } from '@/components/bits';
+import { Mono, PageHead, Section, StatusBadge, Strip } from '@/components/bits';
 import { shortDigest } from '@/components/catalog-bits';
 import { ActionForm } from '@/components/action-form';
 import { personLabel } from '@/components/person';
@@ -186,15 +186,6 @@ export default async function ApprovalRequestPage({
       </nav>
       <PageHead
         title={r.title}
-        meta={
-          <>
-            <StatusBadge status={r.status} />
-            <span>Expires {when(r.expiresAt)}</span>
-            <span title="Record version. Decisions must start from the latest version.">
-              <Mono>v{r.version}</Mono>
-            </span>
-          </>
-        }
         actions={
           r.canRevoke && (
             <FormOverlay
@@ -225,6 +216,38 @@ export default async function ApprovalRequestPage({
             </FormOverlay>
           )
         }
+      />
+
+      <Strip
+        label="Request summary"
+        bays={[
+          { label: 'State', value: <StatusBadge status={r.status} /> },
+          {
+            label: 'Approvals',
+            value: `${r.approvals} of ${r.policy.requiredApprovals}`,
+            mono: true,
+          },
+          {
+            label: 'Requested by',
+            value:
+              r.requestedBy.type === 'agent' ? (
+                <span className="text-agent">AI employee</span>
+              ) : (
+                requester
+              ),
+          },
+          { label: 'Action', value: r.action, mono: true },
+          { label: 'Expires', value: when(r.expiresAt) },
+          {
+            label: 'Version',
+            value: (
+              <span title="Record version. Decisions must start from the latest version.">
+                v{r.version}
+              </span>
+            ),
+            mono: true,
+          },
+        ]}
       />
 
       {stuck && (
@@ -294,7 +317,10 @@ export default async function ApprovalRequestPage({
       )}
 
       {r.canDecide && (
-        <section aria-labelledby="decide-h" className="mb-5 grid gap-3 rounded-lg border p-4">
+        <section
+          aria-labelledby="decide-h"
+          className="mb-5 grid gap-3 rounded-lg border border-l-4 border-l-primary bg-card p-4"
+        >
           <div>
             <h2 id="decide-h" className="m-0 text-sm font-semibold">
               {r.decideAsSoleApprover

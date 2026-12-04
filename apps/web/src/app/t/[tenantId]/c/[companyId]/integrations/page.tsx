@@ -31,6 +31,7 @@ import { repositoryRowHref } from '@/components/setup-actions';
 import { api } from '@/server/api';
 import { canManageCompanies, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
+import { Paged } from '@/components/paged';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
 export const metadata: Metadata = { title: 'Integrations' };
@@ -314,92 +315,98 @@ export default async function Integrations({
                 {manage && <EmptyContent>{newGithub('New GitHub connection')}</EmptyContent>}
               </Empty>
             ) : (
-              <ul className="m-0 list-none divide-y p-0">
-                {github.map((c) => (
-                  <li key={c.id} className="px-4 py-4">
-                    <h3 className="m-0 mb-3 flex flex-wrap items-center gap-2 text-base font-semibold">
-                      {c.displayName}
-                      <StatusBadge status={c.status} />
-                    </h3>
-                    <dl className="kv">
-                      <dt>Credential</dt>
-                      <dd>
-                        <Mono>{c.credentialRef}</Mono>
-                      </dd>
-                      <dt>Signed in as</dt>
-                      <dd>{c.accountLogin ?? 'Not verified'}</dd>
-                      <dt>Last checked</dt>
-                      <dd>
-                        {c.lastVerifiedAt ? (
-                          <span className="tabular-nums">{when(c.lastVerifiedAt)}</span>
-                        ) : (
-                          'Never'
-                        )}
-                      </dd>
-                      {c.lastError && (
-                        <>
-                          <dt>Last error</dt>
-                          <dd>{c.lastError}</dd>
-                        </>
-                      )}
-                      <dt>Webhooks</dt>
-                      <dd>
-                        {c.webhookSecretRef ? (
-                          <>
-                            Signed with <Mono>{c.webhookSecretRef}</Mono>; deliver to{' '}
-                            <Mono>/webhooks/github/{c.id}</Mono>
-                          </>
-                        ) : (
-                          'Not configured'
-                        )}
-                      </dd>
-                    </dl>
-                    {manage && c.status !== 'revoked' && (
-                      <div
-                        role="group"
-                        aria-label={`Actions for ${c.displayName}`}
-                        className="mt-3 flex flex-wrap items-start gap-2"
-                      >
-                        <ActionForm
-                          id={`verify-${c.id}`}
-                          action={verifyConnectionAction.bind(null, tenantId, companyId, c.id)}
-                          submit={
-                            <>
-                              Verify with GitHub<span className="sr-only">: {c.displayName}</span>
-                            </>
-                          }
-                          pending="Checking…"
-                          fields={[]}
-                        />
-                        <ActionForm
-                          id={`revoke-${c.id}`}
-                          confirm={{
-                            title: 'Revoke this connection?',
-                            description:
-                              'Anything that uses it stops working at once. A revoked connection cannot be restored.',
-                            action: 'Revoke connection',
-                          }}
-                          destructive
-                          action={revokeConnectionAction.bind(
-                            null,
-                            tenantId,
-                            companyId,
-                            c.id,
-                            c.version,
+              <Paged
+                label="GitHub connections"
+                className="m-0 list-none divide-y p-0"
+                rows={github.map((c) => ({
+                  key: c.id,
+                  text: c.displayName,
+                  node: (
+                    <li key={c.id} className="px-4 py-4">
+                      <h3 className="m-0 mb-3 flex flex-wrap items-center gap-2 text-base font-semibold">
+                        {c.displayName}
+                        <StatusBadge status={c.status} />
+                      </h3>
+                      <dl className="kv">
+                        <dt>Credential</dt>
+                        <dd>
+                          <Mono>{c.credentialRef}</Mono>
+                        </dd>
+                        <dt>Signed in as</dt>
+                        <dd>{c.accountLogin ?? 'Not verified'}</dd>
+                        <dt>Last checked</dt>
+                        <dd>
+                          {c.lastVerifiedAt ? (
+                            <span className="tabular-nums">{when(c.lastVerifiedAt)}</span>
+                          ) : (
+                            'Never'
                           )}
-                          submit={
+                        </dd>
+                        {c.lastError && (
+                          <>
+                            <dt>Last error</dt>
+                            <dd>{c.lastError}</dd>
+                          </>
+                        )}
+                        <dt>Webhooks</dt>
+                        <dd>
+                          {c.webhookSecretRef ? (
                             <>
-                              Revoke<span className="sr-only">: {c.displayName}</span>
+                              Signed with <Mono>{c.webhookSecretRef}</Mono>; deliver to{' '}
+                              <Mono>/webhooks/github/{c.id}</Mono>
                             </>
-                          }
-                          pending="Revoking…"
-                          fields={[]}
-                        />
-                      </div>
-                    )}
-                  </li>
-                ))}
-              </ul>
+                          ) : (
+                            'Not configured'
+                          )}
+                        </dd>
+                      </dl>
+                      {manage && c.status !== 'revoked' && (
+                        <div
+                          role="group"
+                          aria-label={`Actions for ${c.displayName}`}
+                          className="mt-3 flex flex-wrap items-start gap-2"
+                        >
+                          <ActionForm
+                            id={`verify-${c.id}`}
+                            action={verifyConnectionAction.bind(null, tenantId, companyId, c.id)}
+                            submit={
+                              <>
+                                Verify with GitHub<span className="sr-only">: {c.displayName}</span>
+                              </>
+                            }
+                            pending="Checking…"
+                            fields={[]}
+                          />
+                          <ActionForm
+                            id={`revoke-${c.id}`}
+                            confirm={{
+                              title: 'Revoke this connection?',
+                              description:
+                                'Anything that uses it stops working at once. A revoked connection cannot be restored.',
+                              action: 'Revoke connection',
+                            }}
+                            destructive
+                            action={revokeConnectionAction.bind(
+                              null,
+                              tenantId,
+                              companyId,
+                              c.id,
+                              c.version,
+                            )}
+                            submit={
+                              <>
+                                Revoke<span className="sr-only">: {c.displayName}</span>
+                              </>
+                            }
+                            pending="Revoking…"
+                            fields={[]}
+                          />
+                        </div>
+                      )}
+                    </li>
+                  ),
+                }))}
+              />
             )}
           </Section>
 
@@ -438,188 +445,204 @@ export default async function Integrations({
                 No REST, MCP or database connections yet.
               </p>
             ) : (
-              <ul className="m-0 list-none divide-y p-0">
-                {others.map((c) => {
+              <Paged
+                label="connections"
+                className="m-0 list-none divide-y p-0"
+                rows={others.map((c) => {
                   const canExport =
                     c.provider === 'postgres' && c.status === 'active' && tenant.role !== 'auditor';
                   const live = manage && c.status !== 'revoked';
-                  return (
-                    <li key={c.id} className="px-4 py-4">
-                      <h3 className="m-0 mb-3 flex flex-wrap items-center gap-2 text-base font-semibold">
-                        {c.displayName}
-                        <span className="font-normal">
-                          <Mono>{c.alias}</Mono>
-                        </span>
-                        <StatusBadge status={c.status} />
-                      </h3>
-                      <dl className="kv">
-                        <dt>Kind</dt>
-                        <dd>{kind[c.provider]}</dd>
-                        {c.provider !== 'postgres' && (
-                          <>
-                            <dt>Target</dt>
-                            <dd>
-                              <Mono>{String(c.config.baseUrl ?? c.config.endpointUrl ?? '')}</Mono>
-                            </dd>
-                          </>
-                        )}
-                        {c.provider === 'http' && (
-                          <>
-                            <dt>Allowed paths</dt>
-                            <dd>{(c.config.allowedPaths as string[] | undefined)?.join(', ')}</dd>
-                          </>
-                        )}
-                        <dt>Credential</dt>
-                        <dd>{c.credentialRef ? <Mono>{c.credentialRef}</Mono> : 'None'}</dd>
-                        <dt>Private network</dt>
-                        <dd>{c.allowPrivateNetwork ? 'Allowed by an owner' : 'Not allowed'}</dd>
-                        <dt>Reached as</dt>
-                        <dd>{c.accountLogin ?? 'Not verified'}</dd>
-                        <dt>Last checked</dt>
-                        <dd>
-                          {c.lastVerifiedAt ? (
-                            <span className="tabular-nums">{when(c.lastVerifiedAt)}</span>
-                          ) : (
-                            'Never'
+                  return {
+                    key: c.id,
+                    text: `${c.displayName} ${c.provider}`,
+                    node: (
+                      <li key={c.id} className="px-4 py-4">
+                        <h3 className="m-0 mb-3 flex flex-wrap items-center gap-2 text-base font-semibold">
+                          {c.displayName}
+                          <span className="font-normal">
+                            <Mono>{c.alias}</Mono>
+                          </span>
+                          <StatusBadge status={c.status} />
+                        </h3>
+                        <dl className="kv">
+                          <dt>Kind</dt>
+                          <dd>{kind[c.provider]}</dd>
+                          {c.provider !== 'postgres' && (
+                            <>
+                              <dt>Target</dt>
+                              <dd>
+                                <Mono>
+                                  {String(c.config.baseUrl ?? c.config.endpointUrl ?? '')}
+                                </Mono>
+                              </dd>
+                            </>
                           )}
-                        </dd>
-                        {c.lastError && (
-                          <>
-                            <dt>Last error</dt>
-                            <dd>{c.lastError}</dd>
-                          </>
-                        )}
-                        {c.provider === 'mcp' && (
-                          <>
-                            <dt>Tools</dt>
-                            <dd>
-                              {c.tools.length
-                                ? c.tools
-                                    .map(
-                                      (x) =>
-                                        `${x.name} (${x.readOnly ? 'read-only' : 'needs approval'})`,
-                                    )
-                                    .join('; ')
-                                : 'None discovered yet'}
-                            </dd>
-                          </>
-                        )}
-                      </dl>
-                      {(live || canExport) && (
-                        <div
-                          role="group"
-                          aria-label={`Actions for ${c.displayName}`}
-                          className="mt-3 flex flex-wrap items-start gap-2"
-                        >
-                          {live && (
-                            <ActionForm
-                              id={`verify-${c.id}`}
-                              action={verifyConnectionAction.bind(null, tenantId, companyId, c.id)}
-                              submit="Verify connection"
-                              pending="Checking…"
-                              fields={[]}
-                            />
+                          {c.provider === 'http' && (
+                            <>
+                              <dt>Allowed paths</dt>
+                              <dd>{(c.config.allowedPaths as string[] | undefined)?.join(', ')}</dd>
+                            </>
                           )}
-                          {live && c.provider === 'mcp' && c.tools.length > 0 && (
-                            <FormOverlay
-                              trigger={
-                                <>
-                                  Read-only tools
-                                  <span className="sr-only"> of {c.displayName}</span>
-                                </>
-                              }
-                              size="sm"
-                              title={`Read-only tools of ${c.displayName}`}
-                            >
+                          <dt>Credential</dt>
+                          <dd>{c.credentialRef ? <Mono>{c.credentialRef}</Mono> : 'None'}</dd>
+                          <dt>Private network</dt>
+                          <dd>{c.allowPrivateNetwork ? 'Allowed by an owner' : 'Not allowed'}</dd>
+                          <dt>Reached as</dt>
+                          <dd>{c.accountLogin ?? 'Not verified'}</dd>
+                          <dt>Last checked</dt>
+                          <dd>
+                            {c.lastVerifiedAt ? (
+                              <span className="tabular-nums">{when(c.lastVerifiedAt)}</span>
+                            ) : (
+                              'Never'
+                            )}
+                          </dd>
+                          {c.lastError && (
+                            <>
+                              <dt>Last error</dt>
+                              <dd>{c.lastError}</dd>
+                            </>
+                          )}
+                          {c.provider === 'mcp' && (
+                            <>
+                              <dt>Tools</dt>
+                              <dd>
+                                {c.tools.length
+                                  ? c.tools
+                                      .map(
+                                        (x) =>
+                                          `${x.name} (${x.readOnly ? 'read-only' : 'needs approval'})`,
+                                      )
+                                      .join('; ')
+                                  : 'None discovered yet'}
+                              </dd>
+                            </>
+                          )}
+                        </dl>
+                        {(live || canExport) && (
+                          <div
+                            role="group"
+                            aria-label={`Actions for ${c.displayName}`}
+                            className="mt-3 flex flex-wrap items-start gap-2"
+                          >
+                            {live && (
                               <ActionForm
-                                id={`tools-${c.id}`}
-                                action={setToolPolicyAction.bind(
+                                id={`verify-${c.id}`}
+                                action={verifyConnectionAction.bind(
+                                  null,
+                                  tenantId,
+                                  companyId,
+                                  c.id,
+                                )}
+                                submit="Verify connection"
+                                pending="Checking…"
+                                fields={[]}
+                              />
+                            )}
+                            {live && c.provider === 'mcp' && c.tools.length > 0 && (
+                              <FormOverlay
+                                trigger={
+                                  <>
+                                    Read-only tools
+                                    <span className="sr-only"> of {c.displayName}</span>
+                                  </>
+                                }
+                                size="sm"
+                                title={`Read-only tools of ${c.displayName}`}
+                              >
+                                <ActionForm
+                                  id={`tools-${c.id}`}
+                                  action={setToolPolicyAction.bind(
+                                    null,
+                                    tenantId,
+                                    companyId,
+                                    c.id,
+                                    c.version,
+                                  )}
+                                  submit="Save read-only tools"
+                                  pending="Saving…"
+                                  fields={[
+                                    {
+                                      kind: 'checkboxes',
+                                      name: 'readOnlyTools',
+                                      label: 'Read-only tools (run without approval)',
+                                      options: c.tools.map((x) => ({
+                                        value: x.name,
+                                        label: x.name,
+                                      })),
+                                      defaultValues: c.tools
+                                        .filter((x) => x.readOnly)
+                                        .map((x) => x.name),
+                                    },
+                                  ]}
+                                />
+                              </FormOverlay>
+                            )}
+                            {canExport && (
+                              <FormOverlay
+                                trigger={
+                                  <>
+                                    Request export
+                                    <span className="sr-only"> from {c.displayName}</span>
+                                  </>
+                                }
+                                size="sm"
+                                title={`Request export from ${c.displayName}`}
+                              >
+                                <ActionForm
+                                  id={`export-${c.id}`}
+                                  action={requestExportAction.bind(null, tenantId, c.id)}
+                                  idempotencyKey={randomUUID()}
+                                  submit="Request export"
+                                  pending="Requesting…"
+                                  fields={[
+                                    {
+                                      kind: 'textarea',
+                                      name: 'query',
+                                      label: 'Query (one SELECT or WITH statement)',
+                                      maxLength: 2000,
+                                      code: true,
+                                    },
+                                    {
+                                      kind: 'text',
+                                      name: 'reason',
+                                      label: 'Reason',
+                                      required: true,
+                                      maxLength: 2000,
+                                    },
+                                  ]}
+                                />
+                              </FormOverlay>
+                            )}
+                            {live && (
+                              <ActionForm
+                                id={`revoke-${c.id}`}
+                                confirm={{
+                                  title: 'Revoke this connection?',
+                                  description:
+                                    'Anything that uses it stops working at once. A revoked connection cannot be restored.',
+                                  action: 'Revoke connection',
+                                }}
+                                destructive
+                                action={revokeConnectionAction.bind(
                                   null,
                                   tenantId,
                                   companyId,
                                   c.id,
                                   c.version,
                                 )}
-                                submit="Save read-only tools"
-                                pending="Saving…"
-                                fields={[
-                                  {
-                                    kind: 'checkboxes',
-                                    name: 'readOnlyTools',
-                                    label: 'Read-only tools (run without approval)',
-                                    options: c.tools.map((x) => ({ value: x.name, label: x.name })),
-                                    defaultValues: c.tools
-                                      .filter((x) => x.readOnly)
-                                      .map((x) => x.name),
-                                  },
-                                ]}
+                                submit="Revoke"
+                                pending="Revoking…"
+                                fields={[]}
                               />
-                            </FormOverlay>
-                          )}
-                          {canExport && (
-                            <FormOverlay
-                              trigger={
-                                <>
-                                  Request export
-                                  <span className="sr-only"> from {c.displayName}</span>
-                                </>
-                              }
-                              size="sm"
-                              title={`Request export from ${c.displayName}`}
-                            >
-                              <ActionForm
-                                id={`export-${c.id}`}
-                                action={requestExportAction.bind(null, tenantId, c.id)}
-                                idempotencyKey={randomUUID()}
-                                submit="Request export"
-                                pending="Requesting…"
-                                fields={[
-                                  {
-                                    kind: 'textarea',
-                                    name: 'query',
-                                    label: 'Query (one SELECT or WITH statement)',
-                                    maxLength: 2000,
-                                    code: true,
-                                  },
-                                  {
-                                    kind: 'text',
-                                    name: 'reason',
-                                    label: 'Reason',
-                                    required: true,
-                                    maxLength: 2000,
-                                  },
-                                ]}
-                              />
-                            </FormOverlay>
-                          )}
-                          {live && (
-                            <ActionForm
-                              id={`revoke-${c.id}`}
-                              confirm={{
-                                title: 'Revoke this connection?',
-                                description:
-                                  'Anything that uses it stops working at once. A revoked connection cannot be restored.',
-                                action: 'Revoke connection',
-                              }}
-                              destructive
-                              action={revokeConnectionAction.bind(
-                                null,
-                                tenantId,
-                                companyId,
-                                c.id,
-                                c.version,
-                              )}
-                              submit="Revoke"
-                              pending="Revoking…"
-                              fields={[]}
-                            />
-                          )}
-                        </div>
-                      )}
-                    </li>
-                  );
+                            )}
+                          </div>
+                        )}
+                      </li>
+                    ),
+                  };
                 })}
-              </ul>
+              />
             )}
           </Section>
         </div>
@@ -648,87 +671,93 @@ export default async function Integrations({
               {manage && <EmptyContent>{newSubscription('New event subscription')}</EmptyContent>}
             </Empty>
           ) : (
-            <ul className="m-0 list-none divide-y p-0">
-              {subs.items.map((s) => {
+            <Paged
+              label="event subscriptions"
+              className="m-0 list-none divide-y p-0"
+              rows={subs.items.map((s) => {
                 const log = logs.get(s.id);
-                return (
-                  <li key={s.id} className="px-4 py-4">
-                    <h3 className="m-0 mb-3 flex flex-wrap items-center gap-2 text-base font-semibold">
-                      {s.name}
-                      <StatusBadge status={s.status} />
-                    </h3>
-                    <dl className="kv">
-                      <dt>Events</dt>
-                      <dd>{s.eventTypes.join(', ')}</dd>
-                      <dt>Target</dt>
-                      <dd>
-                        <Mono>{s.targetUrl}</Mono>
-                      </dd>
-                      <dt>Signing secret</dt>
-                      <dd>
-                        <Mono>{s.secretRef}</Mono>
-                      </dd>
-                      <dt>Deliveries</dt>
-                      <dd>
-                        {s.deliveries.delivered} delivered, {s.deliveries.failed} failed attempts,{' '}
-                        {s.deliveries.deadLettered} dead-lettered
-                      </dd>
-                    </dl>
-                    <details className="mt-3">
-                      <summary className="cursor-pointer font-medium">
-                        Delivery log for {s.name}
-                      </summary>
-                      <div className="mt-3">
-                        {!log || !log.ok ? (
-                          <p className="notice error">
-                            {log && !log.ok
-                              ? log.problem.detail
-                              : 'The delivery log is unavailable.'}
-                          </p>
-                        ) : (
-                          <DeliveryLog
-                            tenantId={tenantId}
-                            companyId={companyId}
-                            subscriptionId={s.id}
-                            name={s.name}
-                            items={log.data.items}
-                            canRetry={manage && s.status === 'active'}
-                          />
-                        )}
-                      </div>
-                    </details>
-                    {manage && s.status === 'active' && (
-                      <div
-                        role="group"
-                        aria-label={`Actions for ${s.name}`}
-                        className="mt-3 flex flex-wrap items-start gap-2"
-                      >
-                        <ActionForm
-                          id={`revoke-sub-${s.id}`}
-                          confirm={{
-                            title: 'Revoke this subscription?',
-                            description:
-                              'Events stop being delivered to it. A revoked subscription cannot be restored.',
-                            action: 'Revoke subscription',
-                          }}
-                          destructive
-                          action={revokeSubscriptionAction.bind(
-                            null,
-                            tenantId,
-                            companyId,
-                            s.id,
-                            s.version,
+                return {
+                  key: s.id,
+                  text: s.name,
+                  node: (
+                    <li key={s.id} className="px-4 py-4">
+                      <h3 className="m-0 mb-3 flex flex-wrap items-center gap-2 text-base font-semibold">
+                        {s.name}
+                        <StatusBadge status={s.status} />
+                      </h3>
+                      <dl className="kv">
+                        <dt>Events</dt>
+                        <dd>{s.eventTypes.join(', ')}</dd>
+                        <dt>Target</dt>
+                        <dd>
+                          <Mono>{s.targetUrl}</Mono>
+                        </dd>
+                        <dt>Signing secret</dt>
+                        <dd>
+                          <Mono>{s.secretRef}</Mono>
+                        </dd>
+                        <dt>Deliveries</dt>
+                        <dd>
+                          {s.deliveries.delivered} delivered, {s.deliveries.failed} failed attempts,{' '}
+                          {s.deliveries.deadLettered} dead-lettered
+                        </dd>
+                      </dl>
+                      <details className="mt-3">
+                        <summary className="cursor-pointer font-medium">
+                          Delivery log for {s.name}
+                        </summary>
+                        <div className="mt-3">
+                          {!log || !log.ok ? (
+                            <p className="notice error">
+                              {log && !log.ok
+                                ? log.problem.detail
+                                : 'The delivery log is unavailable.'}
+                            </p>
+                          ) : (
+                            <DeliveryLog
+                              tenantId={tenantId}
+                              companyId={companyId}
+                              subscriptionId={s.id}
+                              name={s.name}
+                              items={log.data.items}
+                              canRetry={manage && s.status === 'active'}
+                            />
                           )}
-                          submit="Revoke subscription"
-                          pending="Revoking…"
-                          fields={[]}
-                        />
-                      </div>
-                    )}
-                  </li>
-                );
+                        </div>
+                      </details>
+                      {manage && s.status === 'active' && (
+                        <div
+                          role="group"
+                          aria-label={`Actions for ${s.name}`}
+                          className="mt-3 flex flex-wrap items-start gap-2"
+                        >
+                          <ActionForm
+                            id={`revoke-sub-${s.id}`}
+                            confirm={{
+                              title: 'Revoke this subscription?',
+                              description:
+                                'Events stop being delivered to it. A revoked subscription cannot be restored.',
+                              action: 'Revoke subscription',
+                            }}
+                            destructive
+                            action={revokeSubscriptionAction.bind(
+                              null,
+                              tenantId,
+                              companyId,
+                              s.id,
+                              s.version,
+                            )}
+                            submit="Revoke subscription"
+                            pending="Revoking…"
+                            fields={[]}
+                          />
+                        </div>
+                      )}
+                    </li>
+                  ),
+                };
               })}
-            </ul>
+            />
           )}
         </Section>
       )}

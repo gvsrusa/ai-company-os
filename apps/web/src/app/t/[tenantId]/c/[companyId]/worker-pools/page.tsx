@@ -12,14 +12,7 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from '@/components/ui/empty';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
+import { TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ActionForm } from '@/components/action-form';
 import { createPoolAction, revokePoolAction } from '@/app/admin-actions';
 import { SectionTitle } from '@/components/catalog-bits';
@@ -27,6 +20,7 @@ import { api } from '@/server/api';
 import { canManageCompanies, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
 import { InstallationsSection } from './installations';
+import { Paged } from '@/components/paged';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
 export const metadata: Metadata = { title: 'Worker pools' };
@@ -144,26 +138,31 @@ export default async function WorkerPools({
             </EmptyHeader>
           </Empty>
         ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="pl-4">Name</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Online</TableHead>
-                <TableHead>Last seen</TableHead>
-                <TableHead>Worker version</TableHead>
-                <TableHead className={manage ? '' : 'pr-4'}>AI employees</TableHead>
-                {manage && (
-                  <TableHead className="pr-4">
-                    <span className="sr-only">Actions</span>
-                  </TableHead>
-                )}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {pools.items.map((p) => {
-                const names = assigned(p.id);
-                return (
+          <Paged
+            label="worker pools"
+            head={
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="pl-4">Name</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Online</TableHead>
+                  <TableHead>Last seen</TableHead>
+                  <TableHead>Worker version</TableHead>
+                  <TableHead className={manage ? '' : 'pr-4'}>AI employees</TableHead>
+                  {manage && (
+                    <TableHead className="pr-4">
+                      <span className="sr-only">Actions</span>
+                    </TableHead>
+                  )}
+                </TableRow>
+              </TableHeader>
+            }
+            rows={pools.items.map((p) => {
+              const names = assigned(p.id);
+              return {
+                key: p.id,
+                text: p.name,
+                node: (
                   <TableRow key={p.id}>
                     <TableCell className="pl-4 font-semibold">{p.name}</TableCell>
                     <TableCell>
@@ -259,10 +258,10 @@ export default async function WorkerPools({
                       </TableCell>
                     )}
                   </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
+                ),
+              };
+            })}
+          />
         )}
         {pools.items.length > 0 && (
           <p className="m-0 border-t px-4 py-3 text-muted-foreground">
@@ -285,18 +284,23 @@ export default async function WorkerPools({
 
       {waiting.length > 0 && (
         <Section id="waiting-h" title="Waiting for a newer worker">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="pl-4">Run</TableHead>
-                <TableHead>Waiting operation</TableHead>
-                <TableHead className="max-sm:hidden">Pool</TableHead>
-                <TableHead className="max-sm:hidden">Queued</TableHead>
-                <TableHead className="pr-4">Passed over by</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {waiting.map(({ pool, job }) => (
+          <Paged
+            label="jobs waiting for a newer worker"
+            head={
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="pl-4">Run</TableHead>
+                  <TableHead>Waiting operation</TableHead>
+                  <TableHead className="max-sm:hidden">Pool</TableHead>
+                  <TableHead className="max-sm:hidden">Queued</TableHead>
+                  <TableHead className="pr-4">Passed over by</TableHead>
+                </TableRow>
+              </TableHeader>
+            }
+            rows={waiting.map(({ pool, job }) => ({
+              key: job.jobId,
+              text: `${job.runId ?? ''} ${OPERATION[job.operation] ?? job.operation} ${pool}`,
+              node: (
                 <TableRow key={job.jobId}>
                   <TableCell className="pl-4">
                     {job.runId ? (
@@ -327,9 +331,9 @@ export default async function WorkerPools({
                     </span>
                   </TableCell>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+              ),
+            }))}
+          />
           <p className="m-0 border-t px-4 py-3 text-muted-foreground">
             Each job carries work an older worker cannot do safely (a run’s output allowance, its
             recorded workspace, a clean-copy publication or a same-worker recovery), so that worker

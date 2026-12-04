@@ -1,6 +1,8 @@
 # Design system — AI Company OS web
 
-Direction: **Ledger** (`docs/design/enterprise-ui.md`, APPROVED by the founder 2026-11-23).
+Direction: **Holding Pattern** on the Flight Strip layout (`docs/design/visual-identity.md`,
+APPROVED by the founder 2026-12-03; ADR-0211). It replaces the Ledger tokens and Inter
+(`docs/design/enterprise-ui.md`, 2026-11-23); Ledger's layout and pattern rules still hold.
 Foundation: shadcn/ui on Base UI with Tailwind CSS v4 (ADR-0049). Source of truth for tokens:
 `apps/web/src/app/globals.css`. Components: `apps/web/src/components/ui/` (stock shadcn) and the
 app-level pieces listed below. Do not invent tokens or restyle stock components per screen;
@@ -21,33 +23,42 @@ stylesheet survives in `@layer legacy` for screens not yet rebuilt; see "Migrati
 
 ## Tokens (light / dark via `prefers-color-scheme`)
 
-| Token                  | Light   | Dark              | Role                                    |
-| ---------------------- | ------- | ----------------- | --------------------------------------- |
-| `--background`         | #ffffff | #09090b           | content surface                         |
-| `--foreground`         | #09090b | #fafafa           | body text                               |
-| `--sidebar`, `--muted` | #f4f4f5 | #18181b / #27272a | canvas behind the surface, muted fills  |
-| `--muted-foreground`   | #52525b | #a1a1aa           | secondary text                          |
-| `--border`             | #e4e4e7 | #3f3f46           | borders, table rules (dark 1.9:1)       |
-| `--input`              | #71717a | #8b8b94           | form-control borders (3:1, WCAG 1.4.11) |
-| `--primary`, `--ring`  | #4338ca | #818cf8           | primary action, focus ring, current tab |
-| `--primary-foreground` | #ffffff | #09090b           | text on primary                         |
-| `--destructive`        | #b91c1c | #f87171           | errors, destructive actions             |
-| `--success`            | #166534 | #4ade80           | good states                             |
-| `--warning`            | #92400e | #fbbf24           | waiting states, attention edge          |
-| `--info`               | #1d4ed8 | #60a5fa           | informational (reserved)                |
-| `--radius`             | 0.5rem  |                   | 8 px cards and controls, 12 px surface  |
+| Token                  | Light   | Dark    | Role                                    |
+| ---------------------- | ------- | ------- | --------------------------------------- |
+| `--background`         | #f4f0f7 | #160f1c | page canvas                             |
+| `--card`, `--sidebar`  | #ffffff | #21182a | surfaces: cards, strips, sidebar        |
+| `--foreground`         | #1c1224 | #f1eaf6 | body text                               |
+| `--muted`, `--accent`  | #ece4f2 | #2c2236 | muted fills, hover                      |
+| `--muted-foreground`   | #574a63 | #b3a6c0 | secondary text                          |
+| `--border`             | #ddd3e5 | #3a2e47 | borders, table rules                    |
+| `--input`              | #8a7c97 | #7d6e8c | form-control borders (3:1, WCAG 1.4.11) |
+| `--primary`, `--ring`  | #3f6b00 | #b8f25c | clearance: primary action, focus, state |
+| `--primary-foreground` | #ffffff | #160f1c | text on primary                         |
+| `--agent`, `--info`    | #005f8a | #7fd3ff | agent-authored content; informational   |
+| `--destructive`        | #b4181e | #ff7b7b | errors, destructive actions             |
+| `--success`            | #17703c | #5ed38a | good states                             |
+| `--warning`            | #8f4a00 | #f2b14c | waiting states, attention edge          |
+| `--radius`             | 0.75rem |         | 12 px cards, strips; controls 8–10 px   |
 
 System settings (`globals.css`, utilities layer): `prefers-contrast: more` raises `--border`
-and `--line` to #71717a / #8b8b94 and secondary text to #3f3f46 / #d4d4d8;
+and `--line` to #6f6280 / #8f80a0 and secondary text to #3d3248 / #d9cfe3;
 `prefers-reduced-transparency` swaps the blurred dialog scrim for solid 50% black; on
 `pointer: coarse` fields are 44 px tall with 16 px text (no iOS focus zoom).
 
 The legacy layer still reads `--ink`, `--fog`, `--paper`, `--slate`, `--line`, `--teal*` and
-`--alert*`; they hold the Ledger values above and disappear with that layer.
+`--alert*`; they hold the Holding Pattern values above and disappear with that layer.
 
-- Typography: Inter (`--font-inter`), fallback `system-ui`. Body 0.875rem / 1.45; h1 1.5rem /
-  600; section titles 1.125rem / 600; table headers and labels 0.75–0.875rem / 500. Weights 400,
-  500, 600. Monospace (`ui-monospace`) for versions, timestamps, model names, ids.
+- Typography: IBM Plex Sans (`--font-plex-sans`), fallback `system-ui`. Body 0.875rem / 1.45;
+  h1 1.5rem / 600; section titles 1.125rem / 600; labels 0.75–0.875rem / 500, sentence case.
+  IBM Plex Mono (`--font-plex-mono`) for ids, versions, digests, model names and money. Sans loads
+  400/500/600/700 (500 and 700 are in use across screens). Both SIL OFL 1.1, self-hosted by
+  `next/font`.
+- Flight strip (`Strip` in `components/bits.tsx`): a record's key facts as bays of label + value
+  under its title (approval request, agent run). First bay = state, edged in `--primary`.
+- Clearance: the human decision panel has a 4 px `--primary` left edge.
+- Strip rows ("Waiting for you"): a rounded chip with a 2 px `--primary` border names the hold.
+- Lists: server cursor pages (`ListPages`) when the API pages; otherwise `Paged`
+  (`components/paged.tsx`, client): filter + Previous/Next above 20 rows (10 on the home strip).
 - Shape: 1 px borders; shadow only on dialogs, drawers and toasts.
 - Density: table rows 40 px; controls 32–36 px with a mouse and at least 44 px below 1024 px.
 - Icons: Lucide, 16 px, always next to a word or with an accessible name.

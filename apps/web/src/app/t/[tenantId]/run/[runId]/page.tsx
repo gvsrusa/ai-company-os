@@ -26,7 +26,7 @@ import type { z } from 'zod';
 import { personLabel } from '@/components/person';
 import { TriangleAlert } from 'lucide-react';
 import { label, usd, when } from '@/components/chrome';
-import { Mono, PageHead, Section, StatusBadge } from '@/components/bits';
+import { Mono, PageHead, Section, StatusBadge, Strip } from '@/components/bits';
 import {
   Table,
   TableBody,
@@ -451,20 +451,18 @@ export default async function RunInspector({
         title={`Run by ${run.agentName}`}
         meta={
           <>
-            <StatusBadge status={run.state} />
             <span aria-live="polite">
               {run.outcome
                 ? `Outcome: ${run.outcome.replace('_', ' ')}. `
                 : live
                   ? 'In progress; this page updates by itself. '
                   : ''}
-              Queued <span className="tabular-nums">{when(run.createdAt)}</span>
+              {/* Queued time is in the strip below. */}
               {run.endedAt && (
                 <>
-                  , ended <span className="tabular-nums">{when(run.endedAt)}</span>
+                  Ended <span className="tabular-nums">{when(run.endedAt)}</span>.
                 </>
               )}
-              .
               {live && run.deadlineAt && (
                 <>
                   {' '}
@@ -497,6 +495,23 @@ export default async function RunInspector({
             />
           )
         }
+      />
+      <Strip
+        label="Run summary"
+        bays={[
+          { label: 'State', value: <StatusBadge status={run.state} /> },
+          { label: 'Agent', value: <span className="text-agent">{run.agentName}</span> },
+          { label: 'Model', value: `${run.modelProvider}:${run.modelId}`, mono: true },
+          {
+            label: 'Spent',
+            value:
+              run.limits.maxCostMicros === null
+                ? usd(run.usage.costMicros)
+                : `${usd(run.usage.costMicros)} of ${usd(run.limits.maxCostMicros)}`,
+            mono: true,
+          },
+          { label: 'Queued', value: when(run.createdAt) },
+        ]}
       />
 
       {run.cancelRequestedAt && live && (
