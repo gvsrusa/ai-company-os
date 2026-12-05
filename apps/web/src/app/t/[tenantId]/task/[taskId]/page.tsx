@@ -29,6 +29,7 @@ import { buttonVariants } from '@/components/ui/button';
 import { label, when } from '@/components/chrome';
 import { Mono, PageHead, Section, StatusBadge, TabNav } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
+import { DecisionChoice } from '@/components/decision-choice';
 import {
   Table,
   TableBody,
@@ -287,6 +288,8 @@ export default async function TaskRecord({
   // Review decisions only for someone who may make them; others see who can.
   const offered = d.task.state === 'in_review' && !mayReview ? [] : moves;
   const here = `/t/${tenantId}/task/${taskId}`;
+  // ADR-0214: a reviewer decides in place, with the criteria and what was produced beside the choice.
+  const reviewing = d.task.state === 'in_review' && offered.length > 0;
   // The decide panel takes a tone only when work cannot go on: a failed run, or nobody to run it.
   const failed = d.task.state === 'failed';
   const blocked = d.task.state === 'ready' && !live && agents.length === 0;
@@ -361,12 +364,11 @@ export default async function TaskRecord({
     .filter((pr) => pr.state === 'open')
     .sort((a, b) => b.number - a.number);
   const reworkForm = (
-    <FormOverlay
-      key="rework"
-      trigger="Request rework"
-      title="Request rework"
-      description="The task goes back to Ready. Its next run is given your note and the evidence you cite as feedback on what to fix."
-    >
+    <>
+      <p className="mt-0 text-muted-foreground">
+        The task goes back to Ready. Its next run is given your note and the evidence you cite as
+        feedback on what to fix.
+      </p>
       <ActionForm
         id="move-rework"
         action={reworkTaskAction.bind(null, tenantId, taskId, d.task.version)}
@@ -430,7 +432,7 @@ export default async function TaskRecord({
             : []),
         ]}
       />
-    </FormOverlay>
+    </>
   );
   // ADR-0080: the pull request the reviewer reviewed, at the head and CI read shown here. The
   // acceptance refuses it if either changed since; the default is the latest run's latest one.
@@ -447,12 +449,13 @@ export default async function TaskRecord({
   // Acceptance receipt (ADR-0073): the reviewer names the run accepted and the evidence that
   // informed the decision, or states that none did; the receipt freezes them with this version.
   const acceptForm = (
-    <FormOverlay
-      key="accepted"
-      trigger="Accept work"
-      title="Accept work"
-      description={`Accept version ${d.task.version} because the result meets the criteria. The receipt keeps this version, its criteria, your note, the run and evidence you select, and the pull request you reviewed at the head and CI result shown here. If either changes before you accept, nothing is accepted and you are told what changed.`}
-    >
+    <>
+      <p className="mt-0 text-muted-foreground">
+        Accept version {d.task.version} because the result meets the criteria. The receipt keeps
+        this version, its criteria, your note, the run and evidence you select, and the pull request
+        you reviewed at the head and CI result shown here. If either changes before you accept,
+        nothing is accepted and you are told what changed.
+      </p>
       <ActionForm
         id="move-accepted"
         action={transitionTaskAction.bind(null, tenantId, taskId, d.task.version)}
@@ -554,7 +557,7 @@ export default async function TaskRecord({
             : []),
         ]}
       />
-    </FormOverlay>
+    </>
   );
   // Run intent (ADR-0056): one employee authorized in advance to start when dependencies clear.
   const intent = d.runIntent;
@@ -663,6 +666,12 @@ export default async function TaskRecord({
     rework &&
     !d.runs.some((r) => r.feedbackTransitionId === rework.id && r.outcome !== 'dispatch_failed')
       ? rework
+      : undefined;
+  // ADR-0214: after a decision (accepted, or sent back for rework), the next task in this project
+  // still waiting for review, so a reviewer moves on without returning to a list.
+  const nextReview =
+    d.task.state === 'accepted' || reworkPending
+      ? paneTasks.find((x) => x.state === 'in_review' && x.id !== d.task.id)
       : undefined;
   const reworkAgent = reworkPending
     ? d.runs.find((r) => r.id === reworkPending.reviewedRunId)?.agentId
@@ -887,6 +896,12 @@ export default async function TaskRecord({
               )
             }
           />
+          {nextReview && (
+            <p className="next-review" role="status">
+              Next waiting for review in {project.name}:{' '}
+              <Link href={`/t/${tenantId}/task/${nextReview.id}`}>{nextReview.title}</Link>
+            </p>
+          )}
 
           {waitingOn.length > 0 && !closed && (
             <p className="notice">
@@ -1165,11 +1180,7 @@ export default async function TaskRecord({
                     </Link>
                   ))}
                 {offered.map((m, i) =>
-                  d.task.state === 'in_review' && m.to === 'ready' ? (
-                    reworkForm
-                  ) : d.task.state === 'in_review' && m.to === 'accepted' ? (
-                    acceptForm
-                  ) : (
+                  d.task.state === 'in_review' ? null : (
                     <FormOverlay
                       key={m.to}
                       trigger={m.short}
@@ -1210,6 +1221,74 @@ export default async function TaskRecord({
                   ),
                 )}
               </div>
+              {reviewing && (
+                <div className="review-check basis-full">
+                  <div>
+                    <h3 className="m-0 text-sm font-medium">
+                      Check against the criteria (version {d.task.version})
+                    </h3>
+                    {d.task.acceptanceCriteria.length ? (
+                      <ol className="m-0 mt-1 list-decimal pl-5">
+                        {d.task.acceptanceCriteria.map((c) => (
+                          <li key={c}>{c}</li>
+                        ))}
+                      </ol>
+                    ) : (
+                      <p className="m-0 mt-1 text-muted-foreground">
+                        None recorded; judge the work against the description.
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <h3 className="m-0 text-sm font-medium">What was produced</h3>
+                    <ul className="m-0 mt-1 grid list-none gap-1 p-0">
+                      {lastRun ? (
+                        <li>
+                          <Link href={`/t/${tenantId}/run/${lastRun.id}`}>
+                            Run by {lastRun.agentName}
+                          </Link>
+                          , {label(lastRun.state.replace(/_/g, ' ')).toLowerCase()},{' '}
+                          {when(lastRun.createdAt)}
+                          {d.runs.length > 1 && (
+                            <>
+                              {' '}
+                              (<Link href={`${here}?tab=runs`}>all {d.runs.length} runs</Link>)
+                            </>
+                          )}
+                        </li>
+                      ) : (
+                        <li className="text-muted-foreground">No run recorded.</li>
+                      )}
+                      {prsNewestFirst.slice(0, 3).map((pr) => (
+                        <li key={pr.id}>
+                          <a href={pr.url} target="_blank" rel="noreferrer">
+                            Pull request #{pr.number}
+                          </a>
+                          , {prChecksText(pr)}
+                          {pr.state === 'open' ? '' : ` (${pr.state})`}
+                        </li>
+                      ))}
+                      <li>
+                        {citable.length ? (
+                          <Link href={`${here}?tab=evidence`}>
+                            {citable.length} evidence {citable.length === 1 ? 'record' : 'records'}
+                          </Link>
+                        ) : (
+                          <span className="text-muted-foreground">No recorded evidence.</span>
+                        )}
+                      </li>
+                    </ul>
+                  </div>
+                  <div className="basis-full">
+                    <DecisionChoice
+                      choices={[
+                        { key: 'accepted', label: 'Accept work', primary: true, body: acceptForm },
+                        { key: 'rework', label: 'Request rework', body: reworkForm },
+                      ]}
+                    />
+                  </div>
+                </div>
+              )}
             </section>
           )}
 
@@ -1244,7 +1323,12 @@ export default async function TaskRecord({
               <aside className="record-props" aria-label="Responsibility and details">
                 {/* ADR-0181: the accepted work and knowledge correction a follow-up task reviews. */}
                 {/* ADR-0192: who agreed to move this task forward. */}
-                <TaskCoordinatorSection tenantId={tenantId} taskId={taskId} meId={people.me.id} />
+                <TaskCoordinatorSection
+                  tenantId={tenantId}
+                  taskId={taskId}
+                  meId={people.me.id}
+                  quiet={reviewing}
+                />
                 <Section
                   id="details-h"
                   title="Details"
@@ -1341,19 +1425,21 @@ export default async function TaskRecord({
                     )}
                   </div>
                 </Section>
-                <Section id="criteria-h" title="Acceptance criteria">
-                  <div className="px-4 py-3">
-                    {d.task.acceptanceCriteria.length ? (
-                      <ol className="m-0 list-decimal pl-5">
-                        {d.task.acceptanceCriteria.map((c) => (
-                          <li key={c}>{c}</li>
-                        ))}
-                      </ol>
-                    ) : (
-                      <p className="m-0 text-muted-foreground">None recorded.</p>
-                    )}
-                  </div>
-                </Section>
+                {!reviewing && (
+                  <Section id="criteria-h" title="Acceptance criteria">
+                    <div className="px-4 py-3">
+                      {d.task.acceptanceCriteria.length ? (
+                        <ol className="m-0 list-decimal pl-5">
+                          {d.task.acceptanceCriteria.map((c) => (
+                            <li key={c}>{c}</li>
+                          ))}
+                        </ol>
+                      ) : (
+                        <p className="m-0 text-muted-foreground">None recorded.</p>
+                      )}
+                    </div>
+                  </Section>
+                )}
                 <KnowledgeOriginSection tenantId={tenantId} taskId={taskId} people={people} />
                 {d.acceptance && (
                   <AcceptanceReceiptSection

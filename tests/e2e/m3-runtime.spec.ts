@@ -39,14 +39,14 @@ test('M3: an AI employee runs a bounded task with a real model; a person accepts
   await page.getByLabel('Organization name').fill(`Runtime ${run}`);
   await page.getByLabel('URL name').fill(`runtime-${run}`);
   await page.getByRole('button', { name: 'Create organization' }).click();
-  // The company form opens in a dialog (docs/design/enterprise-ui.md).
+  // The company form opens in a dialog.
   await page.getByRole('button', { name: /^(Create the first company|New company)$/ }).click();
   await page.getByLabel('Company name').fill('Acme');
   await page.getByLabel('URL name').fill('acme');
   await page.getByRole('button', { name: 'Create company' }).click();
   await expect(page).toHaveURL(/\/c\/[0-9a-f-]{36}$/);
   const companyUrl = page.url();
-  // The project form opens in a dialog (docs/design/enterprise-ui.md).
+  // The project form opens in a dialog.
   await page.getByRole('button', { name: /^(Create the first project|New project)$/ }).click();
   await page.getByLabel('Project name').fill('Analytics');
   await page.locator('#project-slug').fill('analytics');
@@ -60,7 +60,7 @@ test('M3: an AI employee runs a bounded task with a real model; a person accepts
     .getByRole('navigation', { name: 'Company sections' })
     .getByRole('link', { name: 'AI employees' })
     .click();
-  // The execution policy has its own tab (docs/design/enterprise-ui.md).
+  // The execution policy has its own tab.
   const sections = page.getByRole('navigation', { name: 'AI employee sections' });
   await sections.getByRole('link', { name: 'Execution policy' }).click();
   await expect(
@@ -130,7 +130,7 @@ test('M3: an AI employee runs a bounded task with a real model; a person accepts
   await page.goto(taskUrl);
   await expect(page.getByText(/It stays unverified until a person checks it/)).toBeVisible();
   await page.getByRole('button', { name: 'Accept work' }).click();
-  const accept = page.getByRole('dialog', { name: 'Accept work' });
+  const accept = page.getByRole('region', { name: 'Accept work' });
   // The reason is recorded on the acceptance receipt (ADR-0073); this task has no evidence or
   // pull request, so the dialog's defaults (no evidence cited, no pull request) stand.
   await accept

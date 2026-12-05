@@ -22,10 +22,12 @@ import {
 const CloseContext = createContext<(() => void) | null>(null);
 /** Inside a FormOverlay: closes it (a form calls this once it has saved). Null elsewhere. */
 export const useCloseOverlay = () => useContext(CloseContext);
+/** Lets an inline panel act as an overlay for the forms inside it (Cancel and success close it). */
+export const CloseProvider = CloseContext.Provider;
 
 /**
  * A button that opens a form in a modal dialog (short, focused) or a right-hand drawer (longer
- * edits that keep the list in view) — docs/design/enterprise-ui.md, "Pattern rules". The form is
+ * edits that keep the list in view). The form is
  * mounted only while open, so reopening starts clean. Base UI traps focus, closes on Escape and
  * returns focus to the button. With `openOnHash`, it also opens when the page's URL fragment is
  * that id (a work-queue link landing on the action, ADR-0112).

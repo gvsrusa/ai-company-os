@@ -24,10 +24,13 @@ export async function TaskCoordinatorSection({
   tenantId,
   taskId,
   meId,
+  quiet,
 }: {
   tenantId: string;
   taskId: string;
   meId: string;
+  /** Another action is the page's primary one (a review decision, ADR-0214). */
+  quiet?: boolean | undefined;
 }) {
   const res = await api(TaskCoordinator, `/v1/tasks/${encodeURIComponent(taskId)}/coordinator`, {
     tenantId,
@@ -77,7 +80,7 @@ export async function TaskCoordinatorSection({
                 action={action}
                 submit="Take responsibility"
                 pending="Saving…"
-                secondary={Boolean(c.coordinator)}
+                secondary={Boolean(c.coordinator) || Boolean(quiet)}
                 fields={[{ kind: 'hidden', name: 'coordinatorId', value: meId }]}
               />
             )}

@@ -179,7 +179,7 @@ test('the decision forms follow the selected run’s brief', async ({ page }) =>
 
     for (const form of ['Accept work', 'Request rework'] as const) {
       await page.getByRole('button', { name: form }).first().click();
-      const dialog = page.getByRole('dialog', { name: form });
+      const dialog = page.getByRole('region', { name: form });
       const select = dialog.getByLabel(
         form === 'Accept work' ? 'Run you reviewed' : 'Run being sent back',
       );
@@ -257,11 +257,12 @@ test('the decision forms follow the selected run’s brief', async ({ page }) =>
       }
 
       // A failed read says so and can be retried.
-      await page.keyboard.press('Escape');
+      // ADR-0214: the form opens in place; Cancel folds it.
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
       await expect(dialog).toHaveCount(0);
       fail.add(runA);
       await page.getByRole('button', { name: form }).first().click();
-      const again = page.getByRole('dialog', { name: form });
+      const again = page.getByRole('region', { name: form });
       const brief2 = again.locator('[data-run-brief-for]');
       await again
         .getByLabel(form === 'Accept work' ? 'Run you reviewed' : 'Run being sent back')
@@ -276,7 +277,7 @@ test('the decision forms follow the selected run’s brief', async ({ page }) =>
         await expect(brief2.locator('[data-brief-state="none"]')).toBeVisible();
         await expect(brief2.locator('[data-current-criteria]')).toContainText('Names one colour');
       }
-      await page.keyboard.press('Escape');
+      await again.getByRole('button', { name: 'Cancel' }).click();
       await expect(again).toHaveCount(0);
     }
   } finally {
