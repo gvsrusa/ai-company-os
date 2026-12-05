@@ -129,7 +129,8 @@ export default async function Operations({
         meta={
           ops && (
             <>
-              Last {ops.windowDays} days · Updated {when(ops.generatedAt)}
+              <span>Last {ops.windowDays} days</span>
+              <span>Updated {when(ops.generatedAt)}</span>
             </>
           )
         }
@@ -155,7 +156,7 @@ export default async function Operations({
             ) : (
               <dl className="m-0 grid gap-2 p-4 [grid-template-columns:repeat(auto-fit,minmax(7rem,1fr))]">
                 {states.map(([s, c]) => (
-                  <div key={s} className="rounded-md bg-muted px-3 py-2">
+                  <div key={s} className="border-l border-border py-0.5 pl-3">
                     <dt className="text-xs text-muted-foreground">{label(s.replace(/_/g, ' '))}</dt>
                     <dd className="m-0 text-xl font-medium tabular-nums">{n(c)}</dd>
                   </div>
@@ -311,7 +312,7 @@ export default async function Operations({
           <Section id="pending-h" title="Pending approvals" className="md:col-span-2">
             <p className="m-0 px-4 py-3">
               <Link href={`/t/${tenantId}/approvals`}>
-                {n(ops.pendingApprovals)} pending · {n(forYou)} waiting for you
+                {n(ops.pendingApprovals)} pending, {n(forYou)} waiting for you
               </Link>
             </p>
           </Section>
@@ -355,8 +356,8 @@ export default async function Operations({
                     <TableCell className="pl-4 font-medium">
                       <Link href={`/t/${tenantId}/p/${u.projectId}`}>{u.projectName}</Link>
                       <span className="block text-[13px] font-normal whitespace-normal text-muted-foreground tabular-nums sm:hidden">
-                        {n(u.steps)} steps · {n(u.toolCalls)} tool calls · {n(u.promptTokens)}{' '}
-                        prompt + {n(u.completionTokens)} completion tokens
+                        {n(u.steps)} steps, {n(u.toolCalls)} tool calls, {n(u.promptTokens)} prompt
+                        + {n(u.completionTokens)} completion tokens
                       </span>
                     </TableCell>
                     <TableCell className={num}>{n(u.runs)}</TableCell>
@@ -412,8 +413,9 @@ export default async function Operations({
                               ? cap(personLabel(e.actorId, people))
                               : e.actorType === 'agent'
                                 ? 'AI employee'
-                                : 'Service'}{' '}
-                            · {label(e.resourceType)} · {when(e.createdAt)}
+                                : 'Service'}
+                            {', '}
+                            {label(e.resourceType)}, {when(e.createdAt)}
                           </span>
                         </TableCell>
                         <TableCell className="max-sm:hidden">{label(e.resourceType)}</TableCell>
@@ -465,14 +467,14 @@ function SpendLevel({ spent, target }: { spent: number; target: number | null })
     return (
       <Badge variant="outline" className={`${base} bg-destructive/10 text-destructive`}>
         <CircleAlert aria-hidden="true" />
-        {pct} · over target
+        {pct}, over target
       </Badge>
     );
   if (s.level === 'near')
     return (
       <Badge variant="outline" className={`${base} bg-warning/10 text-warning`}>
         <TriangleAlert aria-hidden="true" />
-        {pct} · near target
+        {pct}, near target
       </Badge>
     );
   return <span className="tabular-nums">{pct}</span>;
@@ -565,19 +567,20 @@ function MonthlySpend({
                   </Link>
                   <span className="block text-[13px] text-muted-foreground">{u.companyName}</span>
                   <span className="mt-1 block text-[13px] text-muted-foreground tabular-nums sm:hidden">
-                    Execution {usd(u.costMicros)} · Planning {usd(u.planningCostMicros)}
+                    Execution {usd(u.costMicros)}, Planning {usd(u.planningCostMicros)}
                   </span>
                   <span className="block text-[13px] text-muted-foreground tabular-nums sm:hidden">
                     {u.monthlyTargetMicros === null
                       ? 'No target'
-                      : `Target ${usd(u.monthlyTargetMicros)}`}{' '}
-                    ·{' '}
+                      : `Target ${usd(u.monthlyTargetMicros)}`}
+                    {', '}
                     {u.hardLimitMicros === null
                       ? u.pendingHardLimit
                         ? `hard limit ${usd(u.pendingHardLimit.limitMicros)} from ${monthLabel(u.pendingHardLimit.effectiveMonth)}`
                         : 'no hard limit'
-                      : `hard limit ${usd(u.hardLimitMicros)}, ${usd(Math.max(0, u.hardLimitMicros - u.ledgerSettledMicros - u.ledgerHeldMicros))} left`}{' '}
-                    · {n(u.runs)} runs, {n(u.planningRuns)} plans
+                      : `hard limit ${usd(u.hardLimitMicros)}, ${usd(Math.max(0, u.hardLimitMicros - u.ledgerSettledMicros - u.ledgerHeldMicros))} left`}
+                    {', '}
+                    {n(u.runs)} runs, {n(u.planningRuns)} plans
                     {u.runsWithoutCost + u.planningRunsWithoutCost > 0
                       ? ` (${n(u.runsWithoutCost + u.planningRunsWithoutCost)} without cost)`
                       : ''}
@@ -615,7 +618,7 @@ function MonthlySpend({
                           ),
                         )}{' '}
                         left
-                        {u.ledgerHeldMicros > 0 ? ` · ${usd(u.ledgerHeldMicros)} held` : ''}
+                        {u.ledgerHeldMicros > 0 ? `, ${usd(u.ledgerHeldMicros)} held` : ''}
                       </span>
                     </>
                   ) : u.pendingHardLimit ? (

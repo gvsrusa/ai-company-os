@@ -20,7 +20,7 @@ export function MandateStart({
   if (agents.length < 2) return null;
   const options = agents.map((a) => ({ value: a.id, label: `${a.name}, ${a.roleTitle}` }));
   return (
-    <section aria-labelledby="mandate-h" className="mb-5 rounded-lg border p-4">
+    <section aria-labelledby="mandate-h" className="mb-5 border-l-2 border-border-strong py-1 pl-4">
       <h2 id="mandate-h" className="m-0 text-sm font-medium">
         Start with an independent reviewer
       </h2>

@@ -565,8 +565,7 @@ export async function Releases({
                         <span className="tabular-nums">{when(h.observedAt)}</span>:{' '}
                         {historyResultText(h.result)}
                         <span className="text-muted-foreground">
-                          {' '}
-                          · run listing {coverageText(h.listing.coverage)}
+                          {', '}run listing {coverageText(h.listing.coverage)}
                         </span>
                       </summary>
                       <div className="mt-2 grid gap-1">

@@ -122,8 +122,8 @@ export default async function DeviceDeliveriesPage({
                           )}
                         </span>
                         <span className="text-[13px] text-muted-foreground sm:hidden">
-                          {kind} · Planned <span className="tabular-nums">{when(d.plannedAt)}</span>{' '}
-                          ·{' '}
+                          {kind}, Planned <span className="tabular-nums">{when(d.plannedAt)}</span>
+                          {', '}
                           {d.attempts === 0 ? (
                             'Not attempted'
                           ) : (

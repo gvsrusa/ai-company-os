@@ -235,7 +235,7 @@ export async function PlanSection({
                 projects={projects.map((p) => ({ id: p.id, name: p.name }))}
                 planners={planners.map((a) => ({
                   id: a.id,
-                  label: `${a.name} (${a.roleTitle})${a.workerPoolId ? ' · private worker pool' : ''}`,
+                  label: `${a.name} (${a.roleTitle})${a.workerPoolId ? ', private worker pool' : ''}`,
                 }))}
               />
             </ActionForm>
@@ -285,7 +285,7 @@ export async function PlanSection({
                 draft.status !== 'cancelled' && (
                   <span className="tabular-nums">
                     {draft.usageMeasured
-                      ? `${tokens(draft)} tokens · ${usd(draft.usage.costMicros)}`
+                      ? `${tokens(draft)} tokens, ${usd(draft.usage.costMicros)}`
                       : 'Usage unknown'}
                   </span>
                 )}
@@ -728,7 +728,7 @@ export async function PlanSection({
                         <span className="mt-0.5 block text-muted-foreground">
                           <Mono>{task.key}</Mono>
                           {task.acceptanceCriteria.length > 0 &&
-                            ` · ${task.acceptanceCriteria.length} acceptance ${task.acceptanceCriteria.length === 1 ? 'criterion' : 'criteria'}`}
+                            `, ${task.acceptanceCriteria.length} acceptance ${task.acceptanceCriteria.length === 1 ? 'criterion' : 'criteria'}`}
                         </span>
                         {task.description && (
                           <span className="mt-0.5 line-clamp-2 block text-muted-foreground">
@@ -736,8 +736,8 @@ export async function PlanSection({
                           </span>
                         )}
                         <span className="mt-0.5 block text-muted-foreground sm:hidden">
-                          {task.dependsOn.length > 0 && `Depends on ${deps} · `}
-                          {reqs.length > 0 && `Realizes ${reqs.join(', ')} · `}
+                          {task.dependsOn.length > 0 && `Depends on ${deps}, `}
+                          {reqs.length > 0 && `Realizes ${reqs.join(', ')}, `}
                           {draft.status === 'applied'
                             ? task.createdTaskId
                               ? 'Created'
@@ -1056,7 +1056,7 @@ export async function PlanSection({
                 )}
                 <DraftBadge status={d.status} confirming={confirmingDispatch(d)} />
                 <span className="text-muted-foreground">
-                  {d.plannerName} · {d.taskCount} {d.taskCount === 1 ? 'task' : 'tasks'}
+                  {d.plannerName}, {d.taskCount} {d.taskCount === 1 ? 'task' : 'tasks'}
                 </span>
               </li>
             ))}

@@ -62,7 +62,7 @@ export async function RunReviews({
                   <span className="sr-only">{`'s review of commit ${short(r.headSha)}, ${when(r.requestedAt)}`}</span>
                 </Link>
                 <span className="text-sm text-muted-foreground">
-                  read commit <code>{short(r.headSha)}</code> · {when(r.requestedAt)}
+                  read commit <code>{short(r.headSha)}</code>, {when(r.requestedAt)}
                 </span>
                 {r.state === 'queued' || r.state === 'running' ? (
                   <Badge variant="secondary">Reviewing</Badge>
@@ -125,14 +125,14 @@ export async function RunReviews({
                       <StatusBadge status={TONE[f.severity]} text={SEVERITY[f.severity]} />
                       {f.path && (
                         <>
-                          {' · '}
+                          {', '}
                           <code>
                             {f.path}
                             {f.line ? `:${f.line}` : ''}
                           </code>
                         </>
                       )}
-                      {f.criterion && <> · criterion “{f.criterion}”</>}
+                      {f.criterion && <>, criterion “{f.criterion}”</>}
                       <p className="m-0 mt-1">{f.message}</p>
                     </li>
                   ))}

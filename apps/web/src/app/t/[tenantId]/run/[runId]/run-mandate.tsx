@@ -37,7 +37,7 @@ export async function RunMandatePanel({
             text={m.status === 'active' ? 'Active' : m.status === 'revoked' ? 'Revoked' : 'Expired'}
           />
           <span className="text-sm text-muted-foreground">
-            approved {when(m.createdAt)} · until {when(m.expiresAt)}
+            approved {when(m.createdAt)}, until {when(m.expiresAt)}
           </span>
         </div>
         <dl className="kv mt-2">
@@ -68,7 +68,11 @@ export async function RunMandatePanel({
                 <StatusBadge
                   status={STATE[h.state]}
                   text={
-                    h.state === 'started' ? 'Started' : h.state === 'refused' ? 'Refused' : 'Waiting'
+                    h.state === 'started'
+                      ? 'Started'
+                      : h.state === 'refused'
+                        ? 'Refused'
+                        : 'Waiting'
                   }
                 />{' '}
                 {h.refusedReason}

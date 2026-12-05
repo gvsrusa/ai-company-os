@@ -327,11 +327,14 @@ export default async function ProjectRecord({
   // ---- Needs your attention: only items the signed-in person can act on (spec §2).
   const attention = attentionItems({ dash, me, canAct: write, projectId, base });
   const row = (i: AttentionItem) => (
-    <li key={i.key} className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5">
+    <li
+      key={i.key}
+      className="row-quiet flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5"
+    >
       <span className="min-w-52 flex-1">
-        <strong className="font-medium">{i.kind}</strong> · {i.title}
+        <strong className="font-medium">{i.kind}:</strong> {i.title}
         <span className="block text-muted-foreground">
-          Owner: {i.owner} · Status: {i.status}.
+          Owner: {i.owner}. Status: {i.status}.
         </span>
       </span>
       <Link
@@ -401,7 +404,7 @@ export default async function ProjectRecord({
         <>
           <strong>Run failed</strong>
           {r.run?.endedAt ? ` ${ago(r.run.endedAt)}` : ''}
-          {r.run?.failureReason ? ` · ${r.run.failureReason}` : ''}
+          {r.run?.failureReason ? `, ${r.run.failureReason}` : ''}
         </>
       );
     if (r?.kind === 'manual')
@@ -427,14 +430,17 @@ export default async function ProjectRecord({
       );
     return state === 'failed' || state === 'blocked' ? (
       <>
-        <strong>{label(state)}</strong> · updated {ago(updatedAt)}
+        <strong>{label(state)}</strong>, updated {ago(updatedAt)}
       </>
     ) : (
       <>Updated {ago(updatedAt)}</>
     );
   };
   const taskRow = (x: (typeof active)[number]) => (
-    <li key={x.id} className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5">
+    <li
+      key={x.id}
+      className="row-quiet flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5"
+    >
       <Link
         className="min-w-40 flex-1 font-medium text-foreground no-underline hover:underline focus-visible:underline"
         href={`${base}/task/${x.id}`}
@@ -665,16 +671,16 @@ export default async function ProjectRecord({
               {...(coordinator ? {} : { count: filter ? (byState[filter] ?? 0) : activeTotal })}
               action={
                 counts.length > 0 && (
-                  <p className="m-0 flex flex-wrap gap-x-1 text-[13px] text-muted-foreground">
+                  <p className="m-0 flex flex-wrap text-[13px] text-muted-foreground">
                     {counts.map((c, i) => (
                       <span key={c.key}>
-                        {i > 0 && <span aria-hidden="true">· </span>}
+                        {i > 0 && <span aria-hidden="true">,&nbsp;</span>}
                         {c}
                       </span>
                     ))}
                     {filter && (
                       <span>
-                        <span aria-hidden="true">· </span>
+                        <span aria-hidden="true">,&nbsp;</span>
                         <Link
                           href={`${here}?${new URLSearchParams({
                             ...(coordinator ? { taskCoordinator: coordinator } : {}),

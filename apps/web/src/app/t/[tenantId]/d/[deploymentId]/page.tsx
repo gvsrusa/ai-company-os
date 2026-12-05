@@ -137,7 +137,7 @@ function StagingInvalidationText({
           Open the staging checks
         </Link>
       )}
-      {stagingDeploymentId && ' · '}
+      {stagingDeploymentId && ', '}
       {inv.addressedByCheckId ? (
         <span className="text-muted-foreground">A production check addresses this change.</span>
       ) : (

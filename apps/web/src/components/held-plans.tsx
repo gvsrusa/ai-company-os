@@ -74,7 +74,7 @@ export function HeldPlans({
                     </Link>
                     <span className="block text-[13px] text-muted-foreground">
                       {p.projectName}
-                      <span className="sm:hidden"> · {p.companyName}</span>
+                      <span className="sm:hidden">, {p.companyName}</span>
                     </span>
                   </TableCell>
                   <TableCell className="max-sm:hidden">{p.companyName}</TableCell>

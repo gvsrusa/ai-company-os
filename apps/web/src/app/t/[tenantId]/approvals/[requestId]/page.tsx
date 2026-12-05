@@ -190,13 +190,11 @@ export default async function ApprovalRequestPage({
     <>
       <nav aria-label="Breadcrumb" className="crumbs">
         <Link href={`/t/${tenantId}`}>{tenant.name}</Link> ›{' '}
-        <Link href={`/t/${tenantId}/approvals`}>Approvals</Link> › <span>{r.title}</span>
+        <Link href={`/t/${tenantId}/approvals`}>Approvals</Link> ›{' '}
+        <span>{promote ? `Promote to ${show(t.environment)}` : r.title}</span>
       </nav>
-      <div className="grid gap-8 min-[960px]:grid-cols-[minmax(15rem,18rem)_minmax(0,1fr)]">
-        {queue.ok && (
-          <ApprovalQueue tenantId={tenantId} items={queue.data.items} currentId={r.id} />
-        )}
-        <div className="min-w-0">
+      <div className="pane-split">
+        <div className="pane-record">
           <PageHead
             title={promote ? `Promote to ${show(t.environment)}` : r.title}
             reading={promote ? short(show(t.revision)) : undefined}
@@ -267,7 +265,7 @@ export default async function ApprovalRequestPage({
           {stuck && (
             <section
               aria-labelledby="stuck-h"
-              className="mb-5 grid gap-1 rounded-lg border bg-warning/5 p-4"
+              className="mb-5 grid gap-1 border-l-2 border-warning py-1 pl-4"
             >
               <h2 id="stuck-h" className="m-0 flex items-start gap-1.5 text-sm font-medium">
                 <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warning" />
@@ -304,7 +302,7 @@ export default async function ApprovalRequestPage({
           {drifted && (
             <section
               aria-labelledby="drift-h"
-              className="mb-5 grid gap-1 rounded-lg border bg-warning/5 p-4"
+              className="mb-5 grid gap-1 border-l-2 border-warning py-1 pl-4"
             >
               <h2 id="drift-h" className="m-0 flex items-start gap-1.5 text-sm font-medium">
                 <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warning" />
@@ -333,7 +331,7 @@ export default async function ApprovalRequestPage({
           {r.canDecide && (
             <section
               aria-labelledby="decide-h"
-              className="mb-5 grid gap-3 rounded-lg border border-primary bg-card p-4"
+              className="mb-5 grid gap-3 border-l-2 border-accent-mark py-1 pl-4"
             >
               <div>
                 <h2 id="decide-h" className="m-0 text-sm font-medium">
@@ -564,7 +562,7 @@ export default async function ApprovalRequestPage({
                   </span>
                   <span>
                     <span
-                      className={`font-medium ${r.requestedBy.type === 'agent' ? 'text-agent' : 'text-person'}`}
+                      className={`font-medium ${r.requestedBy.type === 'agent' ? 'text-agent' : 'text-foreground'}`}
                     >
                       {requester}
                     </span>
@@ -589,9 +587,7 @@ export default async function ApprovalRequestPage({
                         {when(d.createdAt)}
                       </span>
                       <span>
-                        <span className="font-medium text-person">
-                          {personLabel(d.actorId, people)}
-                        </span>{' '}
+                        <span className="font-medium">{personLabel(d.actorId, people)}</span>{' '}
                         {d.decision}
                         {d.soleApprover && ' as the sole approver'}: {d.reason}
                         {d.policyVersion !== r.policy.version &&
@@ -730,6 +726,9 @@ export default async function ApprovalRequestPage({
             </Section>
           </div>
         </div>
+        {queue.ok && (
+          <ApprovalQueue tenantId={tenantId} items={queue.data.items} currentId={r.id} />
+        )}
       </div>
     </>
   );

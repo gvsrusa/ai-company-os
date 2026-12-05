@@ -23,7 +23,7 @@ test('organization directory, workspace navigation and search work on keyboard a
   await expect(page.getByRole('heading', { level: 1, name: slug })).toBeVisible();
   // Below 640px the people table folds membership under the name instead of a column.
   await expect(page.getByRole('columnheader', { name: 'Role' })).toBeVisible();
-  await expect(page.getByRole('region', { name: 'People' })).toContainText('Active · ');
+  await expect(page.getByRole('region', { name: 'People' })).toContainText('Active, ');
   const tenantUrl = page.url();
   for (const width of [320, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 900 });

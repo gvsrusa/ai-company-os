@@ -166,7 +166,7 @@ function Attachments({
                 {a.repository} #{a.pullRequest.number}
               </a>
               <span className="block text-[13px] text-muted-foreground sm:hidden">
-                Head {a.headSha.slice(0, 12)} · observed {when(a.observedAt)}
+                Head {a.headSha.slice(0, 12)}, observed {when(a.observedAt)}
               </span>
               <span className="block text-[13px]">
                 <a href={`/t/${tenantId}/task/${a.taskId}#evidence-h`}>Task evidence</a>
@@ -309,7 +309,7 @@ export async function RunPublicationCheckSection({
             )}
             <p className="m-0 text-muted-foreground break-all">
               Branch <Mono>{latest.branch}</Mono>
-              {latest.detail && <> · GitHub said: {latest.detail}</>}
+              {latest.detail && <>, GitHub said: {latest.detail}</>}
             </p>
           </div>
           <Comparison c={latest} />

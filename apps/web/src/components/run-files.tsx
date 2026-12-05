@@ -156,8 +156,8 @@ export function FilesWrittenSection({
                 <TableCell className="pl-4 align-top break-all whitespace-normal">
                   {open(f.latest, f.path)}
                   <span className="block text-[13px] break-normal text-muted-foreground sm:hidden">
-                    {TOOL_TEXT[f.latest.tool]} at {eventLink(f.latest.place)} · {sizeText(f.latest)}
-                    {f.versionCount > 1 && <> · {compare(f.path, f.latest, f.versionCount)}</>}
+                    {TOOL_TEXT[f.latest.tool]} at {eventLink(f.latest.place)}, {sizeText(f.latest)}
+                    {f.versionCount > 1 && <>, {compare(f.path, f.latest, f.versionCount)}</>}
                   </span>
                   <span className="block sm:hidden">{status(f.latest)}</span>
                   {f.earlier.length > 0 && (
@@ -171,12 +171,11 @@ export function FilesWrittenSection({
                       <ol className="m-0 mt-1 list-none p-0 text-[13px]">
                         {f.earlier.map((v, i) => (
                           <li key={v.seq} className="py-0.5">
-                            {open(v, `Version ${TOOL_TEXT[v.tool]}`)} at {eventLink(v.place)} ·{' '}
-                            {sizeText(v)} · {compare(f.path, v, f.versionCount - 1 - i)}
+                            {open(v, `Version ${TOOL_TEXT[v.tool]}`)} at {eventLink(v.place)},{' '}
+                            {sizeText(v)}, {compare(f.path, v, f.versionCount - 1 - i)}
                             {v.tested && (
                               <>
-                                {' '}
-                                · tested ({v.tested.outcome ?? 'no outcome'}) at{' '}
+                                {', '}tested ({v.tested.outcome ?? 'no outcome'}) at{' '}
                                 {eventLink(v.tested.place)}
                               </>
                             )}
@@ -190,7 +189,7 @@ export function FilesWrittenSection({
                   {TOOL_TEXT[f.latest.tool]} at {eventLink(f.latest.place)}
                   {f.versionCount > 1 && (
                     <span className="block text-[13px] text-muted-foreground">
-                      {f.versionCount} versions · {compare(f.path, f.latest, f.versionCount)}
+                      {f.versionCount} versions, {compare(f.path, f.latest, f.versionCount)}
                     </span>
                   )}
                 </TableCell>

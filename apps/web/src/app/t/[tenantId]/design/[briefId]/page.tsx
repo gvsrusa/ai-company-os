@@ -157,7 +157,10 @@ export default async function DesignBriefPage({
       />
 
       {write && d.brief.status === 'exploring' && rendered.length > 0 && (
-        <section aria-labelledby="review-h" className="mb-5 grid gap-3 rounded-lg border p-4">
+        <section
+          aria-labelledby="review-h"
+          className="mb-5 grid gap-3 border-l-2 border-border-strong py-1 pl-4"
+        >
           <div>
             <h2 id="review-h" className="m-0 text-sm font-medium">
               Review

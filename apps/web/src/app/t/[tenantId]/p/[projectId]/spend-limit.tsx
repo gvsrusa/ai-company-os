@@ -131,7 +131,7 @@ export async function SpendLimitSection({
                         : w.kind === 'planning_run'
                           ? 'Earlier version, generating'
                           : `Paid private-pool job, ${w.status}`}
-                      <span className="sm:hidden"> · {when(w.createdAt)}</span>
+                      <span className="sm:hidden">, {when(w.createdAt)}</span>
                     </span>
                   </TableCell>
                   <TableCell className="pr-4 max-sm:hidden">
@@ -179,7 +179,7 @@ export async function SpendLimitSection({
                       : 'Call in progress'}
                   </span>
                   <span className="block text-[13px] text-muted-foreground sm:hidden">
-                    {x.route} · {when(x.createdAt)}
+                    {x.route}, {when(x.createdAt)}
                   </span>
                 </TableCell>
                 <TableCell className="max-sm:hidden">

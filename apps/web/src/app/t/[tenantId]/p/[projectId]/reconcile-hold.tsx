@@ -120,7 +120,7 @@ function Details({ preview: p }: { preview: Preview }) {
             {n(p.usage.promptTokens)} prompt, {n(p.usage.completionTokens)} completion tokens
             <span className="block text-[13px] text-muted-foreground">
               <code className="break-all">{p.usage.providerModel}</code>
-              {p.usage.createdAt ? ` · ${when(p.usage.createdAt)}` : ''}
+              {p.usage.createdAt ? `, ${when(p.usage.createdAt)}` : ''}
             </span>
           </dd>
         </>

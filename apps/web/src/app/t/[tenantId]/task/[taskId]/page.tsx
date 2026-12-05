@@ -15,6 +15,7 @@ import {
   RunFileStart,
   RunKnowledgeChanges,
   TaskDetail,
+  TaskPage,
   TaskEvidence,
   TrackerConflictList,
   TrackerLink,
@@ -38,6 +39,8 @@ import {
 } from '@/components/ui/table';
 import { ActionForm, type FieldSpec } from '@/components/action-form';
 import { RailPlace } from '@/components/rail';
+import { elapsed } from '@/components/time';
+import { ListPane } from '@/components/list-pane';
 import { personFields, personLabel } from '@/components/person';
 import { StartRunForm } from './start-run';
 import { MandateStart } from './mandate-start';
@@ -189,12 +192,33 @@ export default async function TaskRecord({
   const project = must(
     await api(Project, `/v1/projects/${encodeURIComponent(d.task.projectId)}`, t),
   );
-  const [company, objective] = await Promise.all([
+  const [company, objective, siblings] = await Promise.all([
     api(Company, `/v1/companies/${encodeURIComponent(d.task.companyId)}`, t).then(must),
     project.objectiveId
       ? api(ObjectiveDetail, `/v1/objectives/${encodeURIComponent(project.objectiveId)}`, t)
       : null,
+    // Panes (ADR-0213): the project's active tasks, listed beside this one. A failed read only
+    // hides the list.
+    api(TaskPage, `/v1/projects/${encodeURIComponent(project.id)}/tasks?view=active&limit=50`, t),
   ]);
+  const paneTasks = siblings.ok ? siblings.data.items : [];
+  if (!paneTasks.some((x) => x.id === d.task.id)) paneTasks.unshift(d.task);
+  const PANE_ORDER = ['in_review', 'running', 'ready', 'blocked', 'proposed'];
+  const paneGroups = [
+    ...PANE_ORDER,
+    ...new Set(paneTasks.map((x) => x.state).filter((s) => !PANE_ORDER.includes(s))),
+  ].map((s) => ({
+    name: label(s.replace(/_/g, ' ')),
+    items: paneTasks
+      .filter((x) => x.state === s)
+      .map((x) => ({
+        id: x.id,
+        href: `/t/${tenantId}/task/${x.id}`,
+        title: x.title,
+        state: x.state,
+        right: elapsed(x.updatedAt),
+      })),
+  }));
   const agents = must(
     await api(AgentList, `/v1/companies/${encodeURIComponent(d.task.companyId)}/agents`, t),
   ).items.filter((a) => a.status === 'active');
@@ -755,922 +779,441 @@ export default async function TaskRecord({
         <Link href={`/t/${tenantId}/p/${project.id}`}>{project.name}</Link> ›{' '}
         <span>{d.task.title}</span>
       </nav>
-      <PageHead
-        title={d.task.title}
-        meta={
-          <>
-            {stateTag(d.task.state)}
-            <span className="text-foreground">
-              <span className="text-muted-foreground">Created by</span>{' '}
-              {personLabel(d.task.createdBy, people)}
-            </span>
-            <span className="text-foreground">
-              <span className="text-muted-foreground">Changed</span>{' '}
-              <span className="tabular-nums">{when(d.task.updatedAt)}</span>
-            </span>
-            <span title="Record version. Edits must start from the latest version.">
-              <Mono>v{d.task.version}</Mono>
-            </span>
-          </>
-        }
-        readOnly={write ? undefined : 'Read-only: owners, admins and members make changes.'}
-        actions={
-          editable && (
-            <FormOverlay
-              kind="sheet"
-              trigger={
-                <>
-                  <Pencil aria-hidden="true" />
-                  Edit task
-                </>
-              }
-              title="Edit task"
-              description={`You are editing version ${d.task.version}. If someone saves first, you will see their version and keep what you typed.`}
-            >
-              <ActionForm
-                id="task-edit"
-                action={updateTaskAction.bind(null, tenantId, taskId, d.task.version)}
-                submit="Save task"
-                pending="Saving…"
-                fields={[
-                  {
-                    kind: 'text',
-                    name: 'title',
-                    label: 'Title',
-                    required: true,
-                    maxLength: 300,
-                    defaultValue: d.task.title,
-                  },
-                  {
-                    kind: 'textarea',
-                    name: 'description',
-                    label: 'What needs doing',
-                    maxLength: 10000,
-                    defaultValue: d.task.description,
-                  },
-                  {
-                    kind: 'textarea',
-                    name: 'acceptanceCriteria',
-                    label: 'Acceptance criteria',
-                    help: 'One per line, up to 20. A reviewer checks the result against these before accepting.',
-                    maxLength: 10000,
-                    defaultValue: d.task.acceptanceCriteria.join('\n'),
-                  },
-                  ...(attachable
-                    ? ([
-                        {
-                          kind: 'select',
-                          name: 'repositoryId',
-                          label: 'Repository to change',
-                          defaultValue: d.task.repositoryId ?? '',
-                          options: [
-                            { value: '', label: 'None (no code changes)' },
-                            ...ownedRepositories.map((r) => ({
-                              value: r.id,
-                              label: `${r.ownerName}/${r.repoName}${r.verificationStatus === 'verified' ? '' : ' (not verified)'}`,
-                            })),
-                          ],
-                        },
-                        {
-                          kind: 'select',
-                          name: 'designBriefId',
-                          label: 'Design brief',
-                          defaultValue: d.task.designBriefId ?? '',
-                          options: [
-                            { value: '', label: 'None' },
-                            ...briefs.map((b) => ({ value: b.id, label: b.title })),
-                          ],
-                        },
-                      ] satisfies FieldSpec[])
-                    : []),
-                ]}
-              />
-              {!attachable && (
-                <p className="mt-4 mb-0 text-muted-foreground">
-                  The repository and design brief are fixed: this task has already run.
-                </p>
-              )}
-            </FormOverlay>
-          )
-        }
-      />
-
-      {waitingOn.length > 0 && !closed && (
-        <p className="notice">
-          Waiting on{' '}
-          {waitingOn.map((x) => `"${x.title}" (${x.state.replace('_', ' ')})`).join(', ')}. This
-          task cannot become ready or run until those are accepted.
-        </p>
-      )}
-
-      {showIntent && (
-        <section
-          id="handoff"
-          aria-labelledby="intent-h"
-          className="mb-5 flex flex-wrap items-center gap-x-4 gap-y-3 rounded-lg border p-4"
-        >
-          <div className="min-w-60 flex-1">
-            <h2 id="intent-h" className="m-0 text-sm font-medium">
-              Start when dependencies clear
-            </h2>
-            <p className="m-0 text-muted-foreground">
-              {intent?.status === 'active' ? (
-                <>
-                  <span className="text-foreground">{intent.agentName}</span> starts as soon as the
-                  dependencies clear. Authorized by {personLabel(intent.createdBy, people)} for
-                  version {intent.taskVersion}, until{' '}
-                  <span className="tabular-nums">{when(intent.expiresAt)}</span>. A change to the
-                  task before then cancels the start.{' '}
-                  {intent.testRepair
-                    ? 'The run may repair one failing final test before it publishes.'
-                    : 'A failing final test is not returned to the run for repair.'}{' '}
-                  {/* ADR-0174: the recorded publish gate, a term of this authorization. */}
-                  {intent.publishOnlyIfGreen
-                    ? 'It publishes only if the final tests pass; otherwise nothing is written to the repository.'
-                    : d.task.repositoryId
-                      ? 'It publishes its draft whatever the final tests report.'
-                      : null}{' '}
-                  {/* ADR-0185: the recorded "repository change required" term. */}
-                  {intent.repositoryChangeRequired
-                    ? 'It must change the repository: a run that finishes without a change gets one correction, then fails instead of going to review.'
-                    : d.task.repositoryId
-                      ? 'A run that changes no file still goes to review.'
-                      : null}
-                  {intent.startFrom ? (
-                    <span className="block">
-                      Starts from the files of{' '}
-                      <Link href={`/t/${tenantId}/run/${intent.startFrom.runId}`}>
-                        run <Mono>{intent.startFrom.runId.slice(0, 8)}</Mono>
-                      </Link>{' '}
-                      at base commit <Mono>{intent.startFrom.baseSha.slice(0, 12)}</Mono>. If they
-                      can no longer be used then, nothing starts.
-                    </span>
-                  ) : d.task.repositoryId ? (
-                    <span className="block">Starts clean from the default branch.</span>
-                  ) : null}
-                </>
-              ) : intent?.status === 'expired' ? (
-                <>
-                  The authorization for {intent.agentName} expired on{' '}
-                  <span className="tabular-nums">{when(intent.expiresAt)}</span> while the work it
-                  waits for is still open, so nothing will start. Renew it with the same terms, or
-                  change them, to start automatically.
-                  {intent.publishOnlyIfGreen
-                    ? ' It was to publish only if the final tests pass.'
-                    : ''}
-                  {intent.repositoryChangeRequired ? ' It required a repository change.' : ''}
-                </>
-              ) : intent?.status === 'failed' ? (
-                <>
-                  {intent.agentName} did not start: {intent.failureReason}
-                </>
-              ) : (
-                'Choose an AI employee to start as soon as the work this task waits for is accepted. Nothing starts until then.'
-              )}
+      <div className="pane-split">
+        <div className="pane-record">
+          {/* Panes: narrower than the list pane, where this task sits among its siblings. */}
+          {paneTasks.length > 1 && (
+            <p className="pane-pos">
+              {paneTasks.findIndex((x) => x.id === d.task.id) + 1} of {paneTasks.length} in{' '}
+              <Link href={`/t/${tenantId}/p/${project.id}`}>{project.name}</Link>
             </p>
-          </div>
-          {write && (
-            <div className="flex flex-wrap gap-2">
-              {renewForm}
-              {agents.length > 0 ? (
-                intentForm
-              ) : (
-                <Link
-                  href={`/t/${tenantId}/c/${company.id}/agents`}
-                  className={buttonVariants({ variant: 'outline', size: 'lg' })}
-                >
-                  Add or resume an AI employee
-                </Link>
-              )}
-              {intent?.status === 'active' || intent?.status === 'expired' ? (
-                <ActionForm
-                  id="run-intent-cancel"
-                  action={cancelRunIntentAction.bind(null, tenantId, taskId)}
-                  submit="Cancel start"
-                  pending="Cancelling…"
-                  destructive
-                  confirm={{
-                    title: 'Cancel the authorized start?',
-                    description: `${intent.agentName} will not start when the dependencies clear.`,
-                    action: 'Cancel start',
-                  }}
-                  fields={[]}
-                />
-              ) : null}
-            </div>
           )}
-        </section>
-      )}
-      {/* ADR-0175: the attempt chosen to continue from no longer resolves as shown: say why and
-          start nothing, rather than open a clean start or a newer attempt in its place. */}
-      {pin && pinProblem && (
-        <div id="start-from-files" role="alert" className="notice error mb-5">
-          <p className="m-0 font-medium">The attempt you chose cannot be continued from now</p>
-          <p className="m-0 mt-1 break-words">
-            {pinProblem} Nothing was started.{' '}
-            <Link href={`/t/${tenantId}/run/${pin.runId}`}>Open the attempt</Link> to see what it
-            recorded, or choose how to go on below.
-          </p>
-        </div>
-      )}
-      {intentFailedLater && intent && (
-        <p id="handoff" className="notice">
-          The start authorized in advance for {intent.agentName} did not happen:{' '}
-          {intent.failureReason}
-        </p>
-      )}
-
-      {write && d.task.state === 'ready' && !live && (
-        <MandateStart tenantId={tenantId} taskId={taskId} agents={agents} />
-      )}
-
-      {write && moves.length > 0 && (
-        <section
-          id="start-run"
-          aria-labelledby="decide-h"
-          className={`mb-5 flex flex-wrap items-center gap-x-4 gap-y-3 rounded-lg border p-4 ${failed ? 'bg-destructive/5' : blocked ? 'bg-warning/5' : ''}`}
-        >
-          <div className="min-w-60 flex-1">
-            <h2 id="decide-h" className="m-0 flex items-start gap-1.5 text-sm font-medium">
-              {failed && (
-                <CircleX aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-destructive" />
-              )}
-              {blocked && (
-                <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warning" />
-              )}
-              {d.task.state === 'in_review'
-                ? 'This task is waiting for review'
-                : d.task.state === 'failed'
-                  ? lastRun?.failureReason
-                    ? runFailureText(lastRun.failureReason).replace(/\.$/, '')
-                    : 'The last run failed'
-                  : d.task.state === 'ready' && !live && agents.length === 0
-                    ? 'No active AI employee'
-                    : `This task is ${label(d.task.state.replace('_', ' ')).toLowerCase()}`}
-            </h2>
-            <p className="m-0 text-muted-foreground">
-              {d.task.state === 'in_review'
-                ? `An agent finished the work. It stays unverified until a person checks it against the acceptance criteria.${d.reviewBasis === 'sole_reviewer' ? ' Nobody else here may review work, so you review your own task.' : ''}`
-                : d.task.state === 'proposed'
-                  ? 'Mark it ready once scope and criteria are agreed; an agent can work on it then.'
-                  : d.task.state === 'ready' && live
-                    ? 'A run is working on this task now.'
-                    : d.task.state === 'ready' && agents.length === 0
-                      ? `This task is ready, but nobody in ${company.name} can run it yet.`
-                      : d.task.state === 'ready' && reworkPending
-                        ? 'Changes were requested. The next run is given the reviewer’s note and cited evidence; start it when you are ready.'
-                        : d.task.state === 'ready'
-                          ? 'Start a run to have an AI employee work on it, or choose what happens next.'
-                          : d.task.state === 'failed'
-                            ? null
-                            : 'Choose what happens next. The decision and its reason go into the history.'}
-              {d.task.state === 'failed' && (
-                <>
-                  {lastRun && (
-                    <>
-                      <Link href={`/t/${tenantId}/run/${lastRun.id}`}>Open the run</Link> to see
-                      what happened.{' '}
-                    </>
-                  )}
-                  Retry returns the task to Ready.
-                </>
-              )}
-            </p>
-            {fileSource && !pin && (
-              <p className="mt-1 mb-0 text-muted-foreground">
-                The <Link href={`/t/${tenantId}/run/${fileSource.runId}`}>last attempt</Link> ended
-                with {fileSource.source.files.length} changed{' '}
-                {fileSource.source.files.length === 1 ? 'file' : 'files'} and no pull request. Start
-                from these files to keep them, or start a clean run.
-              </p>
-            )}
-            {fileSource && pin && (
-              <p className="mt-1 mb-0 text-muted-foreground">
-                Continuing from the{' '}
-                <Link href={`/t/${tenantId}/run/${fileSource.runId}`}>attempt you chose</Link>, with
-                its {fileSource.source.files.length} recorded{' '}
-                {fileSource.source.files.length === 1 ? 'file' : 'files'}. Confirm the run in Start
-                from these files; it checks them again.
-                {newerAttempt && (
-                  <>
-                    {' '}
-                    A <Link href={`/t/${tenantId}/run/${newerAttempt.id}`}>newer attempt</Link>{' '}
-                    exists; it is not used unless you choose it.
-                  </>
-                )}
-              </p>
-            )}
-            {d.task.state === 'in_review' && !mayReview && (
-              <p className="mt-1 mb-0 text-muted-foreground">{whoReviews}</p>
-            )}
-            {reworkPending && (
-              <p className="mt-1 mb-0 break-words">
-                <span className="text-muted-foreground">
-                  {personLabel(reworkPending.actorId, people)} asked:
-                </span>{' '}
-                “{reworkPending.reason}”
-              </p>
-            )}
-            {lastRun && reviewBrief && !reviewBrief.captured && (
-              <p className="mt-1 mb-0 text-muted-foreground">
-                The latest run was queued before briefs were fixed per run; check its work against
-                the criteria as they are now.
-              </p>
-            )}
-            {lastRun && reviewBrief && reviewBrief.changes.length > 0 && (
-              <p className="mt-1 mb-0 text-warning" role="note">
-                Changed since the latest run was queued: {briefChangeText(reviewBrief.changes)}.{' '}
-                <Link href={`/t/${tenantId}/run/${lastRun.id}#brief-h`}>
-                  See the brief it worked from
-                </Link>
-                .
-              </p>
-            )}
-            {lastRun && reviewKnowledge && reviewKnowledge.total > 0 && (
-              <p className="mt-1 mb-0 text-warning" role="note" data-knowledge-changed-notice>
-                Knowledge changed since this run: {reviewKnowledge.total}{' '}
-                {reviewKnowledge.total === 1 ? 'version' : 'versions'} it received{' '}
-                {reviewKnowledge.total === 1 ? 'was' : 'were'} corrected after it retrieved{' '}
-                {reviewKnowledge.total === 1 ? 'it' : 'them'}. Accept work and Request rework list
-                each version and correction.
-              </p>
-            )}
-            {reviewBriefRes && !reviewBriefRes.ok && (
-              <p className="mt-1 mb-0 text-muted-foreground">
-                Whether the task changed since the latest run was queued could not be checked.
-              </p>
-            )}
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {d.task.state === 'ready' &&
-              (live ? (
-                <Link
-                  href={`/t/${tenantId}/run/${live.id}`}
-                  className={buttonVariants({ variant: 'default', size: 'lg' })}
-                >
-                  Open the run
-                </Link>
-              ) : agents.length > 0 ? (
-                <>
-                  {startRun}
-                  {startFromFiles}
-                </>
-              ) : (
-                <Link
-                  href={`/t/${tenantId}/c/${company.id}/agents`}
-                  className={buttonVariants({ variant: 'default', size: 'lg' })}
-                >
-                  Add or resume an AI employee
-                </Link>
-              ))}
-            {offered.map((m, i) =>
-              d.task.state === 'in_review' && m.to === 'ready' ? (
-                reworkForm
-              ) : d.task.state === 'in_review' && m.to === 'accepted' ? (
-                acceptForm
-              ) : (
+          <PageHead
+            title={d.task.title}
+            meta={
+              <>
+                {stateTag(d.task.state)}
+                <span className="text-foreground">
+                  <span className="text-muted-foreground">Created by</span>{' '}
+                  {personLabel(d.task.createdBy, people)}
+                </span>
+                <span className="text-foreground">
+                  <span className="text-muted-foreground">Changed</span>{' '}
+                  <span className="tabular-nums">{when(d.task.updatedAt)}</span>
+                </span>
+                <span title="Record version. Edits must start from the latest version.">
+                  <Mono>v{d.task.version}</Mono>
+                </span>
+              </>
+            }
+            readOnly={write ? undefined : 'Read-only: owners, admins and members make changes.'}
+            actions={
+              editable && (
                 <FormOverlay
-                  key={m.to}
-                  trigger={m.short}
-                  variant={
-                    m.to === 'cancelled'
-                      ? 'destructive'
-                      : i === 0 && d.task.state !== 'ready'
-                        ? 'default'
-                        : 'outline'
+                  kind="sheet"
+                  trigger={
+                    <>
+                      <Pencil aria-hidden="true" />
+                      Edit task
+                    </>
                   }
-                  title={m.short}
-                  description={
-                    m.to === 'cancelled'
-                      ? `Work on “${d.task.title}” stops. A cancelled task cannot be reopened.`
-                      : m.label
-                  }
+                  title="Edit task"
+                  description={`You are editing version ${d.task.version}. If someone saves first, you will see their version and keep what you typed.`}
                 >
                   <ActionForm
-                    id={`move-${m.to}`}
-                    action={transitionTaskAction.bind(null, tenantId, taskId, d.task.version)}
-                    submit={m.short}
+                    id="task-edit"
+                    action={updateTaskAction.bind(null, tenantId, taskId, d.task.version)}
+                    submit="Save task"
                     pending="Saving…"
-                    destructive={m.to === 'cancelled'}
-                    {...(m.to === 'cancelled' ? { cancelLabel: 'Keep task' } : {})}
                     fields={[
-                      { kind: 'hidden', name: 'to', value: m.to },
+                      {
+                        kind: 'text',
+                        name: 'title',
+                        label: 'Title',
+                        required: true,
+                        maxLength: 300,
+                        defaultValue: d.task.title,
+                      },
                       {
                         kind: 'textarea',
-                        name: 'reason',
-                        label: 'Reason',
-                        help: 'Recorded in the task history.',
-                        required: true,
-                        maxLength: 2000,
+                        name: 'description',
+                        label: 'What needs doing',
+                        maxLength: 10000,
+                        defaultValue: d.task.description,
                       },
+                      {
+                        kind: 'textarea',
+                        name: 'acceptanceCriteria',
+                        label: 'Acceptance criteria',
+                        help: 'One per line, up to 20. A reviewer checks the result against these before accepting.',
+                        maxLength: 10000,
+                        defaultValue: d.task.acceptanceCriteria.join('\n'),
+                      },
+                      ...(attachable
+                        ? ([
+                            {
+                              kind: 'select',
+                              name: 'repositoryId',
+                              label: 'Repository to change',
+                              defaultValue: d.task.repositoryId ?? '',
+                              options: [
+                                { value: '', label: 'None (no code changes)' },
+                                ...ownedRepositories.map((r) => ({
+                                  value: r.id,
+                                  label: `${r.ownerName}/${r.repoName}${r.verificationStatus === 'verified' ? '' : ' (not verified)'}`,
+                                })),
+                              ],
+                            },
+                            {
+                              kind: 'select',
+                              name: 'designBriefId',
+                              label: 'Design brief',
+                              defaultValue: d.task.designBriefId ?? '',
+                              options: [
+                                { value: '', label: 'None' },
+                                ...briefs.map((b) => ({ value: b.id, label: b.title })),
+                              ],
+                            },
+                          ] satisfies FieldSpec[])
+                        : []),
                     ]}
                   />
-                </FormOverlay>
-              ),
-            )}
-          </div>
-        </section>
-      )}
-
-      <ReviewQuestions
-        tenantId={tenantId}
-        taskId={taskId}
-        list={questions}
-        people={people}
-        runs={d.runs}
-        evidence={evidence.evidence}
-      />
-
-      <TabNav
-        label="Task sections"
-        current={tab}
-        href={(k) => (k === 'overview' ? here : `${here}?tab=${k}`)}
-        tabs={[
-          { key: 'overview', text: 'Overview' },
-          { key: 'runs', text: 'Runs', count: d.runs.length },
-          {
-            key: 'dependencies',
-            text: 'Dependencies',
-            count: d.dependsOn.length + d.blocks.length,
-          },
-          { key: 'evidence', text: 'Evidence', count: d.outcome.evidenceCount },
-          { key: 'history', text: 'History' },
-        ]}
-      />
-
-      {tab === 'overview' && (
-        <div className="grid gap-5 md:grid-cols-2">
-          <Section id="desc-h" title="What needs doing">
-            <div className="px-4 py-3">
-              {d.task.description ? (
-                <p className="m-0 whitespace-pre-wrap">{d.task.description}</p>
-              ) : (
-                <p className="m-0 text-muted-foreground">No description.</p>
-              )}
-            </div>
-          </Section>
-          <Section id="criteria-h" title="Acceptance criteria">
-            <div className="px-4 py-3">
-              {d.task.acceptanceCriteria.length ? (
-                <ol className="m-0 list-decimal pl-5">
-                  {d.task.acceptanceCriteria.map((c) => (
-                    <li key={c}>{c}</li>
-                  ))}
-                </ol>
-              ) : (
-                <p className="m-0 text-muted-foreground">None recorded.</p>
-              )}
-            </div>
-          </Section>
-          {/* ADR-0181: the accepted work and knowledge correction a follow-up task reviews. */}
-          {/* ADR-0192: who agreed to move this task forward. */}
-          <TaskCoordinatorSection tenantId={tenantId} taskId={taskId} meId={people.me.id} />
-          <KnowledgeOriginSection tenantId={tenantId} taskId={taskId} people={people} />
-          <Section
-            id="details-h"
-            title="Details"
-            className="md:col-span-2"
-            action={
-              write &&
-              !closed && (
-                <FormOverlay
-                  trigger={
-                    stranded && assignment.mayReassign ? 'Reassign review' : 'Change reviewer'
-                  }
-                  size="sm"
-                  title="Reviewer"
-                  description="When a reviewer is named, only that person can accept the task. Once named, only the reviewer or an owner/admin can hand the review to someone else. Members cannot name themselves."
-                >
-                  <ActionForm
-                    id="reviewer-form"
-                    action={setReviewerAction.bind(null, tenantId, taskId, d.task.version)}
-                    submit="Save reviewer"
-                    pending="Saving…"
-                    fields={personFields(
-                      'reviewerUserId',
-                      'Reviewer',
-                      people,
-                      d.task.reviewerUserId,
-                      {
-                        noneLabel: 'No named reviewer',
-                        excludeSelf: !canSelfReview(tenant.role),
-                        only: reviewerIds,
-                      },
-                    )}
-                  />
-                </FormOverlay>
-              )
-            }
-          >
-            <dl className="kv px-4 py-3">
-              <dt>Outcome</dt>
-              <dd>
-                <strong>{OUTCOME_TEXT[d.outcome.status]}</strong>
-                {d.outcome.decidedAt && d.outcome.decidedBy && (
-                  <>
-                    {' '}
-                    by{' '}
-                    {d.outcome.decidedByType === 'agent'
-                      ? 'an agent run'
-                      : personLabel(d.outcome.decidedBy, people)}{' '}
-                    on {when(d.outcome.decidedAt)}: “{d.outcome.reason}”
-                  </>
-                )}
-                .{' '}
-                {d.outcome.evidenceCount === 0
-                  ? 'No recorded evidence backs this task.'
-                  : `${d.outcome.evidenceCount} evidence record${d.outcome.evidenceCount === 1 ? '' : 's'} recorded.`}
-              </dd>
-              <dt>Reviewer</dt>
-              <dd id="reviewer">
-                {d.task.reviewerUserId
-                  ? personLabel(d.task.reviewerUserId, people)
-                  : 'Anyone who may review'}
-                {stranded && (
-                  <span className="mt-1 flex items-start gap-1.5">
-                    <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-                    <span>
-                      <strong className="font-medium">Cannot decide this review.</strong>{' '}
-                      {assignment.detail}{' '}
-                      {assignment.mayReassign
-                        ? 'Reassign it to someone who may accept work.'
-                        : 'An owner or admin must reassign the review.'}
-                    </span>
-                  </span>
-                )}
-              </dd>
-              <dt>Source</dt>
-              <dd>
-                {label(SOURCE_TEXT[d.task.source] ?? d.task.source)}
-                {d.task.sourceRef ? (
-                  <>
-                    {' '}
-                    (<span className="digest">{d.task.sourceRef}</span>)
-                  </>
-                ) : null}
-              </dd>
-            </dl>
-          </Section>
-          {d.acceptance && (
-            <AcceptanceReceiptSection
-              tenantId={tenantId}
-              receipt={d.acceptance}
-              runs={d.runs}
-              people={people}
-            />
-          )}
-        </div>
-      )}
-
-      {tab === 'runs' && (
-        <Section id="runs-h" title="Agent runs" count={d.runs.length}>
-          {d.runs.length === 0 ? (
-            <p className="m-0 px-4 py-5 text-muted-foreground">
-              No runs yet.{' '}
-              {d.task.state === 'proposed'
-                ? 'Mark the task ready before an agent can work on it.'
-                : write && d.task.state === 'ready' && agents.length === 0
-                  ? 'Add an AI employee to this company to run tasks.'
-                  : ''}
-            </p>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="pl-4">AI employee</TableHead>
-                  <TableHead>Started</TableHead>
-                  <TableHead>Result</TableHead>
-                  <TableHead className="pr-4">Outcome</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {d.runs.map((r) => (
-                  <TableRow key={r.id}>
-                    <TableCell className="pl-4 font-medium">
-                      <Link href={`/t/${tenantId}/run/${r.id}`}>
-                        {r.agentName}
-                        <span className="sr-only">, run of {when(r.createdAt)}</span>
-                      </Link>
-                    </TableCell>
-                    <TableCell>
-                      <span className="tabular-nums">{when(r.createdAt)}</span>
-                    </TableCell>
-                    <TableCell>{stateTag(r.state)}</TableCell>
-                    <TableCell className="pr-4 text-muted-foreground">
-                      {r.outcome ? label(r.outcome.replace('_', ' ')) : ''}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </Section>
-      )}
-
-      {tab === 'dependencies' && (
-        <div className="grid gap-5 md:grid-cols-2">
-          <Section
-            id="waits-h"
-            title="Waits for"
-            count={d.dependsOn.length}
-            action={
-              write &&
-              !closed && (
-                <FormOverlay
-                  trigger="Add a dependency"
-                  size="sm"
-                  title="Add a dependency"
-                  description="This task will wait until the task you choose is accepted. Any project of this company can be searched."
-                >
-                  <DependencyPicker tenantId={tenantId} taskId={taskId} />
-                </FormOverlay>
-              )
-            }
-          >
-            {d.dependsOn.length === 0 ? (
-              <p className="m-0 px-4 py-5 text-muted-foreground">
-                Nothing. This task does not wait on other work.
-              </p>
-            ) : (
-              <ul className="m-0 list-none divide-y p-0">
-                {d.dependsOn.map((x) => (
-                  <li
-                    key={x.taskId}
-                    className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2"
-                  >
-                    <span className="min-w-40 flex-1">
-                      <Link className="font-medium" href={`/t/${tenantId}/task/${x.taskId}`}>
-                        {x.title}
-                      </Link>
-                      <span className="block text-muted-foreground">“{x.reason}”</span>
-                      {!d.blockingTaskIds.includes(x.taskId) &&
-                        x.state !== 'accepted' &&
-                        x.state !== 'cancelled' && (
-                          <span className="block text-muted-foreground">
-                            No longer holds this task: its capability was delivered.
-                          </span>
-                        )}
-                    </span>
-                    {stateTag(x.state)}
-                    {write && (
-                      <ActionForm
-                        id={`undep-${x.taskId}`}
-                        action={removeDependencyAction.bind(null, tenantId, taskId, x.taskId)}
-                        submit="Remove"
-                        pending="Removing…"
-                        destructive
-                        confirm={{
-                          title: 'Remove this dependency?',
-                          description: `This task will no longer wait for “${x.title}”.`,
-                          action: 'Remove dependency',
-                        }}
-                        fields={[]}
-                      />
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </Section>
-          <Section id="blocks-h" title="Blocks" count={d.blocks.length}>
-            {d.blocks.length === 0 ? (
-              <p className="m-0 px-4 py-5 text-muted-foreground">
-                No other task waits for this one.
-              </p>
-            ) : (
-              <ul className="m-0 list-none divide-y p-0">
-                {d.blocks.map((x) => (
-                  <li
-                    key={x.taskId}
-                    className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2"
-                  >
-                    <span className="min-w-40 flex-1">
-                      <Link className="font-medium" href={`/t/${tenantId}/task/${x.taskId}`}>
-                        {x.title}
-                      </Link>
-                      <span className="block text-muted-foreground">“{x.reason}”</span>
-                    </span>
-                    {stateTag(x.state)}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </Section>
-        </div>
-      )}
-
-      {tab === 'evidence' && (
-        <>
-          <TrackerSection
-            tenantId={tenantId}
-            taskId={taskId}
-            link={link}
-            conflicts={conflicts}
-            repositories={repositories}
-            write={write}
-            resolve={canManageCompanies(tenant.role)}
-          />
-
-          <Section id="evidence-h" title="Evidence">
-            <div className="px-4 py-3">
-              <p className="coverage">
-                Links to the real sources behind this task. Anything not listed here has not been
-                verified.
-              </p>
-              <dl className="kv">
-                <dt>Repository</dt>
-                <dd>
-                  {evidence.repository ? (
-                    <>
-                      <a href={evidence.repository.sourceUri} rel="noreferrer noopener">
-                        {evidence.repository.ownerName}/{evidence.repository.repoName}
-                      </a>{' '}
-                      ({evidence.repository.verificationStatus})
-                    </>
-                  ) : (
-                    'None'
-                  )}
-                </dd>
-                <dt>Design</dt>
-                <dd>
-                  {evidence.designBrief ? (
-                    <>
-                      <Link href={`/t/${tenantId}/design/${evidence.designBrief.id}`}>
-                        {evidence.designBrief.title}
-                      </Link>
-                      {evidence.approvedConcept
-                        ? `, approved concept "${evidence.approvedConcept.title}"`
-                        : ', no approved concept yet'}
-                    </>
-                  ) : (
-                    'None'
-                  )}
-                </dd>
-              </dl>
-              {evidence.pullRequests.map((pr) => (
-                <div key={pr.id} id={`pr-${pr.id}`} className="conn">
-                  <h3>
-                    <a href={pr.url} rel="noreferrer noopener">
-                      Pull request #{pr.number}
-                    </a>
-                    : {pr.state}
-                  </h3>
-                  {pr.continuesPullRequestId && prNumbers.has(pr.continuesPullRequestId) && (
-                    <p className="m-0 text-muted-foreground">
-                      Replaces pull request #{prNumbers.get(pr.continuesPullRequestId)}: a rework
-                      run continued its reviewed head. Both keep their own review.
+                  {!attachable && (
+                    <p className="mt-4 mb-0 text-muted-foreground">
+                      The repository and design brief are fixed: this task has already run.
                     </p>
                   )}
-                  <dl className="kv">
-                    <dt>Branch</dt>
-                    <dd>
-                      <code>{pr.headBranch}</code> into <code>{pr.baseBranch}</code> at{' '}
-                      <span className="digest">{pr.headSha.slice(0, 12)}</span>
-                    </dd>
-                    <dt>Checks</dt>
-                    <dd>
-                      <ChecksSummary
-                        status={pr.checksStatus}
-                        completeness={pr.checksCompleteness}
-                        runs={pr.checks.length}
-                        total={pr.checksTotal}
-                        checksHeadSha={pr.checksHeadSha}
-                        headSha={pr.headSha}
-                      />
-                      {pr.checks.length > 0 && (
-                        <details className="mt-1">
-                          <summary className="cursor-pointer text-muted-foreground">
-                            {pr.checks.length} check run{pr.checks.length === 1 ? '' : 's'} read
-                          </summary>
-                          <ul className="m-0 mt-1 list-none p-0">
-                            {pr.checks.map((c, i) => (
-                              <li key={c.id ?? `${c.name}-${i}`}>
-                                {c.name}: {c.conclusion ?? c.status}
-                              </li>
-                            ))}
-                          </ul>
-                        </details>
-                      )}
-                    </dd>
-                    <dt>Read from GitHub</dt>
-                    <dd>
-                      {when(pr.observedAt)}
-                      {pr.needsRefresh ? '. GitHub reported a change since then.' : ''}
-                    </dd>
-                  </dl>
-                  {write && (
+                </FormOverlay>
+              )
+            }
+          />
+
+          {waitingOn.length > 0 && !closed && (
+            <p className="notice">
+              Waiting on{' '}
+              {waitingOn.map((x) => `"${x.title}" (${x.state.replace('_', ' ')})`).join(', ')}. This
+              task cannot become ready or run until those are accepted.
+            </p>
+          )}
+
+          {showIntent && (
+            <section
+              id="handoff"
+              aria-labelledby="intent-h"
+              className="mb-5 flex flex-wrap items-center gap-x-4 gap-y-3 border-l-2 border-border-strong py-1 pl-4"
+            >
+              <div className="min-w-60 flex-1">
+                <h2 id="intent-h" className="m-0 text-sm font-medium">
+                  Start when dependencies clear
+                </h2>
+                <p className="m-0 text-muted-foreground">
+                  {intent?.status === 'active' ? (
+                    <>
+                      <span className="text-foreground">{intent.agentName}</span> starts as soon as
+                      the dependencies clear. Authorized by {personLabel(intent.createdBy, people)}{' '}
+                      for version {intent.taskVersion}, until{' '}
+                      <span className="tabular-nums">{when(intent.expiresAt)}</span>. A change to
+                      the task before then cancels the start.{' '}
+                      {intent.testRepair
+                        ? 'The run may repair one failing final test before it publishes.'
+                        : 'A failing final test is not returned to the run for repair.'}{' '}
+                      {/* ADR-0174: the recorded publish gate, a term of this authorization. */}
+                      {intent.publishOnlyIfGreen
+                        ? 'It publishes only if the final tests pass; otherwise nothing is written to the repository.'
+                        : d.task.repositoryId
+                          ? 'It publishes its draft whatever the final tests report.'
+                          : null}{' '}
+                      {/* ADR-0185: the recorded "repository change required" term. */}
+                      {intent.repositoryChangeRequired
+                        ? 'It must change the repository: a run that finishes without a change gets one correction, then fails instead of going to review.'
+                        : d.task.repositoryId
+                          ? 'A run that changes no file still goes to review.'
+                          : null}
+                      {intent.startFrom ? (
+                        <span className="block">
+                          Starts from the files of{' '}
+                          <Link href={`/t/${tenantId}/run/${intent.startFrom.runId}`}>
+                            run <Mono>{intent.startFrom.runId.slice(0, 8)}</Mono>
+                          </Link>{' '}
+                          at base commit <Mono>{intent.startFrom.baseSha.slice(0, 12)}</Mono>. If
+                          they can no longer be used then, nothing starts.
+                        </span>
+                      ) : d.task.repositoryId ? (
+                        <span className="block">Starts clean from the default branch.</span>
+                      ) : null}
+                    </>
+                  ) : intent?.status === 'expired' ? (
+                    <>
+                      The authorization for {intent.agentName} expired on{' '}
+                      <span className="tabular-nums">{when(intent.expiresAt)}</span> while the work
+                      it waits for is still open, so nothing will start. Renew it with the same
+                      terms, or change them, to start automatically.
+                      {intent.publishOnlyIfGreen
+                        ? ' It was to publish only if the final tests pass.'
+                        : ''}
+                      {intent.repositoryChangeRequired ? ' It required a repository change.' : ''}
+                    </>
+                  ) : intent?.status === 'failed' ? (
+                    <>
+                      {intent.agentName} did not start: {intent.failureReason}
+                    </>
+                  ) : (
+                    'Choose an AI employee to start as soon as the work this task waits for is accepted. Nothing starts until then.'
+                  )}
+                </p>
+              </div>
+              {write && (
+                <div className="flex flex-wrap gap-2">
+                  {renewForm}
+                  {agents.length > 0 ? (
+                    intentForm
+                  ) : (
+                    <Link
+                      href={`/t/${tenantId}/c/${company.id}/agents`}
+                      className={buttonVariants({ variant: 'outline', size: 'lg' })}
+                    >
+                      Add or resume an AI employee
+                    </Link>
+                  )}
+                  {intent?.status === 'active' || intent?.status === 'expired' ? (
                     <ActionForm
-                      id={`pr-${pr.id}`}
-                      action={refreshPullRequestAction.bind(null, tenantId, taskId, pr.id)}
-                      submit="Refresh from GitHub"
-                      pending="Reading GitHub…"
+                      id="run-intent-cancel"
+                      action={cancelRunIntentAction.bind(null, tenantId, taskId)}
+                      submit="Cancel start"
+                      pending="Cancelling…"
+                      destructive
+                      confirm={{
+                        title: 'Cancel the authorized start?',
+                        description: `${intent.agentName} will not start when the dependencies clear.`,
+                        action: 'Cancel start',
+                      }}
                       fields={[]}
                     />
-                  )}
-                  {write && pr.state === 'open' && (
-                    <ActionForm
-                      id={`merge-${pr.id}`}
-                      action={requestMergeAction.bind(
-                        null,
-                        tenantId,
-                        d.task.companyId,
-                        pr.id,
-                        pr.headSha,
-                      )}
-                      submit="Ask for merge approval"
-                      pending="Requesting…"
-                      idempotencyKey={randomUUID()}
-                      fields={[
-                        {
-                          kind: 'textarea',
-                          name: 'reason',
-                          label: `Why #${pr.number} is ready to merge at ${pr.headSha.slice(0, 12)}`,
-                          help: 'Merging needs the approvals the company policy requires; you cannot approve your own request.',
-                          maxLength: 2000,
-                        },
-                      ]}
+                  ) : null}
+                </div>
+              )}
+            </section>
+          )}
+          {/* ADR-0175: the attempt chosen to continue from no longer resolves as shown: say why and
+          start nothing, rather than open a clean start or a newer attempt in its place. */}
+          {pin && pinProblem && (
+            <div id="start-from-files" role="alert" className="notice error mb-5">
+              <p className="m-0 font-medium">The attempt you chose cannot be continued from now</p>
+              <p className="m-0 mt-1 break-words">
+                {pinProblem} Nothing was started.{' '}
+                <Link href={`/t/${tenantId}/run/${pin.runId}`}>Open the attempt</Link> to see what
+                it recorded, or choose how to go on below.
+              </p>
+            </div>
+          )}
+          {intentFailedLater && intent && (
+            <p id="handoff" className="notice">
+              The start authorized in advance for {intent.agentName} did not happen:{' '}
+              {intent.failureReason}
+            </p>
+          )}
+
+          {write && d.task.state === 'ready' && !live && (
+            <MandateStart tenantId={tenantId} taskId={taskId} agents={agents} />
+          )}
+
+          {write && moves.length > 0 && (
+            <section
+              id="start-run"
+              aria-labelledby="decide-h"
+              className={`mb-5 flex flex-wrap items-center gap-x-4 gap-y-3 border-l-2 py-1 pl-4 ${failed ? 'border-destructive' : blocked ? 'border-warning' : 'border-border-strong'}`}
+            >
+              <div className="min-w-60 flex-1">
+                <h2 id="decide-h" className="m-0 flex items-start gap-1.5 text-sm font-medium">
+                  {failed && (
+                    <CircleX
+                      aria-hidden="true"
+                      className="mt-0.5 size-4 shrink-0 text-destructive"
                     />
                   )}
-                  <PullRequestImpact
-                    tenantId={tenantId}
-                    taskId={taskId}
-                    pullRequest={pr}
-                    write={write}
-                  />
-                </div>
-              ))}
-              {evidence.evidence.length > 0 && (
-                <div className="table-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th scope="col">Evidence</th>
-                        <th scope="col">Source</th>
-                        <th scope="col">Digest</th>
-                        <th scope="col">Observed</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {evidence.evidence.map((e) => (
-                        <tr key={e.id}>
-                          <td>
-                            {e.evidenceType.replace('_', ' ')}
-                            {e.evidenceType === 'ci_check' && (
-                              <span className="block text-muted-foreground">
-                                {ciEvidenceCoverage(e.summary)}
-                              </span>
-                            )}
-                          </td>
-                          <td>
-                            {e.artifactUri?.startsWith('https://') ? (
-                              <a href={e.artifactUri} rel="noreferrer noopener">
-                                {e.origin}
-                              </a>
-                            ) : e.artifactUri?.startsWith('artifact:') ? (
-                              <a href={`/artifact/${tenantId}/${e.artifactUri.slice(9)}`}>
-                                {e.origin} log
-                              </a>
-                            ) : (
-                              e.origin
-                            )}
-                          </td>
-                          <td className="digest">
-                            {e.contentSha256 ? `${e.contentSha256.slice(0, 15)}…` : ''}
-                          </td>
-                          <td>{when(e.observedAt)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          </Section>
-        </>
-      )}
-
-      {tab === 'history' && (
-        <div className="grid gap-5">
-          <Section id="history-h" title="History">
-            <div className="px-4 py-3">
-              {d.transitions.length === 0 ? (
+                  {blocked && (
+                    <TriangleAlert
+                      aria-hidden="true"
+                      className="mt-0.5 size-4 shrink-0 text-warning"
+                    />
+                  )}
+                  {d.task.state === 'in_review'
+                    ? 'This task is waiting for review'
+                    : d.task.state === 'failed'
+                      ? lastRun?.failureReason
+                        ? runFailureText(lastRun.failureReason).replace(/\.$/, '')
+                        : 'The last run failed'
+                      : d.task.state === 'ready' && !live && agents.length === 0
+                        ? 'No active AI employee'
+                        : `This task is ${label(d.task.state.replace('_', ' ')).toLowerCase()}`}
+                </h2>
                 <p className="m-0 text-muted-foreground">
-                  Created {when(d.task.createdAt)}. No changes yet.
+                  {d.task.state === 'in_review'
+                    ? `An agent finished the work. It stays unverified until a person checks it against the acceptance criteria.${d.reviewBasis === 'sole_reviewer' ? ' Nobody else here may review work, so you review your own task.' : ''}`
+                    : d.task.state === 'proposed'
+                      ? 'Mark it ready once scope and criteria are agreed; an agent can work on it then.'
+                      : d.task.state === 'ready' && live
+                        ? 'A run is working on this task now.'
+                        : d.task.state === 'ready' && agents.length === 0
+                          ? `This task is ready, but nobody in ${company.name} can run it yet.`
+                          : d.task.state === 'ready' && reworkPending
+                            ? 'Changes were requested. The next run is given the reviewer’s note and cited evidence; start it when you are ready.'
+                            : d.task.state === 'ready'
+                              ? 'Start a run to have an AI employee work on it, or choose what happens next.'
+                              : d.task.state === 'failed'
+                                ? null
+                                : 'Choose what happens next. The decision and its reason go into the history.'}
+                  {d.task.state === 'failed' && (
+                    <>
+                      {lastRun && (
+                        <>
+                          <Link href={`/t/${tenantId}/run/${lastRun.id}`}>Open the run</Link> to see
+                          what happened.{' '}
+                        </>
+                      )}
+                      Retry returns the task to Ready.
+                    </>
+                  )}
                 </p>
-              ) : (
-                <ol className="m-0 list-decimal pl-5">
-                  {d.transitions.map((x) => (
-                    <li key={x.id}>
-                      <span className="tabular-nums">{when(x.createdAt)}</span>:{' '}
-                      {label(x.fromState.replace('_', ' '))} to {x.toState.replace('_', ' ')} by{' '}
-                      {x.actorType === 'agent' ? 'an agent run' : 'a person'}, “{x.reason}”
-                    </li>
+                {fileSource && !pin && (
+                  <p className="mt-1 mb-0 text-muted-foreground">
+                    The <Link href={`/t/${tenantId}/run/${fileSource.runId}`}>last attempt</Link>{' '}
+                    ended with {fileSource.source.files.length} changed{' '}
+                    {fileSource.source.files.length === 1 ? 'file' : 'files'} and no pull request.
+                    Start from these files to keep them, or start a clean run.
+                  </p>
+                )}
+                {fileSource && pin && (
+                  <p className="mt-1 mb-0 text-muted-foreground">
+                    Continuing from the{' '}
+                    <Link href={`/t/${tenantId}/run/${fileSource.runId}`}>attempt you chose</Link>,
+                    with its {fileSource.source.files.length} recorded{' '}
+                    {fileSource.source.files.length === 1 ? 'file' : 'files'}. Confirm the run in
+                    Start from these files; it checks them again.
+                    {newerAttempt && (
+                      <>
+                        {' '}
+                        A <Link href={`/t/${tenantId}/run/${newerAttempt.id}`}>
+                          newer attempt
+                        </Link>{' '}
+                        exists; it is not used unless you choose it.
+                      </>
+                    )}
+                  </p>
+                )}
+                {d.task.state === 'in_review' && !mayReview && (
+                  <p className="mt-1 mb-0 text-muted-foreground">{whoReviews}</p>
+                )}
+                {reworkPending && (
+                  <p className="mt-1 mb-0 break-words">
+                    <span className="text-muted-foreground">
+                      {personLabel(reworkPending.actorId, people)} asked:
+                    </span>{' '}
+                    “{reworkPending.reason}”
+                  </p>
+                )}
+                {lastRun && reviewBrief && !reviewBrief.captured && (
+                  <p className="mt-1 mb-0 text-muted-foreground">
+                    The latest run was queued before briefs were fixed per run; check its work
+                    against the criteria as they are now.
+                  </p>
+                )}
+                {lastRun && reviewBrief && reviewBrief.changes.length > 0 && (
+                  <p className="mt-1 mb-0 text-warning" role="note">
+                    Changed since the latest run was queued: {briefChangeText(reviewBrief.changes)}.{' '}
+                    <Link href={`/t/${tenantId}/run/${lastRun.id}#brief-h`}>
+                      See the brief it worked from
+                    </Link>
+                    .
+                  </p>
+                )}
+                {lastRun && reviewKnowledge && reviewKnowledge.total > 0 && (
+                  <p className="mt-1 mb-0 text-warning" role="note" data-knowledge-changed-notice>
+                    Knowledge changed since this run: {reviewKnowledge.total}{' '}
+                    {reviewKnowledge.total === 1 ? 'version' : 'versions'} it received{' '}
+                    {reviewKnowledge.total === 1 ? 'was' : 'were'} corrected after it retrieved{' '}
+                    {reviewKnowledge.total === 1 ? 'it' : 'them'}. Accept work and Request rework
+                    list each version and correction.
+                  </p>
+                )}
+                {reviewBriefRes && !reviewBriefRes.ok && (
+                  <p className="mt-1 mb-0 text-muted-foreground">
+                    Whether the task changed since the latest run was queued could not be checked.
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {d.task.state === 'ready' &&
+                  (live ? (
+                    <Link
+                      href={`/t/${tenantId}/run/${live.id}`}
+                      className={buttonVariants({ variant: 'default', size: 'lg' })}
+                    >
+                      Open the run
+                    </Link>
+                  ) : agents.length > 0 ? (
+                    <>
+                      {startRun}
+                      {startFromFiles}
+                    </>
+                  ) : (
+                    <Link
+                      href={`/t/${tenantId}/c/${company.id}/agents`}
+                      className={buttonVariants({ variant: 'default', size: 'lg' })}
+                    >
+                      Add or resume an AI employee
+                    </Link>
                   ))}
-                </ol>
-              )}
-            </div>
-          </Section>
-          <ReviewQuestionHistory
+                {offered.map((m, i) =>
+                  d.task.state === 'in_review' && m.to === 'ready' ? (
+                    reworkForm
+                  ) : d.task.state === 'in_review' && m.to === 'accepted' ? (
+                    acceptForm
+                  ) : (
+                    <FormOverlay
+                      key={m.to}
+                      trigger={m.short}
+                      variant={
+                        m.to === 'cancelled'
+                          ? 'destructive'
+                          : i === 0 && d.task.state !== 'ready'
+                            ? 'default'
+                            : 'outline'
+                      }
+                      title={m.short}
+                      description={
+                        m.to === 'cancelled'
+                          ? `Work on “${d.task.title}” stops. A cancelled task cannot be reopened.`
+                          : m.label
+                      }
+                    >
+                      <ActionForm
+                        id={`move-${m.to}`}
+                        action={transitionTaskAction.bind(null, tenantId, taskId, d.task.version)}
+                        submit={m.short}
+                        pending="Saving…"
+                        destructive={m.to === 'cancelled'}
+                        {...(m.to === 'cancelled' ? { cancelLabel: 'Keep task' } : {})}
+                        fields={[
+                          { kind: 'hidden', name: 'to', value: m.to },
+                          {
+                            kind: 'textarea',
+                            name: 'reason',
+                            label: 'Reason',
+                            help: 'Recorded in the task history.',
+                            required: true,
+                            maxLength: 2000,
+                          },
+                        ]}
+                      />
+                    </FormOverlay>
+                  ),
+                )}
+              </div>
+            </section>
+          )}
+
+          <ReviewQuestions
             tenantId={tenantId}
             taskId={taskId}
             list={questions}
@@ -1678,8 +1221,520 @@ export default async function TaskRecord({
             runs={d.runs}
             evidence={evidence.evidence}
           />
+
+          <TabNav
+            label="Task sections"
+            current={tab}
+            href={(k) => (k === 'overview' ? here : `${here}?tab=${k}`)}
+            tabs={[
+              { key: 'overview', text: 'Overview' },
+              { key: 'runs', text: 'Runs', count: d.runs.length },
+              {
+                key: 'dependencies',
+                text: 'Dependencies',
+                count: d.dependsOn.length + d.blocks.length,
+              },
+              { key: 'evidence', text: 'Evidence', count: d.outcome.evidenceCount },
+              { key: 'history', text: 'History' },
+            ]}
+          />
+
+          {tab === 'overview' && (
+            <div className="record-doc">
+              <aside className="record-props" aria-label="Responsibility and details">
+                {/* ADR-0181: the accepted work and knowledge correction a follow-up task reviews. */}
+                {/* ADR-0192: who agreed to move this task forward. */}
+                <TaskCoordinatorSection tenantId={tenantId} taskId={taskId} meId={people.me.id} />
+                <Section
+                  id="details-h"
+                  title="Details"
+                  action={
+                    write &&
+                    !closed && (
+                      <FormOverlay
+                        trigger={
+                          stranded && assignment.mayReassign ? 'Reassign review' : 'Change reviewer'
+                        }
+                        size="sm"
+                        title="Reviewer"
+                        description="When a reviewer is named, only that person can accept the task. Once named, only the reviewer or an owner/admin can hand the review to someone else. Members cannot name themselves."
+                      >
+                        <ActionForm
+                          id="reviewer-form"
+                          action={setReviewerAction.bind(null, tenantId, taskId, d.task.version)}
+                          submit="Save reviewer"
+                          pending="Saving…"
+                          fields={personFields(
+                            'reviewerUserId',
+                            'Reviewer',
+                            people,
+                            d.task.reviewerUserId,
+                            {
+                              noneLabel: 'No named reviewer',
+                              excludeSelf: !canSelfReview(tenant.role),
+                              only: reviewerIds,
+                            },
+                          )}
+                        />
+                      </FormOverlay>
+                    )
+                  }
+                >
+                  <dl className="kv px-4 py-3">
+                    <dt>Outcome</dt>
+                    <dd>
+                      <strong>{OUTCOME_TEXT[d.outcome.status]}</strong>
+                      {d.outcome.decidedAt && d.outcome.decidedBy && (
+                        <>
+                          {' '}
+                          by{' '}
+                          {d.outcome.decidedByType === 'agent'
+                            ? 'an agent run'
+                            : personLabel(d.outcome.decidedBy, people)}{' '}
+                          on {when(d.outcome.decidedAt)}: “{d.outcome.reason}”
+                        </>
+                      )}
+                      .{' '}
+                      {d.outcome.evidenceCount === 0
+                        ? 'No recorded evidence backs this task.'
+                        : `${d.outcome.evidenceCount} evidence record${d.outcome.evidenceCount === 1 ? '' : 's'} recorded.`}
+                    </dd>
+                    <dt>Reviewer</dt>
+                    <dd id="reviewer">
+                      {d.task.reviewerUserId
+                        ? personLabel(d.task.reviewerUserId, people)
+                        : 'Anyone who may review'}
+                      {stranded && (
+                        <span className="mt-1 flex items-start gap-1.5">
+                          <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+                          <span>
+                            <strong className="font-medium">Cannot decide this review.</strong>{' '}
+                            {assignment.detail}{' '}
+                            {assignment.mayReassign
+                              ? 'Reassign it to someone who may accept work.'
+                              : 'An owner or admin must reassign the review.'}
+                          </span>
+                        </span>
+                      )}
+                    </dd>
+                    <dt>Source</dt>
+                    <dd>
+                      {label(SOURCE_TEXT[d.task.source] ?? d.task.source)}
+                      {d.task.sourceRef ? (
+                        <>
+                          {' '}
+                          (<span className="digest">{d.task.sourceRef}</span>)
+                        </>
+                      ) : null}
+                    </dd>
+                  </dl>
+                </Section>
+              </aside>
+
+              <div className="grid min-w-0 content-start gap-5">
+                <Section id="desc-h" title="What needs doing">
+                  <div className="px-4 py-3">
+                    {d.task.description ? (
+                      <p className="m-0 whitespace-pre-wrap">{d.task.description}</p>
+                    ) : (
+                      <p className="m-0 text-muted-foreground">No description.</p>
+                    )}
+                  </div>
+                </Section>
+                <Section id="criteria-h" title="Acceptance criteria">
+                  <div className="px-4 py-3">
+                    {d.task.acceptanceCriteria.length ? (
+                      <ol className="m-0 list-decimal pl-5">
+                        {d.task.acceptanceCriteria.map((c) => (
+                          <li key={c}>{c}</li>
+                        ))}
+                      </ol>
+                    ) : (
+                      <p className="m-0 text-muted-foreground">None recorded.</p>
+                    )}
+                  </div>
+                </Section>
+                <KnowledgeOriginSection tenantId={tenantId} taskId={taskId} people={people} />
+                {d.acceptance && (
+                  <AcceptanceReceiptSection
+                    tenantId={tenantId}
+                    receipt={d.acceptance}
+                    runs={d.runs}
+                    people={people}
+                  />
+                )}
+              </div>
+            </div>
+          )}
+
+          {tab === 'runs' && (
+            <Section id="runs-h" title="Agent runs" count={d.runs.length}>
+              {d.runs.length === 0 ? (
+                <p className="m-0 px-4 py-5 text-muted-foreground">
+                  No runs yet.{' '}
+                  {d.task.state === 'proposed'
+                    ? 'Mark the task ready before an agent can work on it.'
+                    : write && d.task.state === 'ready' && agents.length === 0
+                      ? 'Add an AI employee to this company to run tasks.'
+                      : ''}
+                </p>
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="pl-4">AI employee</TableHead>
+                      <TableHead>Started</TableHead>
+                      <TableHead>Result</TableHead>
+                      <TableHead className="pr-4">Outcome</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {d.runs.map((r) => (
+                      <TableRow key={r.id}>
+                        <TableCell className="pl-4 font-medium">
+                          <Link href={`/t/${tenantId}/run/${r.id}`}>
+                            {r.agentName}
+                            <span className="sr-only">, run of {when(r.createdAt)}</span>
+                          </Link>
+                        </TableCell>
+                        <TableCell>
+                          <span className="tabular-nums">{when(r.createdAt)}</span>
+                        </TableCell>
+                        <TableCell>{stateTag(r.state)}</TableCell>
+                        <TableCell className="pr-4 text-muted-foreground">
+                          {r.outcome ? label(r.outcome.replace('_', ' ')) : ''}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+            </Section>
+          )}
+
+          {tab === 'dependencies' && (
+            <div className="grid gap-5 md:grid-cols-2">
+              <Section
+                id="waits-h"
+                title="Waits for"
+                count={d.dependsOn.length}
+                action={
+                  write &&
+                  !closed && (
+                    <FormOverlay
+                      trigger="Add a dependency"
+                      size="sm"
+                      title="Add a dependency"
+                      description="This task will wait until the task you choose is accepted. Any project of this company can be searched."
+                    >
+                      <DependencyPicker tenantId={tenantId} taskId={taskId} />
+                    </FormOverlay>
+                  )
+                }
+              >
+                {d.dependsOn.length === 0 ? (
+                  <p className="m-0 px-4 py-5 text-muted-foreground">
+                    Nothing. This task does not wait on other work.
+                  </p>
+                ) : (
+                  <ul className="m-0 list-none divide-y p-0">
+                    {d.dependsOn.map((x) => (
+                      <li
+                        key={x.taskId}
+                        className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2"
+                      >
+                        <span className="min-w-40 flex-1">
+                          <Link className="font-medium" href={`/t/${tenantId}/task/${x.taskId}`}>
+                            {x.title}
+                          </Link>
+                          <span className="block text-muted-foreground">“{x.reason}”</span>
+                          {!d.blockingTaskIds.includes(x.taskId) &&
+                            x.state !== 'accepted' &&
+                            x.state !== 'cancelled' && (
+                              <span className="block text-muted-foreground">
+                                No longer holds this task: its capability was delivered.
+                              </span>
+                            )}
+                        </span>
+                        {stateTag(x.state)}
+                        {write && (
+                          <ActionForm
+                            id={`undep-${x.taskId}`}
+                            action={removeDependencyAction.bind(null, tenantId, taskId, x.taskId)}
+                            submit="Remove"
+                            pending="Removing…"
+                            destructive
+                            confirm={{
+                              title: 'Remove this dependency?',
+                              description: `This task will no longer wait for “${x.title}”.`,
+                              action: 'Remove dependency',
+                            }}
+                            fields={[]}
+                          />
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Section>
+              <Section id="blocks-h" title="Blocks" count={d.blocks.length}>
+                {d.blocks.length === 0 ? (
+                  <p className="m-0 px-4 py-5 text-muted-foreground">
+                    No other task waits for this one.
+                  </p>
+                ) : (
+                  <ul className="m-0 list-none divide-y p-0">
+                    {d.blocks.map((x) => (
+                      <li
+                        key={x.taskId}
+                        className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2"
+                      >
+                        <span className="min-w-40 flex-1">
+                          <Link className="font-medium" href={`/t/${tenantId}/task/${x.taskId}`}>
+                            {x.title}
+                          </Link>
+                          <span className="block text-muted-foreground">“{x.reason}”</span>
+                        </span>
+                        {stateTag(x.state)}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Section>
+            </div>
+          )}
+
+          {tab === 'evidence' && (
+            <>
+              <TrackerSection
+                tenantId={tenantId}
+                taskId={taskId}
+                link={link}
+                conflicts={conflicts}
+                repositories={repositories}
+                write={write}
+                resolve={canManageCompanies(tenant.role)}
+              />
+
+              <Section id="evidence-h" title="Evidence">
+                <div className="px-4 py-3">
+                  <p className="coverage">
+                    Links to the real sources behind this task. Anything not listed here has not
+                    been verified.
+                  </p>
+                  <dl className="kv">
+                    <dt>Repository</dt>
+                    <dd>
+                      {evidence.repository ? (
+                        <>
+                          <a href={evidence.repository.sourceUri} rel="noreferrer noopener">
+                            {evidence.repository.ownerName}/{evidence.repository.repoName}
+                          </a>{' '}
+                          ({evidence.repository.verificationStatus})
+                        </>
+                      ) : (
+                        'None'
+                      )}
+                    </dd>
+                    <dt>Design</dt>
+                    <dd>
+                      {evidence.designBrief ? (
+                        <>
+                          <Link href={`/t/${tenantId}/design/${evidence.designBrief.id}`}>
+                            {evidence.designBrief.title}
+                          </Link>
+                          {evidence.approvedConcept
+                            ? `, approved concept "${evidence.approvedConcept.title}"`
+                            : ', no approved concept yet'}
+                        </>
+                      ) : (
+                        'None'
+                      )}
+                    </dd>
+                  </dl>
+                  {evidence.pullRequests.map((pr) => (
+                    <div key={pr.id} id={`pr-${pr.id}`} className="conn">
+                      <h3>
+                        <a href={pr.url} rel="noreferrer noopener">
+                          Pull request #{pr.number}
+                        </a>
+                        : {pr.state}
+                      </h3>
+                      {pr.continuesPullRequestId && prNumbers.has(pr.continuesPullRequestId) && (
+                        <p className="m-0 text-muted-foreground">
+                          Replaces pull request #{prNumbers.get(pr.continuesPullRequestId)}: a
+                          rework run continued its reviewed head. Both keep their own review.
+                        </p>
+                      )}
+                      <dl className="kv">
+                        <dt>Branch</dt>
+                        <dd>
+                          <code>{pr.headBranch}</code> into <code>{pr.baseBranch}</code> at{' '}
+                          <span className="digest">{pr.headSha.slice(0, 12)}</span>
+                        </dd>
+                        <dt>Checks</dt>
+                        <dd>
+                          <ChecksSummary
+                            status={pr.checksStatus}
+                            completeness={pr.checksCompleteness}
+                            runs={pr.checks.length}
+                            total={pr.checksTotal}
+                            checksHeadSha={pr.checksHeadSha}
+                            headSha={pr.headSha}
+                          />
+                          {pr.checks.length > 0 && (
+                            <details className="mt-1">
+                              <summary className="cursor-pointer text-muted-foreground">
+                                {pr.checks.length} check run{pr.checks.length === 1 ? '' : 's'} read
+                              </summary>
+                              <ul className="m-0 mt-1 list-none p-0">
+                                {pr.checks.map((c, i) => (
+                                  <li key={c.id ?? `${c.name}-${i}`}>
+                                    {c.name}: {c.conclusion ?? c.status}
+                                  </li>
+                                ))}
+                              </ul>
+                            </details>
+                          )}
+                        </dd>
+                        <dt>Read from GitHub</dt>
+                        <dd>
+                          {when(pr.observedAt)}
+                          {pr.needsRefresh ? '. GitHub reported a change since then.' : ''}
+                        </dd>
+                      </dl>
+                      {write && (
+                        <ActionForm
+                          id={`pr-${pr.id}`}
+                          action={refreshPullRequestAction.bind(null, tenantId, taskId, pr.id)}
+                          submit="Refresh from GitHub"
+                          pending="Reading GitHub…"
+                          fields={[]}
+                        />
+                      )}
+                      {write && pr.state === 'open' && (
+                        <ActionForm
+                          id={`merge-${pr.id}`}
+                          action={requestMergeAction.bind(
+                            null,
+                            tenantId,
+                            d.task.companyId,
+                            pr.id,
+                            pr.headSha,
+                          )}
+                          submit="Ask for merge approval"
+                          pending="Requesting…"
+                          idempotencyKey={randomUUID()}
+                          fields={[
+                            {
+                              kind: 'textarea',
+                              name: 'reason',
+                              label: `Why #${pr.number} is ready to merge at ${pr.headSha.slice(0, 12)}`,
+                              help: 'Merging needs the approvals the company policy requires; you cannot approve your own request.',
+                              maxLength: 2000,
+                            },
+                          ]}
+                        />
+                      )}
+                      <PullRequestImpact
+                        tenantId={tenantId}
+                        taskId={taskId}
+                        pullRequest={pr}
+                        write={write}
+                      />
+                    </div>
+                  ))}
+                  {evidence.evidence.length > 0 && (
+                    <div className="table-wrap">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th scope="col">Evidence</th>
+                            <th scope="col">Source</th>
+                            <th scope="col">Digest</th>
+                            <th scope="col">Observed</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {evidence.evidence.map((e) => (
+                            <tr key={e.id}>
+                              <td>
+                                {e.evidenceType.replace('_', ' ')}
+                                {e.evidenceType === 'ci_check' && (
+                                  <span className="block text-muted-foreground">
+                                    {ciEvidenceCoverage(e.summary)}
+                                  </span>
+                                )}
+                              </td>
+                              <td>
+                                {e.artifactUri?.startsWith('https://') ? (
+                                  <a href={e.artifactUri} rel="noreferrer noopener">
+                                    {e.origin}
+                                  </a>
+                                ) : e.artifactUri?.startsWith('artifact:') ? (
+                                  <a href={`/artifact/${tenantId}/${e.artifactUri.slice(9)}`}>
+                                    {e.origin} log
+                                  </a>
+                                ) : (
+                                  e.origin
+                                )}
+                              </td>
+                              <td className="digest">
+                                {e.contentSha256 ? `${e.contentSha256.slice(0, 15)}…` : ''}
+                              </td>
+                              <td>{when(e.observedAt)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </Section>
+            </>
+          )}
+
+          {tab === 'history' && (
+            <div className="grid gap-5">
+              <Section id="history-h" title="History">
+                <div className="px-4 py-3">
+                  {d.transitions.length === 0 ? (
+                    <p className="m-0 text-muted-foreground">
+                      Created {when(d.task.createdAt)}. No changes yet.
+                    </p>
+                  ) : (
+                    <ol className="m-0 list-decimal pl-5">
+                      {d.transitions.map((x) => (
+                        <li key={x.id}>
+                          <span className="tabular-nums">{when(x.createdAt)}</span>:{' '}
+                          {label(x.fromState.replace('_', ' '))} to {x.toState.replace('_', ' ')} by{' '}
+                          {x.actorType === 'agent' ? 'an agent run' : 'a person'}, “{x.reason}”
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                </div>
+              </Section>
+              <ReviewQuestionHistory
+                tenantId={tenantId}
+                taskId={taskId}
+                list={questions}
+                people={people}
+                runs={d.runs}
+                evidence={evidence.evidence}
+              />
+            </div>
+          )}
         </div>
-      )}
+        <ListPane
+          label={`Tasks in ${project.name}`}
+          title={project.name}
+          href={`/t/${tenantId}/p/${project.id}`}
+          count={paneTasks.length}
+          groups={paneGroups}
+          currentId={d.task.id}
+        />
+      </div>
     </>
   );
 }

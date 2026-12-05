@@ -69,7 +69,7 @@ export default async function Approvals({ params }: { params: Promise<{ tenantId
               <span className="block text-xs text-muted-foreground">{approvalKind(a)}</span>
               {/* Narrow screens: status and company ride under the title. */}
               <span className="block text-[13px] whitespace-normal text-muted-foreground sm:hidden">
-                {a.detail ? `${approvalDetail(a, me.id)} · ` : ''}
+                {a.detail ? `${approvalDetail(a, me.id)}, ` : ''}
                 {company.get(a.companyId) ?? 'Company'}
               </span>
             </TableCell>

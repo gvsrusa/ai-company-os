@@ -154,7 +154,7 @@ export function PushDevices({
                         </span>
                       )}
                       <span className="block text-[13px] text-muted-foreground sm:hidden">
-                        Registered <span className="tabular-nums">{when(d.createdAt)}</span> ·{' '}
+                        Registered <span className="tabular-nums">{when(d.createdAt)}</span>,{' '}
                         {kinds(d)}
                       </span>
                       <span className="mt-1 block sm:hidden">

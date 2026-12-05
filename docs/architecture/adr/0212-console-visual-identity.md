@@ -1,6 +1,6 @@
 # ADR-0212: Console visual identity
 
-- **Status:** Accepted
+- **Status:** Superseded by ADR-0213 (tokens, fonts, styling)
 - **Date:** 2026-12-04
 - **Supersedes:** ADR-0211 decisions 1 to 3 (tokens, fonts, signature styling); decision 4
   (`Paged`) stands

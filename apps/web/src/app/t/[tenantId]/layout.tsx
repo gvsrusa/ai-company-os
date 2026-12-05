@@ -4,6 +4,7 @@ import { WorkspaceBar } from '@/components/workspace-bar';
 import { ApprovalList, CompanyPage } from '@aicos/contracts';
 import { label } from '@/components/chrome';
 import { RailNav, RailProvider } from '@/components/rail';
+import { ListKeys, TabBar } from '@/components/panes-client';
 import { api } from '@/server/api';
 import { loadTenant, must, sessionName } from '@/server/data';
 
@@ -41,6 +42,8 @@ export default async function TenantLayout({
           <WorkspaceBar key={tenantId} tenantId={tenantId} collapsed={collapsed} />
           <div className="main-inner">{children}</div>
         </main>
+        <TabBar tenantId={tenantId} waiting={approvals.items.filter((a) => a.canDecide).length} />
+        <ListKeys />
       </div>
     </RailProvider>
   );

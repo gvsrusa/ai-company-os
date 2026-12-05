@@ -3,7 +3,6 @@ import { FocusOnHash } from '@/components/keep-in-view';
 import type { ReactNode } from 'react';
 import { Check, CircleSlash, Clock, Eye, LoaderCircle, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
-import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { label } from './chrome';
 import { KeepInView } from './keep-in-view';
 
@@ -23,50 +22,55 @@ const WAIT = new Set(['in_review', 'paused', 'pending', 'blocked', 'requested'])
 const BAD = new Set(['failed', 'rejected', 'revoked', 'expired']);
 const OFF = new Set(['offline']);
 
-/** A record status as a word plus an icon, so the state never rests on colour alone. */
+/**
+ * A record status as a word plus an icon, so the state never rests on colour alone. Panes
+ * (ADR-0213): no box, state text with its glyph. Waiting on a person is amber, outcomes green or
+ * red, running and lifecycle states stay grey.
+ */
 export function StatusBadge({ status, text }: { status: string; text?: string }) {
   const words = text ?? label(status.replace(/_/g, ' '));
-  // One shape for every state (Console, ADR-0212): a square-cornered chip with a soft tint; the word
-  // (and, for states that ask for attention, an icon) carries the meaning, never colour alone.
-  // Waiting is amber because a person is what it waits on.
-  const base = 'rounded-[4px] border-transparent px-1.5';
+  const base =
+    'h-auto gap-1 rounded-none border-0 bg-transparent px-0 py-0 text-[13px] font-medium [&>svg]:size-3.5!';
   if (GOOD.has(status))
     return (
-      <Badge variant="outline" className={`${base} bg-success-soft text-success`}>
+      <Badge variant="outline" className={`${base} text-success`}>
         <Check aria-hidden="true" />
         {words}
       </Badge>
     );
   if (RUN.has(status))
     return (
-      <Badge variant="outline" className={`${base} bg-info-soft text-info`}>
+      <Badge variant="outline" className={`${base} text-muted-foreground`}>
         <LoaderCircle aria-hidden="true" />
         {words}
       </Badge>
     );
   if (WAIT.has(status))
     return (
-      <Badge variant="outline" className={`${base} bg-person-soft text-person`}>
+      <Badge variant="outline" className={`${base} text-person`}>
         <Clock aria-hidden="true" />
         {words}
       </Badge>
     );
   if (BAD.has(status))
     return (
-      <Badge variant="outline" className={`${base} bg-destructive-soft text-destructive`}>
+      <Badge variant="outline" className={`${base} text-destructive`}>
         <X aria-hidden="true" />
         {words}
       </Badge>
     );
   return (
-    <Badge variant="outline" className={`${base} bg-muted text-muted-foreground`}>
+    <Badge variant="outline" className={`${base} text-muted-foreground`}>
       {OFF.has(status) && <CircleSlash aria-hidden="true" />}
       {words}
     </Badge>
   );
 }
 
-/** Page title row: h1, a line of facts under it, and the page's actions on the right. */
+/**
+ * The record's head (Panes, ADR-0213): no box. A large title, the reading (a value the system
+ * wrote, e.g. a revision) under it, the facts as one quiet line, then the actions in a row.
+ */
 export function PageHead({
   title,
   icon: _icon,
@@ -77,7 +81,7 @@ export function PageHead({
   reading,
 }: {
   title: string;
-  /** A value the system wrote that names the record (a revision), set large under the title. */
+  /** The record's name as the system wrote it (a revision), set under the title. */
   reading?: string | undefined;
   icon?: ReactNode;
   meta?: ReactNode;
@@ -87,38 +91,31 @@ export function PageHead({
   readOnly?: string | undefined;
 }) {
   return (
-    <header className="mb-6 flex flex-wrap items-start gap-x-4 gap-y-3">
-      <div className="min-w-[min(100%,15rem)] flex-1">
-        {/* ponytail: `icon` is accepted and ignored; the title carries the page. */}
-        <h1 className="m-0 min-w-0 text-[1.75rem] leading-8 font-medium tracking-[-0.03em] [overflow-wrap:anywhere]">
-          {title}
-        </h1>
-        {reading && (
-          <p className="m-0 mt-1 font-mono text-[clamp(2rem,5vw,3.5rem)] leading-none tracking-[-0.04em] [overflow-wrap:anywhere]">
-            {reading}
-          </p>
-        )}
-        {(meta || readOnly) && (
-          <p className="mt-1.5 mb-0 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px] leading-5 text-muted-foreground">
-            {meta}
-            {readOnly && (
-              <span className="inline-flex items-center gap-1.5">
-                <Eye aria-hidden="true" className="size-4" />
-                {readOnly}
-              </span>
-            )}
-          </p>
-        )}
-        {lede && (
-          <p className="mt-1 mb-0 max-w-[68ch] text-sm leading-5 text-muted-foreground">{lede}</p>
-        )}
-      </div>
-      {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
+    <header className="page-head">
+      {/* ponytail: `icon` is accepted and ignored; the title carries the page. */}
+      <h1>{title}</h1>
+      {reading && <p className="page-reading">{reading}</p>}
+      {(meta || readOnly) && (
+        <p className="page-meta">
+          {meta}
+          {readOnly && (
+            <span className="inline-flex items-center gap-1.5">
+              <Eye aria-hidden="true" className="size-4" />
+              {readOnly}
+            </span>
+          )}
+        </p>
+      )}
+      {lede && <p className="page-lede">{lede}</p>}
+      {actions && <div className="page-actions">{actions}</div>}
     </header>
   );
 }
 
-/** A titled, bordered region; `flush` content (tables, row lists) runs edge to edge. */
+/**
+ * A titled region (Panes, ADR-0213): no box. A small semibold head with its count and action, the
+ * content under it; rows bleed to the column edge so hover fills line up with the head.
+ */
 export function Section({
   id,
   title,
@@ -135,33 +132,28 @@ export function Section({
   className?: string;
 }) {
   return (
-    <Card
-      className={`gap-0 rounded-lg py-0 shadow-none ring-0 ring-transparent border ${className ?? ''}`}
-      role="region"
-      aria-labelledby={id}
-    >
-      <CardHeader className="flex min-h-11 flex-nowrap items-center justify-between gap-x-3 gap-y-2 border-b px-4 py-2 max-[480px]:flex-wrap [.border-b]:pb-2">
-        <CardTitle>
-          <h2 id={id} className="m-0 text-sm leading-5 font-medium">
-            {title}
-            {count !== undefined && (
-              <span className="ml-1.5 font-normal text-muted-foreground tabular-nums">
-                <span className="sr-only">(</span>
-                {count}
-                <span className="sr-only">)</span>
-              </span>
-            )}
-          </h2>
-        </CardTitle>
-        {action && <CardAction className="max-w-full shrink-0 self-center">{action}</CardAction>}
-      </CardHeader>
-      <CardContent className="px-0">{children}</CardContent>
-    </Card>
+    <section className={`sec ${className ?? ''}`} aria-labelledby={id}>
+      <div className="sec-head">
+        <h2 id={id}>
+          {title}
+          {count !== undefined && (
+            <span className="sec-count">
+              <span className="sr-only">(</span>
+              {count}
+              <span className="sr-only">)</span>
+            </span>
+          )}
+        </h2>
+        {action && <div className="sec-action">{action}</div>}
+      </div>
+      <div className="sec-body">{children}</div>
+    </section>
   );
 }
 
 /**
- * Flight strip (ADR-0211): a record's key facts as fixed bays of label + value under its title.
+ * A record's properties (Panes, ADR-0213): label beside value, as in an issue sidebar, set under
+ * the record's head.
  */
 export function Strip({
   label: name,
@@ -170,19 +162,13 @@ export function Strip({
   label: string;
   bays: { label: string; value: ReactNode; mono?: boolean }[];
 }) {
-  // ponytail: 1 px right/bottom shadows draw the rules between bays; the container clips the
-  // outer ones, and an unfilled last row stays the surface colour.
   return (
-    <div role="group" aria-label={name} className="mb-6">
-      <dl className="m-0 grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border bg-card sm:grid-cols-3">
+    <div role="group" aria-label={name} className="props">
+      <dl>
         {bays.map((b) => (
-          <div key={b.label} className="min-w-0 px-3 py-2 shadow-[1px_1px_0_0_var(--border)]">
-            <dt className="text-xs leading-4 text-muted-foreground">{b.label}</dt>
-            <dd
-              className={`m-0 mt-1 leading-5 [overflow-wrap:anywhere] ${b.mono ? 'font-mono text-[13px]' : 'text-sm font-medium'}`}
-            >
-              {b.value}
-            </dd>
+          <div key={b.label}>
+            <dt>{b.label}</dt>
+            <dd className={b.mono ? 'font-mono text-[12.5px]' : undefined}>{b.value}</dd>
           </div>
         ))}
       </dl>
@@ -190,9 +176,9 @@ export function Strip({
   );
 }
 
-/** A value the system wrote (id, revision, digest): blue mono, ADR-0212. */
+/** A value the system wrote (id, revision, digest): mono, ADR-0213. */
 export const Mono = ({ children }: { children: ReactNode }) => (
-  <span className="font-mono text-[0.92em] text-info">{children}</span>
+  <span className="font-mono text-[0.92em]">{children}</span>
 );
 
 /**
@@ -220,7 +206,7 @@ export function TabNav({
           key={t.key}
           href={href(t.key)}
           aria-current={t.key === current ? 'page' : undefined}
-          className="-mb-px inline-flex h-10 items-center gap-1.5 border-b-2 border-transparent text-sm font-medium whitespace-nowrap text-muted-foreground no-underline hover:text-foreground focus-visible:-outline-offset-2 aria-[current=page]:border-primary aria-[current=page]:text-foreground max-lg:min-h-11"
+          className="-mb-px inline-flex h-10 items-center gap-1.5 border-b-2 border-transparent text-sm font-medium whitespace-nowrap text-muted-foreground no-underline hover:text-foreground focus-visible:-outline-offset-2 aria-[current=page]:border-foreground aria-[current=page]:text-foreground max-lg:min-h-11"
         >
           {t.key === current && <KeepInView />}
           {t.text}

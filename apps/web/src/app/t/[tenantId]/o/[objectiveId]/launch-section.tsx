@@ -93,7 +93,7 @@ function Execution({
   if (block) return <span className="text-warning">{block.message}</span>;
   return (
     <span className="text-muted-foreground">
-      Not launched{task.waitsFor.length ? ' · will wait' : ' · can start now'}
+      Not launched{task.waitsFor.length ? ', will wait' : ', can start now'}
     </span>
   );
 }

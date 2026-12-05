@@ -115,7 +115,10 @@ export default async function MigrationPlanPage({
         </p>
       )}
       {manage && open && !plan.approvedBy && !mine && (
-        <section aria-labelledby="approve-h" className="mb-5 grid gap-3 rounded-lg border p-4">
+        <section
+          aria-labelledby="approve-h"
+          className="mb-5 grid gap-3 border-l-2 border-border-strong py-1 pl-4"
+        >
           <div>
             <h2 id="approve-h" className="m-0 text-sm font-medium">
               Approve the plan

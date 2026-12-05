@@ -276,7 +276,7 @@ export default async function CompanyRecord({
           Projects:{' '}
           {ProjectStatus.options.map((st, i) => (
             <span key={st} className="whitespace-nowrap">
-              {i > 0 && ' · '}
+              {i > 0 && ', '}
               <strong className="text-foreground tabular-nums">
                 {projects.items.filter((p) => p.status === st).length}
               </strong>{' '}
@@ -343,7 +343,7 @@ export default async function CompanyRecord({
                         : `${items.length} ${items.length === 1 ? 'project' : 'projects'}${paged ? ' on this page' : ''}`,
                     ]
                       .filter(Boolean)
-                      .join(' · ')}
+                      .join(', ')}
                   </span>
                 </div>
                 {items.length > 0 && (

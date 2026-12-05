@@ -204,7 +204,7 @@ export default async function Requests({
                       )}
                       <span className="block text-[13px] whitespace-normal font-normal text-muted-foreground sm:hidden">
                         {appName.get(r.consumerApplicationId) ?? 'Unknown'} →{' '}
-                        {appName.get(r.providerApplicationId) ?? 'Unknown'} · {when(r.createdAt)}
+                        {appName.get(r.providerApplicationId) ?? 'Unknown'}, {when(r.createdAt)}
                       </span>
                     </TableCell>
                     <TableCell className="max-sm:hidden">

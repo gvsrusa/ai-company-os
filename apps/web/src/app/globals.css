@@ -1,7 +1,6 @@
-/* Hallmark · shape: app screen · genre: modern-minimal · theme: Console (by request) · redesign: full · nav: left sidebar kept (founder) · signature: the revision set large as a reading, the trail as one timeline · states: pending, executed · axes: light+dark/grotesk-sans/neutral · posture: restrained · contrast: pass · console: paper/graphite · v2.0.0 */
-/* Hallmark · pre-emit critique: P4 H4 E4 S4 R4 V4 · weakest: H, legacy screens still carry the old layer's spacing; kept to limit the diff */
-/* Hallmark · dropped decisions-h · Decisions and Execution merged into one Trail (approved layout change 4); the execute action is kept, reflowed over lines by prettier */
-/* Enterprise UI on shadcn/ui (ADR-0049), Console identity (ADR-0212).
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: Panes (founder-chosen direction A, docs/design/v6) · redesign: full · nav: left sidebar 224px · signature: the list beside the record, the open item marked · states: pending, running, failed, executed · axes: light+dark/grotesk-sans/neutral+lime · posture: restrained */
+/* Hallmark · pre-emit critique: P4 H4 E4 S4 R4 V4 · weakest: H, long legacy pages still stack sections; structure comes from hairlines and type, not boxes */
+/* Enterprise UI on shadcn/ui (ADR-0049), Panes identity (ADR-0213).
    Layer order: Tailwind's reset < the pre-Tailwind stylesheet ("legacy") < shadcn/ui components
    and utilities. Screens move out of the legacy layer as they are rebuilt. */
 @layer theme, base, legacy, components, utilities;
@@ -10,132 +9,156 @@
 @import 'tailwindcss' source('..');
 @import 'tw-animate-css';
 
-/* Console identity (docs/design/console-paper/README.md, ADR-0212): Hallmark Console, the paper
-   colourway in light and graphite in dark. Amber is a person (and the one primary action); blue is
-   a value the system wrote. Dark follows the system setting. Contrast: ADR-0212. */
+/* Panes identity (docs/design/v6/README.md, ADR-0213): structure from panes, type and space, not
+   boxes. Near-black neutrals; one lime accent for the primary action, focus and selection only.
+   Red, amber and green are state text. Dark follows the system. Contrast: ADR-0213. */
 :root {
-  /* Legacy token names, Console values. ponytail: --teal* hold the primary; the names go away
-     with the legacy layer. */
-  --ink: oklch(19% 0.01 60);
-  --fog: oklch(98% 0.006 85);
-  --paper: oklch(99.5% 0.003 85);
-  --slate: oklch(48% 0.01 60);
-  --line: oklch(89% 0.008 80);
-  --teal: oklch(52% 0.14 70);
-  --teal-ink: oklch(99.5% 0.003 85);
-  --teal-wash: oklch(95% 0.035 80);
-  --alert: oklch(52% 0.17 27);
-  --alert-wash: oklch(95% 0.03 27);
+  /* Legacy token names, Panes values. ponytail: --teal* hold the accent's readable shade; the
+     names go away with the legacy layer. */
+  --ink: #0b0b0c;
+  --fog: #ffffff;
+  --paper: #ffffff;
+  --slate: #4f4f57;
+  --line: #e6e6e9;
+  --teal: #4d7c0f;
+  --teal-ink: #ffffff;
+  --teal-wash: #eef5dc;
+  --alert: #b42318;
+  --alert-wash: #fdecea;
   --radius-control: 6px;
   --space: 1rem;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --ink: oklch(95% 0.005 250);
-    --fog: oklch(17% 0.008 250);
-    --paper: oklch(21% 0.009 250);
-    --slate: oklch(71% 0.01 250);
-    --line: oklch(31% 0.01 250);
-    --teal: oklch(82% 0.15 80);
-    --teal-ink: oklch(18% 0.04 75);
-    --teal-wash: oklch(29% 0.05 80);
-    --alert: oklch(70% 0.17 25);
-    --alert-wash: oklch(24.5% 0.035 25);
+    --ink: #ededee;
+    --fog: #0e0e0f;
+    --paper: #0e0e0f;
+    --slate: #a8a8ae;
+    --line: #242427;
+    --teal: #c5f04a;
+    --teal-ink: #0b0b0c;
+    --teal-wash: #1e2414;
+    --alert: #ff8b7e;
+    --alert-wash: #2a1513;
     color-scheme: dark;
   }
 }
 
 /* shadcn/ui theme variables. */
 :root {
-  --radius: 0.625rem;
-  --background: oklch(98% 0.006 85);
-  --foreground: oklch(19% 0.01 60);
-  --card: oklch(99.5% 0.003 85);
-  --card-foreground: oklch(19% 0.01 60);
-  --popover: oklch(99.5% 0.003 85);
-  --popover-foreground: oklch(19% 0.01 60);
-  --primary: oklch(52% 0.14 70);
-  --primary-foreground: oklch(99.5% 0.003 85);
-  --secondary: oklch(95.5% 0.008 85);
-  --secondary-foreground: oklch(19% 0.01 60);
-  --muted: oklch(95.5% 0.008 85);
-  --muted-foreground: oklch(48% 0.01 60);
-  --accent: oklch(95.5% 0.008 85);
-  --accent-foreground: oklch(19% 0.01 60);
-  --destructive: oklch(52% 0.17 27);
-  --success: oklch(48% 0.12 150);
-  --success-soft: oklch(94% 0.04 150);
-  --warning: oklch(52% 0.12 60);
-  --info: oklch(52% 0.14 250);
-  --info-soft: oklch(94% 0.03 250);
-  --person: oklch(50% 0.13 68);
-  --person-soft: oklch(94% 0.04 80);
-  --destructive-soft: oklch(95% 0.03 27);
-  /* Agent-authored content and values the system wrote: the instrument blue. */
-  --agent: oklch(52% 0.14 250);
-  --border: oklch(89% 0.008 80);
-  --border-strong: oklch(80% 0.01 80);
-  /* Control boundaries need 3:1 against the surface (WCAG 1.4.11): 3.6:1 on the card. */
-  --input: oklch(62% 0.01 70);
-  --ring: oklch(52% 0.14 70);
-  --sidebar: oklch(95.5% 0.008 85);
-  --scrim: oklch(19% 0.01 60 / 0.5);
+  --radius: 0.375rem;
+  --background: #ffffff;
+  --foreground: #0b0b0c;
+  --card: #ffffff;
+  --card-foreground: #0b0b0c;
+  --popover: #ffffff;
+  --popover-foreground: #0b0b0c;
+  /* The one accent: primary action fill (black text on it), selection. */
+  --primary: #84cc16;
+  --primary-foreground: #0b0b0c;
+  --primary-edge: #3f6212;
+  /* The accent's readable shade: focus ring, selection marker, accent text. */
+  --accent-mark: #4d7c0f;
+  --select: #eef5dc;
+  --secondary: #f3f3f4;
+  --secondary-foreground: #0b0b0c;
+  --muted: #f3f3f4;
+  --muted-foreground: #4f4f57;
+  --faint: #66666e;
+  --accent: #ececee;
+  --accent-foreground: #0b0b0c;
+  --destructive: #b42318;
+  --success: #2f6b1a;
+  --success-soft: #eaf3e2;
+  --warning: #8a5300;
+  /* Values the system wrote are ink in mono; agent work is not a colour. */
+  --info: #0b0b0c;
+  --info-soft: #f3f3f4;
+  /* Waiting on a person: amber state text. */
+  --person: #8a5300;
+  --person-soft: #fbf1e1;
+  --destructive-soft: #fdecea;
+  --agent: #0b0b0c;
+  --border: #e6e6e9;
+  /* Control boundaries need 3:1 against the surface (WCAG 1.4.11): 3.4:1 on white. */
+  --border-strong: #8a8a92;
+  --input: #8a8a92;
+  --ring: #0b0b0c;
+  --sidebar: #f3f3f4;
+  --list: #fafafa;
+  --hover: #ececee;
+  --kbd: #ffffff;
+  --scrim: rgb(11 11 12 / 0.5);
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: oklch(17% 0.008 250);
-    --foreground: oklch(95% 0.005 250);
-    --card: oklch(21% 0.009 250);
-    --card-foreground: oklch(95% 0.005 250);
-    --popover: oklch(21% 0.009 250);
-    --popover-foreground: oklch(95% 0.005 250);
-    --primary: oklch(82% 0.15 80);
-    --primary-foreground: oklch(18% 0.04 75);
-    --secondary: oklch(25% 0.01 250);
-    --secondary-foreground: oklch(95% 0.005 250);
-    --muted: oklch(25% 0.01 250);
-    --muted-foreground: oklch(71% 0.01 250);
-    --accent: oklch(25% 0.01 250);
-    --accent-foreground: oklch(95% 0.005 250);
-    --destructive: oklch(70% 0.17 25);
-    --success: oklch(76% 0.15 150);
-    --success-soft: oklch(24.5% 0.03 150);
-    --warning: oklch(80% 0.13 70);
-    --info: oklch(77% 0.12 245);
-    --info-soft: oklch(29% 0.05 245);
-    --person: oklch(82% 0.15 80);
-    --person-soft: oklch(29% 0.05 80);
-    --destructive-soft: oklch(24.5% 0.035 25);
-    --agent: oklch(77% 0.12 245);
-    --border: oklch(31% 0.01 250);
-    --border-strong: oklch(42% 0.012 250);
-    --input: oklch(52% 0.012 250);
-    --ring: oklch(82% 0.15 80);
-    --sidebar: oklch(13.5% 0.007 250);
+    --background: #0e0e0f;
+    --foreground: #ededee;
+    --card: #0e0e0f;
+    --card-foreground: #ededee;
+    --popover: #161618;
+    --popover-foreground: #ededee;
+    --primary: #c5f04a;
+    --primary-foreground: #0b0b0c;
+    --primary-edge: #c5f04a;
+    --accent-mark: #c5f04a;
+    --select: #1e2414;
+    --secondary: #161618;
+    --secondary-foreground: #ededee;
+    --muted: #161618;
+    --muted-foreground: #a8a8ae;
+    --faint: #8d8d94;
+    --accent: #1b1b1d;
+    --accent-foreground: #ededee;
+    --destructive: #ff8b7e;
+    --success: #9fd67a;
+    --success-soft: #16210f;
+    --warning: #f2b860;
+    --info: #ededee;
+    --info-soft: #161618;
+    --person: #f2b860;
+    --person-soft: #251b0c;
+    --destructive-soft: #2a1513;
+    --agent: #ededee;
+    --border: #242427;
+    --border-strong: #6a6a71;
+    --input: #6a6a71;
+    --ring: #ededee;
+    --sidebar: #09090a;
+    --list: #121213;
+    --hover: #1b1b1d;
+    --kbd: #1b1b1d;
+    --scrim: rgb(0 0 0 / 0.6);
   }
 }
 /* Increase Contrast (unlayered, so it beats the token blocks above): stronger separators and secondary text in both appearances. */
 @media (prefers-contrast: more) {
   :root {
-    --border: oklch(55% 0.01 70);
-    --line: oklch(55% 0.01 70);
-    --muted-foreground: oklch(36% 0.01 60);
-    --slate: oklch(36% 0.01 60);
+    --border: #77777f;
+    --line: #77777f;
+    --muted-foreground: #3a3a40;
+    --slate: #3a3a40;
   }
 }
 @media (prefers-contrast: more) and (prefers-color-scheme: dark) {
   :root {
-    --border: oklch(62% 0.012 250);
-    --line: oklch(62% 0.012 250);
-    --muted-foreground: oklch(86% 0.008 250);
-    --slate: oklch(86% 0.008 250);
+    --border: #8a8a92;
+    --line: #8a8a92;
+    --muted-foreground: #d4d4d8;
+    --slate: #d4d4d8;
   }
 }
 
 @theme inline {
-  --font-sans: var(--font-host), system-ui, sans-serif;
-  --font-mono: var(--font-atkinson-mono), ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  --font-sans: var(--font-geist), system-ui, sans-serif;
+  --color-select: var(--select);
+  --color-faint: var(--faint);
+  --color-list: var(--list);
+  --color-hover: var(--hover);
+  --color-accent-mark: var(--accent-mark);
+  --color-primary-edge: var(--primary-edge);
+  --font-mono: var(--font-geist-mono), ui-monospace, 'SFMono-Regular', Menlo, monospace;
   --color-person: var(--person);
   --color-person-soft: var(--person-soft);
   --color-success-soft: var(--success-soft);
@@ -333,7 +356,7 @@
     margin: 0;
     background: var(--fog);
     color: var(--ink);
-    font-family: var(--font-host), system-ui, sans-serif;
+    font-family: var(--font-geist), system-ui, sans-serif;
     font-size: 0.875rem;
     line-height: 1.45;
   }
@@ -444,7 +467,7 @@
     display: grid;
     /* minmax(0, …): long digests, ids and URLs must not widen the page past the viewport
      (WCAG 1.4.10 reflow; docs/design/a11y-audit.md R1). */
-    grid-template-columns: 16rem minmax(0, 1fr);
+    grid-template-columns: 14rem minmax(0, 1fr);
     gap: 0;
     min-height: 100vh;
   }
@@ -641,9 +664,9 @@
     font-weight: 500;
     border-radius: var(--radius-control);
     padding: 0.5rem 1.25rem;
-    border: 1px solid var(--teal);
-    background: var(--teal);
-    color: var(--teal-ink);
+    border: 1px solid var(--primary-edge);
+    background: var(--primary);
+    color: var(--primary-foreground);
     text-decoration: none;
   }
   .btn.secondary {
@@ -826,16 +849,15 @@
     cursor: pointer;
     border-radius: var(--radius-control);
     padding: 0.5rem 1rem;
-    border: 1px solid var(--teal);
-    background: var(--teal);
-    color: var(--teal-ink);
+    border: 1px solid var(--primary-edge);
+    background: var(--primary);
+    color: var(--primary-foreground);
     justify-self: start;
   }
   button[disabled]:where(:not([data-slot])) {
     border-color: var(--line);
     background: var(--muted);
     color: var(--slate);
-    opacity: 0.6;
     cursor: progress;
   }
   .notice {
@@ -1090,7 +1112,7 @@
   .code-field textarea,
   code,
   .digest {
-    font-family: var(--font-atkinson-mono), ui-monospace, 'SFMono-Regular', Menlo, monospace;
+    font-family: var(--font-geist-mono), ui-monospace, 'SFMono-Regular', Menlo, monospace;
     font-size: 0.85rem;
   }
   .code-field textarea {
@@ -1307,7 +1329,7 @@
     gap: 0.35rem;
   }
   .once input {
-    font-family: var(--font-atkinson-mono), ui-monospace, 'SFMono-Regular', Menlo, monospace;
+    font-family: var(--font-geist-mono), ui-monospace, 'SFMono-Regular', Menlo, monospace;
     font-size: 0.85rem;
   }
   .inline-forms {
@@ -1680,12 +1702,15 @@
   .rail-user button {
     min-height: 2.25rem;
     padding: 0 0.7rem;
-    border: 1px solid var(--line);
+    border: 1px solid transparent;
     border-radius: var(--radius-control);
     background: transparent;
     color: var(--ink);
     font: inherit;
     cursor: pointer;
+  }
+  .rail-user button:hover {
+    background: var(--hover);
   }
   @media (min-width: 1024px) {
     .rail {
@@ -2175,7 +2200,7 @@
     border: 1px solid var(--line);
     border-radius: 4px;
     font:
-      0.6875rem var(--font-atkinson-mono),
+      0.6875rem var(--font-geist-mono),
       ui-monospace,
       monospace;
     color: var(--slate);
@@ -2273,3 +2298,609 @@
     }
   }
 } /* end @layer legacy */
+
+/* Panes (ADR-0213, docs/design/v6/a-panes/): structure from panes, type and space. No section
+   boxes: a quiet nav pane, a full-height content pane, hairlines between rows only. */
+@layer components {
+  body {
+    background: var(--background);
+    font-feature-settings: 'ss01', 'cv11';
+    -webkit-font-smoothing: antialiased;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 1px;
+  }
+  ::selection {
+    background: var(--select);
+    color: var(--foreground);
+  }
+  a:where(:not([data-slot], [class*='group/button'])):hover {
+    text-decoration-color: var(--foreground);
+  }
+
+  /* Shell: nav pane on the sidebar shade; the content pane runs edge to edge, no floating card. */
+  .rail {
+    background: var(--sidebar);
+    border-right: 1px solid var(--border);
+    padding: 0.5rem;
+    font-size: 0.8125rem;
+  }
+  .rail li a {
+    min-height: 1.875rem;
+    gap: 0.75rem;
+    padding: 0 0.5rem;
+    border-radius: var(--radius);
+    color: var(--muted-foreground);
+    text-decoration: none;
+  }
+  .rail li a:hover {
+    background: var(--hover);
+    color: var(--foreground);
+  }
+  .rail li a[aria-current='page'],
+  .rail li a[aria-current='location'] {
+    background: var(--hover);
+    color: var(--foreground);
+    font-weight: 500;
+    box-shadow: none;
+  }
+  .rail li a svg {
+    width: 1rem;
+    height: 1rem;
+  }
+  .rail .count.due {
+    background: transparent;
+    color: var(--faint);
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+  }
+  .rail-label {
+    margin: 1rem 0 0.125rem;
+    padding: 0 0.5rem;
+    font-size: 0.75rem;
+    font-weight: 400;
+    color: var(--faint);
+  }
+  .org-box {
+    border: 0;
+    background: none;
+    padding: 0.375rem 0.5rem;
+    margin-bottom: 0.25rem;
+    border-radius: var(--radius);
+  }
+  .org-box:hover {
+    background: var(--hover);
+  }
+  .org-box .org-logo {
+    width: 1.25rem;
+    height: 1.25rem;
+    border-radius: 5px;
+    background: var(--foreground);
+    color: var(--background);
+    font-size: 0.625rem;
+    font-weight: 600;
+  }
+  .org-box .org-name {
+    font-weight: 600;
+  }
+  .rail-user .avatar {
+    border-radius: 50%;
+    background: var(--hover);
+    color: var(--muted-foreground);
+  }
+  .rail-more > summary {
+    color: var(--muted-foreground);
+  }
+  @media (min-width: 1024px) {
+    .main {
+      margin: 0;
+      border: 0;
+      border-radius: 0;
+      background: var(--background);
+      padding: 0 2rem 3rem;
+    }
+    .main:has(.crumbs)::before {
+      border-top: 0;
+    }
+    .main-inner {
+      max-width: 68rem;
+      margin: 0;
+    }
+    .crumbs {
+      height: 3rem;
+      margin: 0 0 0.5rem;
+      font-size: 0.8125rem;
+      color: var(--faint);
+    }
+    .crumbs a {
+      color: var(--faint);
+    }
+    .workspace-bar {
+      top: 0.5rem;
+    }
+  }
+
+  /* Record head. */
+  .page-head {
+    margin: 0.5rem 0 1.75rem;
+  }
+  .page-head h1 {
+    margin: 0;
+    font-size: clamp(1.375rem, 1.1rem + 0.8vw, 1.625rem);
+    line-height: 1.2;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    overflow-wrap: anywhere;
+  }
+  .page-reading {
+    margin: 0.25rem 0 0;
+    font-family: var(--font-mono);
+    font-size: 1.125rem;
+    color: var(--muted-foreground);
+    overflow-wrap: anywhere;
+  }
+  .page-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 1rem;
+    margin: 0.5rem 0 0;
+    font-size: 0.8125rem;
+    color: var(--muted-foreground);
+  }
+  .page-lede {
+    margin: 0.5rem 0 0;
+    max-width: 68ch;
+    color: var(--muted-foreground);
+  }
+  .page-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 1.25rem;
+  }
+
+  /* A titled region: no box. Rows bleed 1rem past the column so their hover fill lines up. */
+  .sec {
+    margin: 0 -1rem 2rem;
+    min-width: 0;
+  }
+  .sec-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 0.75rem;
+    min-height: 2.25rem;
+    padding: 0 1rem;
+  }
+  .sec-head h2 {
+    margin: 0;
+    font-size: 0.8125rem;
+    line-height: 1.25rem;
+    font-weight: 600;
+    letter-spacing: 0;
+  }
+  .sec-count {
+    margin-left: 0.375rem;
+    font-weight: 400;
+    color: var(--faint);
+    font-variant-numeric: tabular-nums;
+  }
+  .sec-action {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  @media (max-width: 480px) {
+    .sec-head {
+      flex-wrap: wrap;
+      padding-block: 0.375rem;
+    }
+  }
+  /* Sections side by side keep a gutter once each bleeds into it. */
+  .grid:has(> .sec) {
+    column-gap: 3rem;
+  }
+
+  /* Properties: label beside value, under the head. */
+  .props {
+    margin: -0.75rem 0 1.75rem;
+  }
+  .props dl {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
+    gap: 0 2rem;
+    margin: 0;
+    padding: 0.5rem 0;
+    border-block: 1px solid var(--border);
+  }
+  .props dl > div {
+    display: grid;
+    grid-template-columns: 6.5rem minmax(0, 1fr);
+    align-items: center;
+    gap: 0.75rem;
+    min-height: 1.875rem;
+  }
+  .props dt {
+    font-size: 0.8125rem;
+    color: var(--faint);
+  }
+  .props dd {
+    margin: 0;
+    font-size: 0.8125rem;
+    overflow-wrap: anywhere;
+  }
+
+  /* Notes: a 2px rule at the left carries the tone; no box. */
+  .notice {
+    border: 0;
+    border-left: 2px solid var(--border-strong);
+    border-radius: 0;
+    background: transparent;
+    padding: 0.125rem 0 0.125rem 0.75rem;
+  }
+  .notice.error {
+    border-left-color: var(--destructive);
+    background: transparent;
+  }
+  .notice.ok {
+    border-left-color: var(--success);
+    background: transparent;
+  }
+}
+
+/* Panes: the list beside a record (components/list-pane.tsx). From 1280 px the record's siblings
+   sit in a list pane on the left; narrower, only the record shows. */
+@layer components {
+  .list-pane {
+    display: none;
+  }
+  @media (min-width: 1280px) {
+    .main-inner:has(.pane-split) {
+      max-width: 88rem;
+    }
+    .pane-split {
+      display: grid;
+      grid-template-columns: 19rem minmax(0, 1fr);
+      column-gap: 2.5rem;
+      align-items: start;
+    }
+    .pane-record {
+      min-width: 0;
+      max-width: 60rem;
+    }
+    .list-pane {
+      display: block;
+      min-height: calc(100dvh - 3.5rem);
+      margin-left: -2rem;
+      padding-bottom: 1rem;
+      background: var(--list);
+      border-right: 1px solid var(--border);
+      border-top: 1px solid var(--border);
+      font-size: 0.8125rem;
+    }
+  }
+  .list-pane-head {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    height: 2.75rem;
+    padding: 0 1rem;
+    font-weight: 600;
+  }
+  .list-pane-head a {
+    color: var(--foreground);
+    text-decoration: none;
+  }
+  .list-pane-head a:hover {
+    text-decoration: underline;
+  }
+  .list-pane-head span {
+    color: var(--faint);
+    font-weight: 400;
+  }
+  .list-group + .list-group {
+    margin-top: 0.25rem;
+  }
+  .list-group-head {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    height: 1.875rem;
+    margin: 0;
+    padding: 0 1rem;
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: var(--muted-foreground);
+  }
+  .list-group-head span {
+    color: var(--faint);
+    font-weight: 400;
+  }
+  .list-group ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .list-row {
+    position: relative;
+    display: grid;
+    grid-template-columns: 1rem minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 0.625rem;
+    min-height: 2.125rem;
+    padding: 0 1rem;
+    color: var(--foreground);
+    text-decoration: none;
+  }
+  .list-row:hover {
+    background: var(--hover);
+  }
+  .list-row:active {
+    background: var(--select);
+  }
+  .list-row[aria-current='page'] {
+    background: var(--select);
+  }
+  .list-row[aria-current='page']::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 0.375rem;
+    bottom: 0.375rem;
+    width: 2px;
+    background: var(--accent-mark);
+  }
+  .list-row svg {
+    color: var(--faint);
+  }
+  .list-row-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .list-row-right {
+    color: var(--faint);
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .list-pane-foot {
+    margin: 0.75rem 0 0;
+    padding: 0 1rem;
+    font-size: 0.75rem;
+    color: var(--faint);
+  }
+}
+
+/* Panes: a record's body beside its facts column (task overview), and the list pane placed left
+   while it follows the record in reading order. */
+@layer components {
+  .record-doc {
+    display: grid;
+    gap: 1.25rem;
+  }
+  .record-props {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    gap: 1.25rem;
+  }
+  @media (min-width: 1280px) {
+    .record-doc {
+      grid-template-columns: minmax(0, 1fr) 20rem;
+      column-gap: 2.5rem;
+    }
+    .record-props {
+      padding-left: 1.5rem;
+      border-left: 1px solid var(--border);
+    }
+    .pane-split > .pane-record {
+      grid-column: 2;
+      grid-row: 1;
+    }
+    .pane-split > .list-pane {
+      grid-column: 1;
+      grid-row: 1;
+    }
+  }
+}
+
+/* Panes: a row's own actions stay quiet (no border) until the row is hovered or the action is
+   focused, so a long list does not read as a wall of buttons. Always visible, for touch. */
+@layer utilities {
+  @media (hover: hover) {
+    .row-quiet [data-slot='button'] {
+      border-color: transparent;
+      background: transparent;
+      color: var(--muted-foreground);
+    }
+    .row-quiet:hover [data-slot='button'],
+    .row-quiet [data-slot='button']:focus-visible {
+      border-color: var(--border-strong);
+      color: var(--foreground);
+    }
+  }
+}
+
+/* Panes: inside the facts column a section drops its gutters and its label/value list becomes a
+   narrow properties list (utilities layer, to outrank the sections' own px-4 utilities). */
+@layer utilities {
+  .record-props > .sec {
+    grid-column: 1 / -1;
+  }
+  @media (min-width: 1280px) {
+    .record-props .sec {
+      margin-inline: 0;
+      margin-bottom: 0.5rem;
+    }
+    .record-props .sec-head {
+      flex-wrap: wrap;
+      row-gap: 0.5rem;
+      padding-inline: 0;
+    }
+    .record-props .sec-body > * {
+      padding-inline: 0;
+    }
+    .record-props .kv {
+      grid-template-columns: 5.5rem minmax(0, 1fr);
+      font-size: 0.8125rem;
+    }
+  }
+}
+
+/* Panes: narrower than the facts column's breakpoint, the record's people and actions come before
+   its description, so the primary action stays in the first screen on a phone. */
+@layer components {
+  /* The facts column comes first in the DOM (phones read it first); wide screens place it right. */
+  @media (min-width: 1280px) {
+    .record-doc > .record-props {
+      grid-column: 2;
+      grid-row: 1;
+    }
+    .record-doc > :not(.record-props) {
+      grid-column: 1;
+      grid-row: 1;
+    }
+  }
+}
+
+/* Panes: the home inbox (grouped two-line rows), the phone tab bar and key hints. */
+@layer components {
+  .inbox ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .inbox .list-group + .list-group {
+    margin-top: 0.75rem;
+  }
+  .inbox-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 1rem;
+    align-items: start;
+    padding: 0.5rem 1rem;
+    border-radius: var(--radius-control);
+  }
+  .inbox-row:hover {
+    background: var(--hover);
+  }
+  .inbox-title {
+    font-weight: 500;
+    color: var(--foreground);
+    text-decoration: none;
+  }
+  .inbox-title:hover {
+    text-decoration: underline;
+  }
+  .inbox-age {
+    font-size: 0.75rem;
+    color: var(--faint);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    padding-top: 0.125rem;
+  }
+  .list-pane-keys kbd {
+    display: inline-block;
+    min-width: 1.25rem;
+    padding: 0 0.25rem;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    font: inherit;
+    font-size: 0.6875rem;
+    text-align: center;
+    color: var(--muted-foreground);
+  }
+  @media (pointer: coarse) {
+    .list-pane-keys {
+      display: none;
+    }
+  }
+  .tabbar {
+    display: none;
+  }
+  @media (max-width: 1023px) {
+    .tabbar {
+      position: fixed;
+      inset: auto 0 0 0;
+      z-index: 30;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      padding-bottom: env(safe-area-inset-bottom);
+      background: var(--sidebar);
+      border-top: 1px solid var(--border);
+    }
+    .tabbar a {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 0.125rem;
+      min-height: 3.25rem;
+      font-size: 0.6875rem;
+      font-weight: 500;
+      color: var(--muted-foreground);
+      text-decoration: none;
+    }
+    .tabbar a[aria-current='page'] {
+      color: var(--foreground);
+    }
+    .tabbar a[aria-current='page'] svg {
+      color: var(--accent-mark);
+    }
+    .tabbar-badge {
+      position: absolute;
+      top: 0.375rem;
+      left: calc(50% + 0.5rem);
+      min-width: 1.125rem;
+      padding: 0 0.3rem;
+      border-radius: 999px;
+      background: var(--foreground);
+      color: var(--background);
+      font-size: 0.625rem;
+      line-height: 1.125rem;
+      text-align: center;
+    }
+    .workbench {
+      padding-bottom: calc(3.25rem + env(safe-area-inset-bottom));
+    }
+  }
+}
+
+@layer components {
+  .pane-pos {
+    margin: 0 0 0.5rem;
+    font-size: 0.75rem;
+    color: var(--faint);
+    font-variant-numeric: tabular-nums;
+  }
+  @media (min-width: 1280px) {
+    .pane-pos {
+      display: none;
+    }
+  }
+}
+
+/* Panes home: from 1280 px the queue lives in the list pane and the inbox shows only the open
+   item, in full, with its actions (the mockup's list beside the open item). */
+@layer components {
+  @media (min-width: 1280px) {
+    .pane-split .inbox .inbox-row:not([data-open]),
+    .pane-split .inbox .list-group:not(:has([data-open])) {
+      display: none;
+    }
+    .pane-split .inbox .inbox-row[data-open] {
+      padding-block: 0.25rem 0.75rem;
+    }
+    .pane-split .inbox .inbox-row[data-open]:hover {
+      background: transparent;
+    }
+    .pane-split .inbox .inbox-row[data-open] .inbox-title {
+      font-size: 1.0625rem;
+      font-weight: 600;
+    }
+  }
+}

@@ -179,7 +179,8 @@ export function LeaseAttemptsSection({
           <h3 className="m-0 px-4 pt-3 pb-1 text-sm font-medium">
             {KIND[job.kind]} at sequence {job.seq.toLocaleString('en')}{' '}
             <span className="font-normal text-muted-foreground">
-              · {job.attempts} {job.attempts === 1 ? 'attempt' : 'attempts'}
+              {', '}
+              {job.attempts} {job.attempts === 1 ? 'attempt' : 'attempts'}
             </span>
           </h3>
           {!job.historyComplete && (
@@ -208,9 +209,9 @@ export function LeaseAttemptsSection({
                   <TableCell className="whitespace-normal max-sm:hidden">
                     <span className="block">Granted until {at(a.grantedUntil)}</span>
                     <span className="block text-[13px] text-muted-foreground">
-                      Leased {at(a.leasedAt)} · {a.renewalsGranted}{' '}
+                      Leased {at(a.leasedAt)}, {a.renewalsGranted}{' '}
                       {a.renewalsGranted === 1 ? 'renewal' : 'renewals'} granted
-                      {a.endedAt && a.lease !== 'held' ? ` · ended ${at(a.endedAt)}` : ''}
+                      {a.endedAt && a.lease !== 'held' ? `, ended ${at(a.endedAt)}` : ''}
                     </span>
                   </TableCell>
                   <TableCell className="pr-4 whitespace-normal">

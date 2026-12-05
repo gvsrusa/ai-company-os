@@ -97,7 +97,7 @@ export default async function InvitationsPage({
                       <span className="font-medium">{label(i.role)}</span>{' '}
                       <Mono>{short(i.id)}</Mono>
                       <span className="block text-[13px] text-muted-foreground sm:hidden">
-                        {i.note && <span className="[overflow-wrap:anywhere]">{i.note} · </span>}
+                        {i.note && <span className="[overflow-wrap:anywhere]">{i.note}, </span>}
                         Expires <span className="tabular-nums">{when(i.expiresAt)}</span>
                       </span>
                     </TableCell>

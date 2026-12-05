@@ -99,7 +99,7 @@ export function RunnableBlockersSection({
                       {i.task.title}
                     </Link>
                     <span className="mt-0.5 block text-[13px] text-muted-foreground">
-                      {i.projectName} · <span className="font-mono">{i.repository.name}</span>
+                      {i.projectName}, <span className="font-mono">{i.repository.name}</span>
                     </span>
                     <span className="mt-1 block text-[13px] text-muted-foreground sm:hidden">
                       {i.agent.name} can start it. Only blocker left for{' '}

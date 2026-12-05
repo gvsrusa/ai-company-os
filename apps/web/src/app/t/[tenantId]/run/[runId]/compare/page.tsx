@@ -68,7 +68,7 @@ export default async function CompareFileVersions({
       {res.ok ? (
         <FileComparisonView tenantId={tenantId} c={res.data} eventLink={eventLink} />
       ) : (
-        <div className="rounded-lg border px-4 py-3" role="status">
+        <div className="border-l-2 border-border-strong py-1 pl-4" role="status">
           <p className="m-0 font-medium">Comparison unavailable</p>
           <p className="m-0 mt-1 text-muted-foreground">
             This run recorded no committed write of this file at that event

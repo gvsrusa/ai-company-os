@@ -156,7 +156,7 @@ function requirementKey(i: Item): string | null {
 }
 
 /** ADR-0188: an exchange of a review the task is no longer in. */
-const earlier = (current: boolean) => (current ? '' : ' · an earlier review');
+const earlier = (current: boolean) => (current ? '' : ', an earlier review');
 
 const versions = (from: number | null, to: number) =>
   from === null ? `Now at version ${to}` : `Version ${from} → ${to}`;
@@ -187,7 +187,7 @@ function describe(
       // ADR-0193: an owner's administrative closure, not an observed agent failure.
       if (d.closedBy)
         return {
-          text: `Closed by ${personLabel(d.closedBy.userId, people)} · remote outcome unknown`,
+          text: `Closed by ${personLabel(d.closedBy.userId, people)}, remote outcome unknown`,
           note: d.failureReason,
         };
       const o = OUTCOME[d.outcome] ?? { status: d.outcome, text: label(words(d.outcome)) };
@@ -218,7 +218,7 @@ function describe(
       const how = d.via === 'approved_merge' ? 'by an approved merge request' : 'by a refresh';
       return {
         text: `Pull request #${d.number}: GitHub reported ${said}`,
-        note: [...facts, `read ${how} at ${when(d.observedAt)}`].filter(Boolean).join(' · '),
+        note: [...facts, `read ${how} at ${when(d.observedAt)}`].filter(Boolean).join(', '),
         ...(d.to === 'merged' ? { status: ['succeeded', 'Merged'] as [string, string] } : {}),
       };
     }
@@ -236,7 +236,7 @@ function describe(
             : 'not confirmed by a later refresh',
         ]
           .filter(Boolean)
-          .join(' · '),
+          .join(', '),
       };
     }
     case 'design_review':
@@ -258,13 +258,13 @@ function describe(
     case 'requirement_replaced':
       return {
         text: `${d.key} replaced by ${d.successor.key}`,
-        note: [d.reason, versions(d.fromVersion, d.toVersion)].filter(Boolean).join(' · '),
+        note: [d.reason, versions(d.fromVersion, d.toVersion)].filter(Boolean).join(', '),
         links: [{ href: `${base}/r/${d.successor.id}`, text: `Open ${d.successor.key}` }],
       };
     case 'requirement_dropped':
       return {
         text: `${d.key} dropped; nothing replaces it`,
-        note: [d.reason, versions(d.fromVersion, d.toVersion)].filter(Boolean).join(' · '),
+        note: [d.reason, versions(d.fromVersion, d.toVersion)].filter(Boolean).join(', '),
       };
     case 'requirement_tasks_carried':
       return {
@@ -274,7 +274,7 @@ function describe(
           `${d.predecessor.key} v${d.predecessor.version} → ${d.successor.key} v${d.successor.version}`,
         ]
           .filter(Boolean)
-          .join(' · '),
+          .join(', '),
         links: [{ href: `${base}/r/${d.predecessor.id}`, text: `Open ${d.predecessor.key}` }],
       };
     // ADR-0131: the new task was created; acceptance stays with the task it follows.
@@ -447,7 +447,7 @@ export default async function Changes({
         method="get"
         action={`${here}#changes-h`}
         aria-label="Choose the window and projects"
-        className="mb-5 grid gap-3 rounded-lg border px-4 py-3"
+        className="mb-5 grid gap-3 border-l-2 border-border-strong py-1 pl-4"
       >
         <div className="flex flex-wrap items-end gap-3">
           <div className="field min-w-44 flex-1 sm:max-w-56">
@@ -520,8 +520,8 @@ export default async function Changes({
           <p className="m-0 border-b px-4 py-2 text-[13px] text-muted-foreground tabular-nums">
             {period ? 'Covers an earlier period' : `Covers the ${preset.text.toLowerCase()}`}: from{' '}
             {when(page.window.since)} to {when(page.window.until)}
-            {filtered && ` · ${chosen.map((id) => names.get(id) ?? 'Selected project').join(', ')}`}
-            {sp.cursor && ' · continued'}
+            {filtered && `, ${chosen.map((id) => names.get(id) ?? 'Selected project').join(', ')}`}
+            {sp.cursor && ', continued'}
             {unreviewed &&
               '. Entries you marked reviewed are hidden; anything older than this window is not shown, so read the previous period to look further back.'}
           </p>
@@ -597,12 +597,12 @@ export default async function Changes({
                             {h.task
                               ? ''
                               : h.subject.type === 'design_brief'
-                                ? 'Design brief · '
+                                ? 'Design brief: '
                                 : h.subject.type === 'requirement'
-                                  ? 'Requirement · '
+                                  ? 'Requirement: '
                                   : h.subject.type === 'plan_draft'
-                                    ? 'Task plan · '
-                                    : 'Cross-team request · '}
+                                    ? 'Task plan: '
+                                    : 'Cross-team request: '}
                             {where}
                           </span>
                           {h.task && <StatusBadge status={h.task.state} />}
@@ -631,8 +631,8 @@ export default async function Changes({
                               </span>
                             )}
                             <span className="block text-[13px] text-muted-foreground tabular-nums sm:hidden">
-                              {by} · <time dateTime={i.at}>{when(i.at)}</time>
-                              {i.reviewedAt && ' · Reviewed by you'}
+                              {by}, <time dateTime={i.at}>{when(i.at)}</time>
+                              {i.reviewedAt && ', Reviewed by you'}
                             </span>
                           </TableCell>
                           <TableCell className="text-muted-foreground whitespace-normal max-sm:hidden">

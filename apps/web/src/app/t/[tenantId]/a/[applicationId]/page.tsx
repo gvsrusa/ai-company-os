@@ -258,7 +258,7 @@ export default async function ApplicationRecord({
                       <TableCell className="pl-4 font-medium">
                         <Link href={`/t/${tenantId}/i/${i.id}`}>{i.name}</Link>
                         <span className="block text-[13px] whitespace-normal font-normal text-muted-foreground sm:hidden">
-                          {latest ? latest.operations.length : 0} operations ·{' '}
+                          {latest ? latest.operations.length : 0} operations,{' '}
                           {label(i.classification)}
                         </span>
                       </TableCell>

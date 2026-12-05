@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import Link from 'next/link';
+import { ListPane } from '@/components/list-pane';
+import { elapsed } from '@/components/time';
+import { buttonVariants } from '@/components/ui/button';
 import { Fragment } from 'react';
 import { runFailureText } from '@/components/messages';
 import {
@@ -18,6 +21,7 @@ import {
   RunBrief,
   RunReviewFeedback,
   type ReviewFeedback,
+  TaskDetail,
 } from '@aicos/contracts';
 import { RunReviews } from './run-reviews';
 import { RunMandatePanel } from './run-mandate';
@@ -352,7 +356,12 @@ export default async function RunInspector({
     </div>
   );
   // Breadcrumb trail: company › objective (when linked) › project › task › run.
-  const project = await api(Project, `/v1/projects/${encodeURIComponent(run.projectId)}`, t);
+  // The list pane: this task's other runs (one extra read; if it fails only the pane is missing).
+  const [project, taskRes] = await Promise.all([
+    api(Project, `/v1/projects/${encodeURIComponent(run.projectId)}`, t),
+    api(TaskDetail, `/v1/tasks/${encodeURIComponent(run.taskId)}`, t),
+  ]);
+  const paneRuns = taskRes.ok ? taskRes.data.runs : [];
   const [company, objective] = project.ok
     ? await Promise.all([
         api(Company, `/v1/companies/${encodeURIComponent(project.data.companyId)}`, t),
@@ -447,644 +456,699 @@ export default async function RunInspector({
         <Link href={`/t/${tenantId}/task/${run.taskId}`}>{run.taskTitle}</Link> ›{' '}
         <span>Run by {run.agentName}</span>
       </nav>
-      <PageHead
-        title={`Run by ${run.agentName}`}
-        meta={
-          <>
-            <span aria-live="polite">
-              {run.outcome
-                ? `Outcome: ${run.outcome.replace('_', ' ')}. `
-                : live
-                  ? 'In progress; this page updates by itself. '
-                  : ''}
-              {/* Queued time is in the strip below. */}
-              {run.endedAt && (
-                <>
-                  Ended <span className="tabular-nums">{when(run.endedAt)}</span>.
-                </>
-              )}
-              {live && run.deadlineAt && (
-                <>
-                  {' '}
-                  Time limit ends <span className="tabular-nums">{when(run.deadlineAt)}</span>.
-                </>
-              )}
-            </span>
-          </>
-        }
-        readOnly={
-          write || !live ? undefined : 'Read-only: owners, admins and members can cancel a run.'
-        }
-        actions={
-          live &&
-          write &&
-          !run.cancelRequestedAt && (
-            <ActionForm
-              id="cancel"
-              confirm={{
-                title: 'Cancel this run?',
-                description:
-                  'Nothing new starts: no further model call, tool or pull request. Work already under way may finish and keeps its cost. A cancelled run cannot be resumed.',
-                action: 'Cancel run',
-              }}
-              destructive
-              action={cancelRunAction.bind(null, tenantId, runId)}
-              submit="Cancel run"
-              pending="Cancelling…"
-              fields={[]}
-            />
-          )
-        }
-      />
-      <Strip
-        label="Run summary"
-        bays={[
-          { label: 'State', value: <StatusBadge status={run.state} /> },
-          { label: 'Agent', value: <span className="text-agent">{run.agentName}</span> },
-          { label: 'Model', value: `${run.modelProvider}:${run.modelId}`, mono: true },
-          {
-            label: 'Spent',
-            value:
-              run.limits.maxCostMicros === null
-                ? usd(run.usage.costMicros)
-                : `${usd(run.usage.costMicros)} of ${usd(run.limits.maxCostMicros)}`,
-            mono: true,
-          },
-          { label: 'Queued', value: when(run.createdAt) },
-        ]}
-      />
-
-      {run.cancelRequestedAt && live && (
-        <p className="notice ok" role="status">
-          Cancellation requested <span className="tabular-nums">{when(run.cancelRequestedAt)}</span>
-          . Nothing new starts: no further model call, tool or pull request.{' '}
-          {run.cancelDelivery === 'pending'
-            ? 'The execution service has not confirmed it yet; it is retried until the run stops.'
-            : 'Work already under way may finish; its result and cost are kept.'}
-        </p>
-      )}
-
-      {outcomeCheck && <RunOutcomeCheckNote check={outcomeCheck} />}
-      {abandonReview && (
-        <RunAbandonPanel tenantId={tenantId} review={abandonReview} people={people} />
-      )}
-      {abandonRes && !abandonRes.ok && (
-        <p className="m-0 mb-5 text-muted-foreground">
-          What this run recorded before its outcome became unknown could not be loaded.
-        </p>
-      )}
-      {outcomeUnread && live && (
-        <p className="m-0 mb-5 text-muted-foreground">
-          The platform&apos;s last check of this run&apos;s workflow could not be loaded.
-        </p>
-      )}
-
-      {(feedback.given || feedback.rejectedWith) && (
-        <div className="mb-5">
-          <Section id="fix-h" title="What to fix">
-            {feedback.rejectedWith &&
-              whatToFix(feedback.rejectedWith, 'This run was sent back for rework by')}
-            {feedback.given && (
+      <div className="pane-split">
+        <div className="pane-record">
+          <PageHead
+            title={`Run by ${run.agentName}`}
+            meta={
               <>
-                {feedback.rejectedWith && <div className="border-t" />}
-                {whatToFix(
-                  feedback.given,
-                  'This run was given the feedback from the rework requested by',
-                )}
-                {continuation && (
-                  <p className="m-0 px-4 pb-3 text-muted-foreground">
-                    It continued from pull request #{continuation.number} at{' '}
-                    <Mono>{continuation.headSha.slice(0, 12)}</Mono>, the head the reviewer saw
-                    {continuation.replacement ? (
-                      <>
-                        , and opened{' '}
-                        <a href={continuation.replacement.url} rel="noreferrer noopener">
-                          pull request #{continuation.replacement.number}
-                        </a>{' '}
-                        to replace it for <Mono>{continuation.baseBranch}</Mono>.
-                      </>
-                    ) : (
-                      '.'
-                    )}
-                  </p>
-                )}
-              </>
-            )}
-          </Section>
-        </div>
-      )}
-
-      {conflict && (
-        <div className="mb-5">
-          <Section id="conflict-h" title="Publication conflict">
-            <p className="m-0 border-b px-4 py-2">
-              A retried publication found {str(conflict.message)}. Nothing was recorded as published
-              and nothing was overwritten. Inspect the branch and the pull request on GitHub, then
-              start the task again.
-              {evidence.conflict && (
-                <> Recorded as {eventLink(evidence.conflict.place)} in What happened.</>
-              )}
-            </p>
-            <dl className="kv px-4 py-3">
-              <dt>Branch</dt>
-              <dd>
-                <Mono>{str(conflict.branch)}</Mono>
-                {str(observed?.branchSha) && (
-                  <span className="block text-muted-foreground">
-                    at <Mono>{str(observed?.branchSha).slice(0, 12)}</Mono>
-                    {str(observed?.treeSha) && (
-                      <>
-                        , tree <Mono>{str(observed?.treeSha).slice(0, 12)}</Mono>
-                      </>
-                    )}
-                  </span>
-                )}
-              </dd>
-              {observed?.pullRequest && (
-                <>
-                  <dt>Pull request</dt>
-                  <dd>
-                    {str(observed.pullRequest.url).startsWith('https://') ? (
-                      <a href={str(observed.pullRequest.url)} rel="noreferrer noopener">
-                        #{String(observed.pullRequest.number)}
-                      </a>
-                    ) : (
-                      `#${String(observed.pullRequest.number)}`
-                    )}{' '}
-                    ({str(observed.pullRequest.state)}), head{' '}
-                    <Mono>{str(observed.pullRequest.headSha).slice(0, 12)}</Mono> into{' '}
-                    <Mono>{str(observed.pullRequest.baseBranch)}</Mono>
-                  </dd>
-                </>
-              )}
-              <dt>Tested</dt>
-              <dd>
-                base <Mono>{str(expected?.baseSha).slice(0, 12)}</Mono>, tree{' '}
-                <Mono>{str(expected?.treeSha).slice(0, 12)}</Mono> into{' '}
-                <Mono>{str(expected?.baseBranch)}</Mono>
-              </dd>
-            </dl>
-          </Section>
-        </div>
-      )}
-
-      {withheld && held && (
-        <div className="mb-5">
-          <Section id="withheld-h" title="Publication withheld">
-            <p className="m-0 border-b px-4 py-2">
-              This run publishes only if its final tests pass. They did not, so nothing was written
-              to the repository: no branch, no commit and no pull request. Recorded as{' '}
-              {eventLink(withheld.place)} in What happened.
-            </p>
-            <dl className="kv px-4 py-3">
-              <dt>Result</dt>
-              <dd>
-                {heldResult
-                  ? `${label(TEST_NOT_PASSED[heldResult.outcome] ?? 'tests failed')}, ${countText(heldResult)}`
-                  : 'No report recorded'}
-                {held.afterRepair === true ? ' (after the repair)' : ''}
-              </dd>
-              <dt>Command</dt>
-              <dd>
-                <Mono>{str(heldReport?.command) || '—'}</Mono>, exit{' '}
-                {typeof heldReport?.exitCode === 'number' ? heldReport.exitCode : 'none'}
-              </dd>
-              <dt>Workspace revision</dt>
-              <dd>
-                <Mono>{digest12(held.revision)}</Mono>
-              </dd>
-              <dt>Log digest</dt>
-              <dd>
-                <Mono>{digest12(held.logSha256)}</Mono>
-              </dd>
-            </dl>
-            <p className="m-0 border-t px-4 py-2">
-              <Link href={`/t/${tenantId}/task/${run.taskId}#start-from-files`}>
-                Start a run from these files
-              </Link>{' '}
-              <span className="text-muted-foreground">
-                on the task (once it is ready again): it inherits every edited and deleted path.
-              </span>
-            </p>
-          </Section>
-        </div>
-      )}
-
-      {/* Why it stopped (or what it wrote) comes first: it is what the reader came for. */}
-      <div className="mb-5">
-        {(run.output || run.failureReason) && (
-          <Section
-            id="output-h"
-            title={run.output ? 'Agent output (unverified)' : 'Why it stopped'}
-          >
-            {run.output && (
-              <p className="m-0 border-b px-4 py-2 text-muted-foreground">
-                Written by the agent. It has no authority until a person reviews the task and
-                accepts it.
-              </p>
-            )}
-            {run.output ? (
-              <p className="m-0 px-4 py-3 whitespace-pre-wrap">{run.output}</p>
-            ) : (
-              <div className="grid gap-2 px-4 py-3">
-                <p className="m-0">
-                  {runFailureText(run.failureReason ?? '')}{' '}
-                  {/model endpoint/.test(run.failureReason ?? '') && company?.ok && (
-                    <Link href={`/t/${tenantId}/c/${company.data.id}/agents`}>
-                      Check the model endpoints on AI employees
-                    </Link>
+                <span aria-live="polite">
+                  {run.outcome
+                    ? `Outcome: ${run.outcome.replace('_', ' ')}. `
+                    : live
+                      ? 'In progress; this page updates by itself. '
+                      : ''}
+                  {/* Queued time is in the strip below. */}
+                  {run.endedAt && (
+                    <>
+                      Ended <span className="tabular-nums">{when(run.endedAt)}</span>.
+                    </>
                   )}
-                </p>
-                {repeated && (
-                  <dl className="kv m-0">
-                    <dt>Tool</dt>
-                    <dd>
-                      <Mono>{str(repeated.tool)}</Mono>
-                    </dd>
-                    <dt>Refused because</dt>
-                    <dd>{REFUSAL_TEXT[str(repeated.code)] ?? str(repeated.code)}</dd>
-                    <dt>Refused calls</dt>
-                    <dd>
-                      {repeated.cited.map((x, i) => (
-                        <Fragment key={x.seq}>
-                          {i > 0 && ', '}
-                          {x.place ? (
-                            eventLink(x.place)
-                          ) : (
-                            <span className="text-muted-foreground">
-                              sequence {x.seq} (not recorded for this run)
-                            </span>
-                          )}
-                        </Fragment>
-                      ))}
-                      {repeated.cited.length ? ' in What happened' : 'none recorded'}
-                    </dd>
-                  </dl>
-                )}
-                {repeatedRead && (
-                  <dl className="kv m-0">
-                    <dt>File read</dt>
-                    <dd>
-                      <Mono>{repeatedRead.path ?? '—'}</Mono>, unchanged between the reads
-                    </dd>
-                    <dt>Repeated reads</dt>
-                    <dd>
-                      {repeatedRead.cited.map((x, i) => (
-                        <Fragment key={x.seq}>
-                          {i > 0 && ', '}
-                          {x.place ? (
-                            eventLink(x.place)
-                          ) : (
-                            <span className="text-muted-foreground">
-                              sequence {x.seq} (not recorded for this run)
-                            </span>
-                          )}
-                        </Fragment>
-                      ))}
-                      {repeatedRead.cited.length ? ' in What happened' : 'none recorded'}
-                    </dd>
-                  </dl>
-                )}
-                {evidence.terminal && (
+                  {live && run.deadlineAt && (
+                    <>
+                      {' '}
+                      Time limit ends <span className="tabular-nums">{when(run.deadlineAt)}</span>.
+                    </>
+                  )}
+                </span>
+              </>
+            }
+            readOnly={
+              write || !live ? undefined : 'Read-only: owners, admins and members can cancel a run.'
+            }
+            actions={
+              live &&
+              write &&
+              !run.cancelRequestedAt && (
+                <ActionForm
+                  id="cancel"
+                  confirm={{
+                    title: 'Cancel this run?',
+                    description:
+                      'Nothing new starts: no further model call, tool or pull request. Work already under way may finish and keeps its cost. A cancelled run cannot be resumed.',
+                    action: 'Cancel run',
+                  }}
+                  destructive
+                  action={cancelRunAction.bind(null, tenantId, runId)}
+                  submit="Cancel run"
+                  pending="Cancelling…"
+                  fields={[]}
+                />
+              )
+            }
+          />
+          <div className="record-doc">
+            <aside className="record-props" aria-label="Run facts">
+              <Strip
+                label="Run summary"
+                bays={[
+                  { label: 'State', value: <StatusBadge status={run.state} /> },
+                  { label: 'Agent', value: <span className="text-agent">{run.agentName}</span> },
+                  { label: 'Model', value: `${run.modelProvider}:${run.modelId}`, mono: true },
+                  {
+                    label: 'Spent',
+                    value:
+                      run.limits.maxCostMicros === null
+                        ? usd(run.usage.costMicros)
+                        : `${usd(run.usage.costMicros)} of ${usd(run.limits.maxCostMicros)}`,
+                    mono: true,
+                  },
+                  { label: 'Queued', value: when(run.createdAt) },
+                ]}
+              />
+              <Section id="usage-h" title="Limits">
+                <div className="grid gap-3 px-4 py-3">
+                  <Budget name="Model steps" used={run.usage.steps} limit={run.limits.maxSteps} />
+                  <Budget
+                    name="Tool calls"
+                    used={run.usage.toolCalls}
+                    limit={run.limits.maxToolCalls}
+                  />
+                  <Budget
+                    name="Tokens"
+                    used={run.usage.promptTokens + run.usage.completionTokens}
+                    limit={run.limits.maxTotalTokens}
+                  />
+                  {run.limits.maxCostMicros !== null && (
+                    <div className={BUDGET}>
+                      <span>Cost</span>
+                      <progress
+                        className={METER}
+                        max={Math.max(run.limits.maxCostMicros, 1)}
+                        value={Math.min(run.usage.costMicros, run.limits.maxCostMicros)}
+                        aria-label={`Cost: ${usd(run.usage.costMicros)} of ${usd(run.limits.maxCostMicros)}`}
+                      />
+                      <span className="text-right text-muted-foreground tabular-nums max-sm:col-start-2">
+                        {usd(run.usage.costMicros)} / {usd(run.limits.maxCostMicros)}
+                      </span>
+                    </div>
+                  )}
                   <p className="m-0 text-muted-foreground">
-                    Recorded as {eventLink(evidence.terminal.place)} of{' '}
-                    {evidence.eventCount.toLocaleString('en')} in What happened.
+                    Time limit: {run.limits.maxDurationSeconds} seconds.
+                  </p>
+                </div>
+              </Section>
+            </aside>
+
+            <div className="grid min-w-0 content-start">
+              {run.cancelRequestedAt && live && (
+                <p className="notice ok" role="status">
+                  Cancellation requested{' '}
+                  <span className="tabular-nums">{when(run.cancelRequestedAt)}</span>. Nothing new
+                  starts: no further model call, tool or pull request.{' '}
+                  {run.cancelDelivery === 'pending'
+                    ? 'The execution service has not confirmed it yet; it is retried until the run stops.'
+                    : 'Work already under way may finish; its result and cost are kept.'}
+                </p>
+              )}
+
+              {outcomeCheck && <RunOutcomeCheckNote check={outcomeCheck} />}
+              {abandonReview && (
+                <RunAbandonPanel tenantId={tenantId} review={abandonReview} people={people} />
+              )}
+              {abandonRes && !abandonRes.ok && (
+                <p className="m-0 mb-5 text-muted-foreground">
+                  What this run recorded before its outcome became unknown could not be loaded.
+                </p>
+              )}
+              {outcomeUnread && live && (
+                <p className="m-0 mb-5 text-muted-foreground">
+                  The platform&apos;s last check of this run&apos;s workflow could not be loaded.
+                </p>
+              )}
+
+              {(feedback.given || feedback.rejectedWith) && (
+                <div className="mb-5">
+                  <Section id="fix-h" title="What to fix">
+                    {feedback.rejectedWith &&
+                      whatToFix(feedback.rejectedWith, 'This run was sent back for rework by')}
+                    {feedback.given && (
+                      <>
+                        {feedback.rejectedWith && <div className="border-t" />}
+                        {whatToFix(
+                          feedback.given,
+                          'This run was given the feedback from the rework requested by',
+                        )}
+                        {continuation && (
+                          <p className="m-0 px-4 pb-3 text-muted-foreground">
+                            It continued from pull request #{continuation.number} at{' '}
+                            <Mono>{continuation.headSha.slice(0, 12)}</Mono>, the head the reviewer
+                            saw
+                            {continuation.replacement ? (
+                              <>
+                                , and opened{' '}
+                                <a href={continuation.replacement.url} rel="noreferrer noopener">
+                                  pull request #{continuation.replacement.number}
+                                </a>{' '}
+                                to replace it for <Mono>{continuation.baseBranch}</Mono>.
+                              </>
+                            ) : (
+                              '.'
+                            )}
+                          </p>
+                        )}
+                      </>
+                    )}
+                  </Section>
+                </div>
+              )}
+
+              {conflict && (
+                <div className="mb-5">
+                  <Section id="conflict-h" title="Publication conflict">
+                    <p className="m-0 border-b px-4 py-2">
+                      A retried publication found {str(conflict.message)}. Nothing was recorded as
+                      published and nothing was overwritten. Inspect the branch and the pull request
+                      on GitHub, then start the task again.
+                      {evidence.conflict && (
+                        <> Recorded as {eventLink(evidence.conflict.place)} in What happened.</>
+                      )}
+                    </p>
+                    <dl className="kv px-4 py-3">
+                      <dt>Branch</dt>
+                      <dd>
+                        <Mono>{str(conflict.branch)}</Mono>
+                        {str(observed?.branchSha) && (
+                          <span className="block text-muted-foreground">
+                            at <Mono>{str(observed?.branchSha).slice(0, 12)}</Mono>
+                            {str(observed?.treeSha) && (
+                              <>
+                                , tree <Mono>{str(observed?.treeSha).slice(0, 12)}</Mono>
+                              </>
+                            )}
+                          </span>
+                        )}
+                      </dd>
+                      {observed?.pullRequest && (
+                        <>
+                          <dt>Pull request</dt>
+                          <dd>
+                            {str(observed.pullRequest.url).startsWith('https://') ? (
+                              <a href={str(observed.pullRequest.url)} rel="noreferrer noopener">
+                                #{String(observed.pullRequest.number)}
+                              </a>
+                            ) : (
+                              `#${String(observed.pullRequest.number)}`
+                            )}{' '}
+                            ({str(observed.pullRequest.state)}), head{' '}
+                            <Mono>{str(observed.pullRequest.headSha).slice(0, 12)}</Mono> into{' '}
+                            <Mono>{str(observed.pullRequest.baseBranch)}</Mono>
+                          </dd>
+                        </>
+                      )}
+                      <dt>Tested</dt>
+                      <dd>
+                        base <Mono>{str(expected?.baseSha).slice(0, 12)}</Mono>, tree{' '}
+                        <Mono>{str(expected?.treeSha).slice(0, 12)}</Mono> into{' '}
+                        <Mono>{str(expected?.baseBranch)}</Mono>
+                      </dd>
+                    </dl>
+                  </Section>
+                </div>
+              )}
+
+              {withheld && held && (
+                <div className="mb-5">
+                  <Section id="withheld-h" title="Publication withheld">
+                    <p className="m-0 border-b px-4 py-2">
+                      This run publishes only if its final tests pass. They did not, so nothing was
+                      written to the repository: no branch, no commit and no pull request. Recorded
+                      as {eventLink(withheld.place)} in What happened.
+                    </p>
+                    <dl className="kv px-4 py-3">
+                      <dt>Result</dt>
+                      <dd>
+                        {heldResult
+                          ? `${label(TEST_NOT_PASSED[heldResult.outcome] ?? 'tests failed')}, ${countText(heldResult)}`
+                          : 'No report recorded'}
+                        {held.afterRepair === true ? ' (after the repair)' : ''}
+                      </dd>
+                      <dt>Command</dt>
+                      <dd>
+                        <Mono>{str(heldReport?.command) || '—'}</Mono>, exit{' '}
+                        {typeof heldReport?.exitCode === 'number' ? heldReport.exitCode : 'none'}
+                      </dd>
+                      <dt>Workspace revision</dt>
+                      <dd>
+                        <Mono>{digest12(held.revision)}</Mono>
+                      </dd>
+                      <dt>Log digest</dt>
+                      <dd>
+                        <Mono>{digest12(held.logSha256)}</Mono>
+                      </dd>
+                    </dl>
+                    <p className="m-0 border-t px-4 py-2">
+                      <Link href={`/t/${tenantId}/task/${run.taskId}#start-from-files`}>
+                        Start a run from these files
+                      </Link>{' '}
+                      <span className="text-muted-foreground">
+                        on the task (once it is ready again): it inherits every edited and deleted
+                        path.
+                      </span>
+                    </p>
+                  </Section>
+                </div>
+              )}
+
+              {/* Why it stopped (or what it wrote) comes first: it is what the reader came for. */}
+              <div className="mb-5">
+                {(run.output || run.failureReason) && (
+                  <Section
+                    id="output-h"
+                    title={run.output ? 'Agent output (unverified)' : 'Why it stopped'}
+                  >
+                    {run.output && (
+                      <p className="m-0 border-b px-4 py-2 text-muted-foreground">
+                        Written by the agent. It has no authority until a person reviews the task
+                        and accepts it.
+                      </p>
+                    )}
+                    {run.output ? (
+                      <p className="m-0 px-4 py-3 whitespace-pre-wrap">{run.output}</p>
+                    ) : (
+                      <div className="grid gap-2 px-4 py-3">
+                        <p className="m-0">
+                          {runFailureText(run.failureReason ?? '')}{' '}
+                          {/model endpoint/.test(run.failureReason ?? '') && company?.ok && (
+                            <Link href={`/t/${tenantId}/c/${company.data.id}/agents`}>
+                              Check the model endpoints on AI employees
+                            </Link>
+                          )}
+                        </p>
+                        {repeated && (
+                          <dl className="kv m-0">
+                            <dt>Tool</dt>
+                            <dd>
+                              <Mono>{str(repeated.tool)}</Mono>
+                            </dd>
+                            <dt>Refused because</dt>
+                            <dd>{REFUSAL_TEXT[str(repeated.code)] ?? str(repeated.code)}</dd>
+                            <dt>Refused calls</dt>
+                            <dd>
+                              {repeated.cited.map((x, i) => (
+                                <Fragment key={x.seq}>
+                                  {i > 0 && ', '}
+                                  {x.place ? (
+                                    eventLink(x.place)
+                                  ) : (
+                                    <span className="text-muted-foreground">
+                                      sequence {x.seq} (not recorded for this run)
+                                    </span>
+                                  )}
+                                </Fragment>
+                              ))}
+                              {repeated.cited.length ? ' in What happened' : 'none recorded'}
+                            </dd>
+                          </dl>
+                        )}
+                        {repeatedRead && (
+                          <dl className="kv m-0">
+                            <dt>File read</dt>
+                            <dd>
+                              <Mono>{repeatedRead.path ?? '—'}</Mono>, unchanged between the reads
+                            </dd>
+                            <dt>Repeated reads</dt>
+                            <dd>
+                              {repeatedRead.cited.map((x, i) => (
+                                <Fragment key={x.seq}>
+                                  {i > 0 && ', '}
+                                  {x.place ? (
+                                    eventLink(x.place)
+                                  ) : (
+                                    <span className="text-muted-foreground">
+                                      sequence {x.seq} (not recorded for this run)
+                                    </span>
+                                  )}
+                                </Fragment>
+                              ))}
+                              {repeatedRead.cited.length ? ' in What happened' : 'none recorded'}
+                            </dd>
+                          </dl>
+                        )}
+                        {evidence.terminal && (
+                          <p className="m-0 text-muted-foreground">
+                            Recorded as {eventLink(evidence.terminal.place)} of{' '}
+                            {evidence.eventCount.toLocaleString('en')} in What happened.
+                          </p>
+                        )}
+                        <p className="m-0">
+                          <Link
+                            href={`/t/${tenantId}/task/${run.taskId}`}
+                            className={buttonVariants({ variant: 'default' })}
+                          >
+                            Retry from the task
+                          </Link>
+                        </p>
+                        <details>
+                          <summary className="cursor-pointer text-muted-foreground">
+                            Technical details
+                          </summary>
+                          <pre className="m-0 mt-1.5 text-xs whitespace-pre-wrap break-all">
+                            {run.failureReason}
+                          </pre>
+                        </details>
+                      </div>
+                    )}
+                  </Section>
+                )}
+              </div>
+              <div className="mb-5">
+                {briefRes.ok ? (
+                  <RunBriefSection tenantId={tenantId} brief={briefRes.data} />
+                ) : (
+                  <p className="m-0 text-muted-foreground">
+                    The brief this run was queued with could not be loaded.
                   </p>
                 )}
-                <p className="m-0">
-                  <Link href={`/t/${tenantId}/task/${run.taskId}`}>Back to the task</Link> to retry
-                  it.
-                </p>
-                <details>
-                  <summary className="cursor-pointer text-muted-foreground">
-                    Technical details
-                  </summary>
-                  <pre className="m-0 mt-1.5 text-xs whitespace-pre-wrap break-all">
-                    {run.failureReason}
-                  </pre>
-                </details>
               </div>
-            )}
-          </Section>
-        )}
-      </div>
-      <div className="mb-5">
-        {briefRes.ok ? (
-          <RunBriefSection tenantId={tenantId} brief={briefRes.data} />
-        ) : (
-          <p className="m-0 text-muted-foreground">
-            The brief this run was queued with could not be loaded.
-          </p>
-        )}
-      </div>
-      <div className="grid items-start gap-5 md:grid-cols-2">
-        <Section id="config-h" title="Configuration">
-          <dl className="kv px-4 py-3">
-            <dt>Model</dt>
-            <dd>
-              <Mono>
-                {run.modelProvider}:{run.modelId}
-              </Mono>
-            </dd>
-            <dt>Routes</dt>
-            <dd>
-              {run.modelRoutes.length ? <Mono>{run.modelRoutes.join(' → ')}</Mono> : '—'} (
-              {run.routing})
-            </dd>
-            <dt>Adapter</dt>
-            <dd>
-              {run.adapterId === 'pending' ? (
-                'Not started yet'
-              ) : (
-                <Mono>
-                  {run.adapterId}, {run.adapterVersion}
-                </Mono>
-              )}
-            </dd>
-            <dt>Authorization context</dt>
-            <dd>
-              <p className="m-0 text-muted-foreground">
-                Fixed when the run was queued
-                {run.authzCtx.policyVersion === null
-                  ? ' (not recorded: the run predates it)'
-                  : `, execution policy version ${run.authzCtx.policyVersion}`}
-                .
-              </p>
-              Connections: {ids(run.authzCtx.connectionIds)}
-              <br />
-              Access grants: {ids(run.authzCtx.grantIds)}
-            </dd>
-            <dt>Tools allowed</dt>
-            <dd>{run.authzCtx.tools.length ? run.authzCtx.tools.join(', ') : 'None'}</dd>
-            <dt>Agent version</dt>
-            <dd>
-              <Mono>{run.agentVersion}</Mono> (
-              <span className="digest">{run.instructionsDigest.slice(0, 19)}…</span>)
-              <p className="m-0 text-muted-foreground">
-                {run.instructionsPinned
-                  ? 'Name, role and instructions fixed when the run was queued; later edits apply to later runs.'
-                  : 'Queued before instructions were fixed per run: it runs only if the employee is still this version.'}
-              </p>
-            </dd>
-            <dt>Final test repair</dt>
-            <dd>
-              {run.testRepair
-                ? 'On: a failing final test goes back to the agent once (chosen at start)'
-                : 'Off'}
-            </dd>
-            {run.effectiveTools.includes('workspace_write') && (
-              <>
-                <dt>Publication</dt>
-                <dd>
-                  {run.publishOnlyIfGreen
-                    ? 'Only if the final tests pass (chosen at start)'
-                    : 'A draft pull request when the final tests do not pass'}
-                </dd>
-                <dt>Repository change</dt>
-                <dd>
-                  {run.repositoryChangeRequired
-                    ? 'Required: an empty finish gets one correction, then fails (chosen at start)'
-                    : 'Not required'}
-                </dd>
-              </>
-            )}
-            <dt>Cost</dt>
-            <dd>
-              {usd(run.usage.costMicros)} for{' '}
-              {(run.usage.promptTokens + run.usage.completionTokens).toLocaleString('en')} tokens
-              {run.usage.costMicros === 0 && run.modelRoutes.every((r) => r.startsWith('ollama:'))
-                ? ' (local inference is free)'
-                : ''}
-            </dd>
-          </dl>
-        </Section>
-        <Section id="usage-h" title="Limits">
-          <div className="grid gap-3 px-4 py-3">
-            <Budget name="Model steps" used={run.usage.steps} limit={run.limits.maxSteps} />
-            <Budget name="Tool calls" used={run.usage.toolCalls} limit={run.limits.maxToolCalls} />
-            <Budget
-              name="Tokens"
-              used={run.usage.promptTokens + run.usage.completionTokens}
-              limit={run.limits.maxTotalTokens}
-            />
-            {run.limits.maxCostMicros !== null && (
-              <div className={BUDGET}>
-                <span>Cost</span>
-                <progress
-                  className={METER}
-                  max={Math.max(run.limits.maxCostMicros, 1)}
-                  value={Math.min(run.usage.costMicros, run.limits.maxCostMicros)}
-                  aria-label={`Cost: ${usd(run.usage.costMicros)} of ${usd(run.limits.maxCostMicros)}`}
-                />
-                <span className="text-right text-muted-foreground tabular-nums max-sm:col-start-2">
-                  {usd(run.usage.costMicros)} / {usd(run.limits.maxCostMicros)}
-                </span>
-              </div>
-            )}
-            <p className="m-0 text-muted-foreground">
-              Time limit: {run.limits.maxDurationSeconds} seconds.
-            </p>
+            </div>
           </div>
-        </Section>
+          <div className="grid items-start gap-5 md:grid-cols-2">
+            <Section id="config-h" title="Configuration" className="md:col-span-2">
+              <dl className="kv px-4 py-3">
+                <dt>Model</dt>
+                <dd>
+                  <Mono>
+                    {run.modelProvider}:{run.modelId}
+                  </Mono>
+                </dd>
+                <dt>Routes</dt>
+                <dd>
+                  {run.modelRoutes.length ? <Mono>{run.modelRoutes.join(' → ')}</Mono> : '—'} (
+                  {run.routing})
+                </dd>
+                <dt>Adapter</dt>
+                <dd>
+                  {run.adapterId === 'pending' ? (
+                    'Not started yet'
+                  ) : (
+                    <Mono>
+                      {run.adapterId}, {run.adapterVersion}
+                    </Mono>
+                  )}
+                </dd>
+                <dt>Authorization context</dt>
+                <dd>
+                  <p className="m-0 text-muted-foreground">
+                    Fixed when the run was queued
+                    {run.authzCtx.policyVersion === null
+                      ? ' (not recorded: the run predates it)'
+                      : `, execution policy version ${run.authzCtx.policyVersion}`}
+                    .
+                  </p>
+                  Connections: {ids(run.authzCtx.connectionIds)}
+                  <br />
+                  Access grants: {ids(run.authzCtx.grantIds)}
+                </dd>
+                <dt>Tools allowed</dt>
+                <dd>{run.authzCtx.tools.length ? run.authzCtx.tools.join(', ') : 'None'}</dd>
+                <dt>Agent version</dt>
+                <dd>
+                  <Mono>{run.agentVersion}</Mono> (
+                  <span className="digest">{run.instructionsDigest.slice(0, 19)}…</span>)
+                  <p className="m-0 text-muted-foreground">
+                    {run.instructionsPinned
+                      ? 'Name, role and instructions fixed when the run was queued; later edits apply to later runs.'
+                      : 'Queued before instructions were fixed per run: it runs only if the employee is still this version.'}
+                  </p>
+                </dd>
+                <dt>Final test repair</dt>
+                <dd>
+                  {run.testRepair
+                    ? 'On: a failing final test goes back to the agent once (chosen at start)'
+                    : 'Off'}
+                </dd>
+                {run.effectiveTools.includes('workspace_write') && (
+                  <>
+                    <dt>Publication</dt>
+                    <dd>
+                      {run.publishOnlyIfGreen
+                        ? 'Only if the final tests pass (chosen at start)'
+                        : 'A draft pull request when the final tests do not pass'}
+                    </dd>
+                    <dt>Repository change</dt>
+                    <dd>
+                      {run.repositoryChangeRequired
+                        ? 'Required: an empty finish gets one correction, then fails (chosen at start)'
+                        : 'Not required'}
+                    </dd>
+                  </>
+                )}
+                <dt>Cost</dt>
+                <dd>
+                  {usd(run.usage.costMicros)} for{' '}
+                  {(run.usage.promptTokens + run.usage.completionTokens).toLocaleString('en')}{' '}
+                  tokens
+                  {run.usage.costMicros === 0 &&
+                  run.modelRoutes.every((r) => r.startsWith('ollama:'))
+                    ? ' (local inference is free)'
+                    : ''}
+                </dd>
+              </dl>
+            </Section>
 
-        {/* ADR-0161: the files this run inherited from another attempt, if it started from them. */}
-        <RunFileStartSection tenantId={tenantId} runId={runId} />
+            {/* ADR-0161: the files this run inherited from another attempt, if it started from them. */}
+            <RunFileStartSection tenantId={tenantId} runId={runId} />
 
-        {filesRes.ok ? (
-          (filesRes.data.files.length > 0 ||
-            run.authzCtx.tools.some((x) => x === 'workspace_write' || x === 'workspace_edit')) && (
-            <FilesWrittenSection
+            {filesRes.ok ? (
+              (filesRes.data.files.length > 0 ||
+                run.authzCtx.tools.some(
+                  (x) => x === 'workspace_write' || x === 'workspace_edit',
+                )) && (
+                <FilesWrittenSection
+                  tenantId={tenantId}
+                  runId={runId}
+                  files={filesRes.data}
+                  eventLink={eventLink}
+                />
+              )
+            ) : (
+              <p className="m-0 text-muted-foreground md:col-span-2">
+                The files this run wrote could not be loaded.
+              </p>
+            )}
+
+            {/* ADR-0160: the knowledge versions this run's searches returned. */}
+            <KnowledgeReceivedSection
               tenantId={tenantId}
               runId={runId}
-              files={filesRes.data}
+              cursor={receiptCursor(sp.kr)}
+              granted={run.authzCtx.tools.includes('knowledge_search')}
               eventLink={eventLink}
             />
-          )
-        ) : (
-          <p className="m-0 text-muted-foreground md:col-span-2">
-            The files this run wrote could not be loaded.
-          </p>
-        )}
 
-        {/* ADR-0160: the knowledge versions this run's searches returned. */}
-        <KnowledgeReceivedSection
-          tenantId={tenantId}
-          runId={runId}
-          cursor={receiptCursor(sp.kr)}
-          granted={run.authzCtx.tools.includes('knowledge_search')}
-          eventLink={eventLink}
-        />
+            {leasesRes &&
+              (leasesRes.ok ? (
+                leasesRes.data.jobs.length > 0 && (
+                  <LeaseAttemptsSection leases={leasesRes.data} eventLink={eventLink} />
+                )
+              ) : (
+                <p className="m-0 text-muted-foreground md:col-span-2">
+                  The private worker lease history could not be loaded.
+                </p>
+              ))}
 
-        {leasesRes &&
-          (leasesRes.ok ? (
-            leasesRes.data.jobs.length > 0 && (
-              <LeaseAttemptsSection leases={leasesRes.data} eventLink={eventLink} />
-            )
-          ) : (
-            <p className="m-0 text-muted-foreground md:col-span-2">
-              The private worker lease history could not be loaded.
-            </p>
-          ))}
+            {/* ADR-0167: what a terminal publication left on GitHub (read-only checks). */}
+            <RunPublicationCheckSection
+              tenantId={tenantId}
+              runId={runId}
+              canCheck={write}
+              people={people}
+            />
 
-        {/* ADR-0167: what a terminal publication left on GitHub (read-only checks). */}
-        <RunPublicationCheckSection
-          tenantId={tenantId}
-          runId={runId}
-          canCheck={write}
-          people={people}
-        />
-
-        {testReports.length > 0 && (
-          <Section id="tests-h" title="Tests before publishing" className="md:col-span-2">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="pl-4">Report</TableHead>
-                  <TableHead>Result</TableHead>
-                  <TableHead className="max-sm:hidden">Tests</TableHead>
-                  <TableHead className="pr-4 max-sm:hidden">Workspace revision</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {testReports.map(({ event: e, place }) => {
-                  const r = report(e.payload);
-                  const rev = str(e.payload.revision)
-                    .replace(/^sha256:/, '')
-                    .slice(0, 12);
-                  const name =
-                    e.payload.repair === 'offered'
-                      ? 'First run, returned for repair'
-                      : e.payload.repair === 'after_repair'
-                        ? 'After the repair'
-                        : 'Before publishing';
-                  const shown = e.payload.publication === 'withheld' ? `${name} (withheld)` : name;
-                  return (
-                    <TableRow key={e.seq}>
-                      <TableCell className="pl-4 whitespace-normal">
-                        {eventLink(place, shown)}
-                        <span className="block text-[13px] text-muted-foreground sm:hidden">
-                          {r ? countText(r) : 'no report'}
-                          {rev ? ` · revision ${rev}` : ''}
-                        </span>
-                      </TableCell>
-                      <TableCell>
-                        {r?.outcome === 'passed' ? (
-                          <StatusBadge status="succeeded" text="Passed" />
-                        ) : (
-                          <StatusBadge
-                            status="failed"
-                            text={label(TEST_NOT_PASSED[r?.outcome ?? ''] ?? 'tests failed')}
-                          />
-                        )}
-                      </TableCell>
-                      <TableCell className="max-sm:hidden">{r ? countText(r) : '—'}</TableCell>
-                      <TableCell className="pr-4 max-sm:hidden">
-                        {rev ? <Mono>{rev}</Mono> : '—'}
-                      </TableCell>
+            {testReports.length > 0 && (
+              <Section id="tests-h" title="Tests before publishing" className="md:col-span-2">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="pl-4">Report</TableHead>
+                      <TableHead>Result</TableHead>
+                      <TableHead className="max-sm:hidden">Tests</TableHead>
+                      <TableHead className="pr-4 max-sm:hidden">Workspace revision</TableHead>
                     </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          </Section>
-        )}
+                  </TableHeader>
+                  <TableBody>
+                    {testReports.map(({ event: e, place }) => {
+                      const r = report(e.payload);
+                      const rev = str(e.payload.revision)
+                        .replace(/^sha256:/, '')
+                        .slice(0, 12);
+                      const name =
+                        e.payload.repair === 'offered'
+                          ? 'First run, returned for repair'
+                          : e.payload.repair === 'after_repair'
+                            ? 'After the repair'
+                            : 'Before publishing';
+                      const shown =
+                        e.payload.publication === 'withheld' ? `${name} (withheld)` : name;
+                      return (
+                        <TableRow key={e.seq}>
+                          <TableCell className="pl-4 whitespace-normal">
+                            {eventLink(place, shown)}
+                            <span className="block text-[13px] text-muted-foreground sm:hidden">
+                              {r ? countText(r) : 'no report'}
+                              {rev ? `, revision ${rev}` : ''}
+                            </span>
+                          </TableCell>
+                          <TableCell>
+                            {r?.outcome === 'passed' ? (
+                              <StatusBadge status="succeeded" text="Passed" />
+                            ) : (
+                              <StatusBadge
+                                status="failed"
+                                text={label(TEST_NOT_PASSED[r?.outcome ?? ''] ?? 'tests failed')}
+                              />
+                            )}
+                          </TableCell>
+                          <TableCell className="max-sm:hidden">{r ? countText(r) : '—'}</TableCell>
+                          <TableCell className="pr-4 max-sm:hidden">
+                            {rev ? <Mono>{rev}</Mono> : '—'}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </Section>
+            )}
 
-        {run.mandateId && (
-          <RunMandatePanel
-            tenantId={tenantId}
-            runId={run.id}
-            mandateId={run.mandateId}
-            write={write}
+            {run.mandateId && (
+              <RunMandatePanel
+                tenantId={tenantId}
+                runId={run.id}
+                mandateId={run.mandateId}
+                write={write}
+              />
+            )}
+            <RunReviews
+              tenantId={tenantId}
+              run={run}
+              companyId={project.ok ? project.data.companyId : null}
+              write={write}
+            />
+
+            {/* ADR-0199: a person proposes a summary citing what this run received. */}
+            {write && run.state !== 'queued' && run.state !== 'running' && (
+              <Section
+                id="reflection-h"
+                title="Summary for shared knowledge"
+                className="md:col-span-2"
+              >
+                <div className="flex flex-wrap items-center gap-3 px-4 py-3">
+                  <p className="m-0 flex-1 text-muted-foreground">
+                    Propose what this run learned. The proposal cites the knowledge the run received
+                    and becomes shared knowledge only when someone promotes it.
+                  </p>
+                  <ProposeReflection
+                    tenantId={tenantId}
+                    runId={run.id}
+                    idempotencyKey={randomUUID()}
+                  />
+                </div>
+              </Section>
+            )}
+
+            <Section id="events-h" title="What happened" className="md:col-span-2">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="pl-4 max-sm:hidden">#</TableHead>
+                    <TableHead className="max-sm:hidden">Time (UTC)</TableHead>
+                    <TableHead className="max-sm:px-4">Event</TableHead>
+                    <TableHead className="pr-4 max-sm:hidden">Detail</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {ev.items.map((e, i) => {
+                    const alert =
+                      e.type === 'TOOL_REJECTED' ||
+                      e.type === 'PUBLICATION_CONFLICT' ||
+                      e.type === 'MODEL_FALLBACK' ||
+                      e.type.endsWith('FAILED') ||
+                      e.type === 'BUDGET_EXHAUSTED';
+                    return (
+                      <TableRow key={e.seq} id={`event-${e.seq}`}>
+                        <TableCell className="pl-4 max-sm:hidden" title={`Event sequence ${e.seq}`}>
+                          <Mono>{ev.position + i + 1}</Mono>
+                        </TableCell>
+                        <TableCell className="max-sm:hidden">
+                          <Mono>{new Date(e.createdAt).toISOString().slice(11, 19)}</Mono>
+                        </TableCell>
+                        <TableCell className="font-medium max-sm:px-4 max-sm:whitespace-normal">
+                          {alert ? (
+                            <span className="inline-flex items-center gap-1.5 text-destructive">
+                              <TriangleAlert aria-hidden="true" className="size-4" />
+                              {EVENT_TEXT[e.type] ?? e.type}
+                            </span>
+                          ) : (
+                            (EVENT_TEXT[e.type] ?? e.type)
+                          )}
+                          <span className="block text-[13px] font-normal break-words whitespace-normal text-muted-foreground sm:hidden">
+                            <span className="tabular-nums">
+                              {new Date(e.createdAt).toISOString().slice(11, 19)} UTC
+                            </span>
+                            {detail(e.type, e.payload) ? `, ` : ''}
+                            {detail(e.type, e.payload)}
+                          </span>
+                        </TableCell>
+                        <TableCell className="min-w-60 max-sm:hidden pr-4 break-words whitespace-normal">
+                          {detail(e.type, e.payload)}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+              {/* ADR-0149: the timeline in pages; a live run's new events appear after the last one. */}
+              <nav
+                aria-label="Event pages"
+                className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t px-4 py-2 text-muted-foreground"
+              >
+                <span className="tabular-nums">
+                  {ev.items.length
+                    ? `Events ${(ev.position + 1).toLocaleString('en')}–${(ev.position + ev.items.length).toLocaleString('en')} of ${evidence.eventCount.toLocaleString('en')}`
+                    : evidence.eventCount
+                      ? `No events after this point (${evidence.eventCount.toLocaleString('en')} recorded)`
+                      : 'No events recorded yet'}
+                </span>
+                {ev.previous !== null && <Link href={pageHref(ev.previous)}>Earlier events</Link>}
+                {ev.hasMore && <Link href={pageHref(ev.next)}>Later events</Link>}
+                {!ev.items.length && after >= 0 && <Link href={pageHref(-1)}>First events</Link>}
+              </nav>
+            </Section>
+          </div>
+        </div>
+        {paneRuns.length > 0 && (
+          <ListPane
+            label={`Runs on ${run.taskTitle}`}
+            title="Runs on this task"
+            href={`/t/${tenantId}/task/${run.taskId}?tab=runs`}
+            count={paneRuns.length}
+            currentId={run.id}
+            groups={[
+              {
+                name: run.taskTitle,
+                items: paneRuns.map((r) => ({
+                  id: r.id,
+                  href: `/t/${tenantId}/run/${r.id}`,
+                  title: `${r.agentName}, ${when(r.createdAt)}`,
+                  state: r.state,
+                  right: elapsed(r.createdAt),
+                })),
+              },
+            ]}
           />
         )}
-        <RunReviews
-          tenantId={tenantId}
-          run={run}
-          companyId={project.ok ? project.data.companyId : null}
-          write={write}
-        />
-
-        {/* ADR-0199: a person proposes a summary citing what this run received. */}
-        {write && run.state !== 'queued' && run.state !== 'running' && (
-          <Section id="reflection-h" title="Summary for shared knowledge" className="md:col-span-2">
-            <div className="flex flex-wrap items-center gap-3 px-4 py-3">
-              <p className="m-0 flex-1 text-muted-foreground">
-                Propose what this run learned. The proposal cites the knowledge the run received and
-                becomes shared knowledge only when someone promotes it.
-              </p>
-              <ProposeReflection tenantId={tenantId} runId={run.id} idempotencyKey={randomUUID()} />
-            </div>
-          </Section>
-        )}
-
-        <Section id="events-h" title="What happened" className="md:col-span-2">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="pl-4 max-sm:hidden">#</TableHead>
-                <TableHead className="max-sm:hidden">Time (UTC)</TableHead>
-                <TableHead className="max-sm:px-4">Event</TableHead>
-                <TableHead className="pr-4 max-sm:hidden">Detail</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {ev.items.map((e, i) => {
-                const alert =
-                  e.type === 'TOOL_REJECTED' ||
-                  e.type === 'PUBLICATION_CONFLICT' ||
-                  e.type === 'MODEL_FALLBACK' ||
-                  e.type.endsWith('FAILED') ||
-                  e.type === 'BUDGET_EXHAUSTED';
-                return (
-                  <TableRow key={e.seq} id={`event-${e.seq}`}>
-                    <TableCell className="pl-4 max-sm:hidden" title={`Event sequence ${e.seq}`}>
-                      <Mono>{ev.position + i + 1}</Mono>
-                    </TableCell>
-                    <TableCell className="max-sm:hidden">
-                      <Mono>{new Date(e.createdAt).toISOString().slice(11, 19)}</Mono>
-                    </TableCell>
-                    <TableCell className="font-medium max-sm:px-4 max-sm:whitespace-normal">
-                      {alert ? (
-                        <span className="inline-flex items-center gap-1.5 text-destructive">
-                          <TriangleAlert aria-hidden="true" className="size-4" />
-                          {EVENT_TEXT[e.type] ?? e.type}
-                        </span>
-                      ) : (
-                        (EVENT_TEXT[e.type] ?? e.type)
-                      )}
-                      <span className="block text-[13px] font-normal break-words whitespace-normal text-muted-foreground sm:hidden">
-                        <span className="tabular-nums">
-                          {new Date(e.createdAt).toISOString().slice(11, 19)} UTC
-                        </span>
-                        {detail(e.type, e.payload) ? ` · ` : ''}
-                        {detail(e.type, e.payload)}
-                      </span>
-                    </TableCell>
-                    <TableCell className="min-w-60 max-sm:hidden pr-4 break-words whitespace-normal">
-                      {detail(e.type, e.payload)}
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
-          {/* ADR-0149: the timeline in pages; a live run's new events appear after the last one. */}
-          <nav
-            aria-label="Event pages"
-            className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t px-4 py-2 text-muted-foreground"
-          >
-            <span className="tabular-nums">
-              {ev.items.length
-                ? `Events ${(ev.position + 1).toLocaleString('en')}–${(ev.position + ev.items.length).toLocaleString('en')} of ${evidence.eventCount.toLocaleString('en')}`
-                : evidence.eventCount
-                  ? `No events after this point (${evidence.eventCount.toLocaleString('en')} recorded)`
-                  : 'No events recorded yet'}
-            </span>
-            {ev.previous !== null && <Link href={pageHref(ev.previous)}>Earlier events</Link>}
-            {ev.hasMore && <Link href={pageHref(ev.next)}>Later events</Link>}
-            {!ev.items.length && after >= 0 && <Link href={pageHref(-1)}>First events</Link>}
-          </nav>
-        </Section>
       </div>
     </>
   );

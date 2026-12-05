@@ -125,7 +125,10 @@ export default async function SignalPage({
       )}
 
       {write && open && !s.applicationId && (
-        <section aria-labelledby="triage-h" className="mb-5 grid gap-3 rounded-lg border p-4">
+        <section
+          aria-labelledby="triage-h"
+          className="mb-5 grid gap-3 border-l-2 border-border-strong py-1 pl-4"
+        >
           <h2 id="triage-h" className="m-0 text-sm font-medium">
             Triage
           </h2>

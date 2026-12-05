@@ -387,8 +387,9 @@ export async function VersionLifecycle({
                           <span className="block text-muted-foreground">
                             {m.completion.outcome === 'migrated'
                               ? `Now on ${m.completion.replacementSemanticVersion ?? 'Unknown'}`
-                              : 'No longer uses this interface'}{' '}
-                            · {m.completion.evidenceOrigin}
+                              : 'No longer uses this interface'}
+                            {', '}
+                            {m.completion.evidenceOrigin}
                             {m.completion.evidenceArtifactUri && (
                               <>
                                 {' '}

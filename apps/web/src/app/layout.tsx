@@ -1,21 +1,21 @@
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
-import { Atkinson_Hyperlegible_Mono, Host_Grotesk } from 'next/font/google';
+import { Geist, Geist_Mono } from 'next/font/google';
 import { Toaster } from '@/components/ui/sonner';
 import './globals.css';
 
-// Console identity (ADR-0212): Host Grotesk for what people read, Atkinson Hyperlegible Mono for
-// what the system wrote. Both SIL Open Font License 1.1.
-const host = Host_Grotesk({
+// Panes identity (ADR-0213): Geist for everything people read, Geist Mono for what the system
+// wrote. Both SIL Open Font License 1.1.
+const geist = Geist({
   subsets: ['latin'],
-  weight: ['400', '500'],
-  variable: '--font-host',
+  weight: ['400', '500', '600'],
+  variable: '--font-geist',
   display: 'swap',
 });
-const mono = Atkinson_Hyperlegible_Mono({
+const mono = Geist_Mono({
   subsets: ['latin'],
   weight: ['400', '500'],
-  variable: '--font-atkinson-mono',
+  variable: '--font-geist-mono',
   display: 'swap',
 });
 
@@ -29,7 +29,7 @@ export const viewport: Viewport = { colorScheme: 'light dark' };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" className={`${host.variable} ${mono.variable}`}>
+    <html lang="en" className={`${geist.variable} ${mono.variable}`}>
       <body>
         <a className="skip-link" href="#main">
           Skip to content

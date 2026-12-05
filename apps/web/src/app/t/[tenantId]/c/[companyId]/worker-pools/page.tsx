@@ -311,7 +311,7 @@ export default async function WorkerPools({
                       'No run'
                     )}
                     <span className="block text-muted-foreground sm:hidden">
-                      {pool} · queued <span className="tabular-nums">{when(job.queuedAt)}</span>
+                      {pool}, queued <span className="tabular-nums">{when(job.queuedAt)}</span>
                     </span>
                   </TableCell>
                   <TableCell className="whitespace-normal">

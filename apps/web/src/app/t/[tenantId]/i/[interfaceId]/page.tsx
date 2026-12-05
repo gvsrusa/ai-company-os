@@ -299,7 +299,7 @@ export default async function InterfaceRecord({
                       <TableCell className="pl-4 font-medium">
                         <Mono>{v.semanticVersion}</Mono>
                         <span className="block text-[13px] font-normal text-muted-foreground sm:hidden max-sm:whitespace-normal">
-                          {v.environments.map(label).join(', ') || 'No environment'} · published{' '}
+                          {v.environments.map(label).join(', ') || 'No environment'}, published{' '}
                           {when(v.publishedAt)}
                         </span>
                       </TableCell>

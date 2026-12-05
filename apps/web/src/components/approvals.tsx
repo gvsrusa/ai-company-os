@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { ListPane } from '@/components/list-pane';
 import { Paged } from './paged';
 import type { z } from 'zod';
 import type { ApprovalList } from '@aicos/contracts';
@@ -79,7 +80,7 @@ export function Waiting({
                 </span>
                 <span className="[overflow-wrap:anywhere]">{a.title}</span>
                 <span className="text-[13px] text-muted-foreground max-sm:col-span-2">
-                  {company ? `${company} · ` : ''}waiting {elapsed(a.requestedAt)}
+                  {company ? `${company}, ` : ''}waiting {elapsed(a.requestedAt)}
                 </span>
                 <Link
                   data-slot="button"
@@ -99,9 +100,8 @@ export function Waiting({
 }
 
 /**
- * The approval queue beside an open record (ADR-0212): every pending decision, the open one
- * marked. Wide screens only; below 960px the record takes the full width and the list is one
- * link away.
+ * The approval queue beside an open record (Panes, ADR-0213): every pending decision grouped by
+ * kind, the open one marked. Wide screens only; narrower, the breadcrumb leads back to the list.
  */
 export function ApprovalQueue({
   tenantId,
@@ -112,49 +112,27 @@ export function ApprovalQueue({
   items: Approval[];
   currentId: string;
 }) {
+  const kinds = [...new Set(items.map(approvalKind))];
   return (
-    <nav
-      aria-label="Approval queue"
-      className="hidden self-start overflow-hidden rounded-lg border bg-muted min-[960px]:block"
-    >
-      <div className="flex items-baseline justify-between px-4 py-3">
-        <h2 className="m-0 text-sm leading-5 font-medium">
-          <Link href={`/t/${tenantId}/approvals`} className="text-foreground no-underline">
-            Pending approvals
-          </Link>
-        </h2>
-        <span className="font-mono text-xs text-muted-foreground tabular-nums">{items.length}</span>
-      </div>
-      {items.length === 0 ? (
-        <p className="m-0 border-t px-4 py-3 text-sm text-muted-foreground">Nothing is pending.</p>
-      ) : (
-        <ul className="m-0 list-none p-0">
-          {items.map((a) => {
-            const here = a.id === currentId;
-            return (
-              <li key={a.id} className="border-t">
-                <Link
-                  href={approvalHref(tenantId, a)}
-                  aria-current={here ? 'page' : undefined}
-                  className={`grid gap-1.5 px-4 py-2.5 text-sm no-underline transition-colors hover:bg-card ${here ? 'bg-card text-foreground shadow-[inset_2px_0_0_var(--primary)]' : 'text-muted-foreground hover:text-foreground'}`}
-                >
-                  <span className="font-medium text-foreground [overflow-wrap:anywhere]">
-                    {a.title}
-                  </span>
-                  <span className="flex items-center justify-between gap-2 text-xs">
-                    <span
-                      className={`rounded-[4px] px-1.5 py-0.5 ${a.kind === 'change_proposal' ? 'bg-info-soft text-info' : 'bg-person-soft text-person'}`}
-                    >
-                      {approvalKind(a)}
-                    </span>
-                    <span className="font-mono tabular-nums">{elapsed(a.requestedAt)}</span>
-                  </span>
-                </Link>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </nav>
+    <ListPane
+      label="Approval queue"
+      title="Pending approvals"
+      href={`/t/${tenantId}/approvals`}
+      count={items.length}
+      currentId={currentId}
+      groups={kinds.map((k) => ({
+        name: k,
+        items: items
+          .filter((a) => approvalKind(a) === k)
+          .map((a) => ({
+            id: a.id,
+            href: approvalHref(tenantId, a),
+            title: a.title,
+            state: 'pending',
+            right: elapsed(a.requestedAt),
+          })),
+      }))}
+      foot={items.length === 0 ? 'Nothing is pending.' : undefined}
+    />
   );
 }

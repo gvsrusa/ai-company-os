@@ -52,7 +52,7 @@ export default async function Home() {
                     <span className="min-w-0 flex-1">
                       <strong className="block font-medium">{m.tenantName}</strong>
                       <span className="text-xs text-muted-foreground">
-                        {label(m.role)} · {m.tenantSlug}
+                        {label(m.role)}, {m.tenantSlug}
                       </span>
                     </span>
                     <ChevronRight

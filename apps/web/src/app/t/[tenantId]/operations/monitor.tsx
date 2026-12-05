@@ -129,8 +129,9 @@ export async function MonitorSection({ tenantId }: { tenantId: string }) {
                             ? 'Paused new task runs'
                             : o.action === 'already_paused'
                               ? 'Already paused'
-                              : 'Recorded only'}{' '}
-                          · {when(o.observedAt)}
+                              : 'Recorded only'}
+                          {', '}
+                          {when(o.observedAt)}
                         </span>
                       </li>
                     ))}

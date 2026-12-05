@@ -243,7 +243,7 @@ export default async function Portfolio({
                       <TableCell className="pl-4 font-medium max-sm:whitespace-normal">
                         <Link href={`/t/${tenantId}/a/${a.id}`}>{a.name}</Link>
                         <span className="block text-[13px] whitespace-normal font-normal text-muted-foreground sm:hidden">
-                          {productName.get(a.productId) ?? 'Unknown product'} ·{' '}
+                          {productName.get(a.productId) ?? 'Unknown product'},{' '}
                           {projectName.get(a.owningProjectId) ?? 'Unknown project'}
                         </span>
                         {r && (

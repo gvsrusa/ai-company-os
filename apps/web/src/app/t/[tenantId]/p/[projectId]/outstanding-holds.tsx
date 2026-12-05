@@ -132,7 +132,7 @@ export async function OutstandingHoldsSection({
                   {b.current && <span className="text-muted-foreground"> (current)</span>}
                 </dt>
                 <dd className="tabular-nums">
-                  {usd(b.settledMicros)} settled · {usd(b.heldMicros)} held
+                  {usd(b.settledMicros)} settled, {usd(b.heldMicros)} held
                 </dd>
               </div>
             ))}
@@ -175,11 +175,12 @@ export async function OutstandingHoldsSection({
                       <span className="block text-[13px] text-muted-foreground">
                         {x.state === 'ambiguous'
                           ? 'May have been billed; kept in full'
-                          : 'Call in progress'}{' '}
-                        · {when(x.createdAt)}
+                          : 'Call in progress'}
+                        {', '}
+                        {when(x.createdAt)}
                       </span>
                       <span className="block text-[13px] text-muted-foreground sm:hidden">
-                        {monthLabel(x.month)} · {x.route}
+                        {monthLabel(x.month)}, {x.route}
                         <span className="block">{RECEIPT[x.receipt]}</span>
                       </span>
                     </TableCell>

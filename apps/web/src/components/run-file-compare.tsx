@@ -62,7 +62,7 @@ export function FileComparisonView({
         title="Versions"
         action={
           <p className="m-0 text-[13px] text-muted-foreground tabular-nums">
-            {c.version} of {c.versionCount} writes · as of sequence {c.upTo.toLocaleString('en')}
+            {c.version} of {c.versionCount} writes, as of sequence {c.upTo.toLocaleString('en')}
           </p>
         }
       >
@@ -100,7 +100,7 @@ export function FileComparisonView({
                     </span>
                   )}
                   <span className="block text-[13px] text-muted-foreground sm:hidden">
-                    <span className="tabular-nums">{when(v.recordedAt)}</span> · {sizeText(v)}
+                    <span className="tabular-nums">{when(v.recordedAt)}</span>, {sizeText(v)}
                   </span>
                   <span className="mt-1 block sm:hidden">
                     <VersionStatus v={v} eventLink={eventLink} />
@@ -132,7 +132,7 @@ export function FileComparisonView({
         action={
           c.diff && (
             <p className="m-0 text-[13px] text-muted-foreground tabular-nums">
-              {c.diff.added.toLocaleString('en')} added · {c.diff.removed.toLocaleString('en')}{' '}
+              {c.diff.added.toLocaleString('en')} added, {c.diff.removed.toLocaleString('en')}{' '}
               removed
             </p>
           )

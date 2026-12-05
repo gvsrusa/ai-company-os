@@ -93,7 +93,7 @@ export function CodingSetupPanel({
                   const to = subjectHref(base, setup.companyId, l.subject);
                   return to ? (
                     <span key={`${l.subject.type}:${l.subject.id}`}>
-                      {' · '}
+                      {', '}
                       <Link href={to}>{l.label}</Link>
                     </span>
                   ) : null;
@@ -301,7 +301,7 @@ export function CodingSetupPanel({
   if (setup.activation) {
     const a = setup.activation;
     return (
-      <details className="group mb-5 rounded-lg border">
+      <details className="group mb-5 border-l-2 border-border-strong">
         <summary className="flex min-h-11 cursor-pointer list-none flex-wrap items-center gap-x-2 px-4 py-2 [&::-webkit-details-marker]:hidden">
           <ChevronRight aria-hidden="true" className="size-4 shrink-0 group-open:rotate-90" />
           <span className="text-sm font-medium">First deliverable accepted</span>
@@ -315,7 +315,7 @@ export function CodingSetupPanel({
           <Link href={`${base}/task/${a.taskId}`}>Open “{a.taskTitle}”</Link>
           {a.runId && (
             <>
-              {' · '}
+              {', '}
               <Link href={`${base}/run/${a.runId}`}>Open the accepted run</Link>
             </>
           )}

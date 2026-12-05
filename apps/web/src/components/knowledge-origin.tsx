@@ -40,7 +40,7 @@ export async function KnowledgeOriginSection({
             </Link>
             <span className="block text-[13px] text-muted-foreground">
               accepted <span className="tabular-nums">{when(o.acceptance.acceptedAt)}</span>{' '}
-              (version {o.acceptance.taskVersion}) · now{' '}
+              (version {o.acceptance.taskVersion}), now{' '}
               <StatusBadge status={o.acceptance.task.state} />
             </span>
           </dd>
@@ -66,7 +66,7 @@ export async function KnowledgeOriginSection({
                   )}
                 </>
               )}
-              {o.stillCurrent ? '' : ' · corrected again since this task was created'}
+              {o.stillCurrent ? '' : ', corrected again since this task was created'}
             </span>
           </dd>
         </div>

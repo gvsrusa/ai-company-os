@@ -95,8 +95,8 @@ export function DeliveryCostSection({
                   <span className="block text-[13px] text-muted-foreground">{i.companyName}</span>
                   <span className="mt-1 block text-[13px] text-muted-foreground tabular-nums sm:hidden">
                     Known {usd(i.knownCostMicros)}
-                    {i.withoutRuns > 0 && ` · ${n(i.withoutRuns)} without runs`}
-                    {i.runsWithoutCost > 0 && ` · ${n(i.runsWithoutCost)} runs not accounted`}
+                    {i.withoutRuns > 0 && `, ${n(i.withoutRuns)} without runs`}
+                    {i.runsWithoutCost > 0 && `, ${n(i.runsWithoutCost)} runs not accounted`}
                   </span>
                 </TableCell>
                 <TableCell className={num}>{n(i.accepted)}</TableCell>
@@ -113,13 +113,12 @@ export function DeliveryCostSection({
       )}
       {cost.items.length > 0 && (
         <p className="m-0 border-t px-4 py-2 text-muted-foreground tabular-nums">
-          {n(cost.totals.accepted)} accepted · known cost {usd(cost.totals.knownCostMicros)} ·
-          average{' '}
+          {n(cost.totals.accepted)} accepted, known cost {usd(cost.totals.knownCostMicros)}, average{' '}
           {cost.totals.averageCostMicros === null
             ? 'not available'
             : `${usd(cost.totals.averageCostMicros)} over ${n(cost.totals.fullyPriced)} fully priced`}
           {cost.totals.unresolvedExposureMicros > 0 &&
-            ` · ${usd(cost.totals.unresolvedExposureMicros)} unresolved`}
+            `, ${usd(cost.totals.unresolvedExposureMicros)} unresolved`}
         </p>
       )}
       {drill && (
@@ -150,10 +149,10 @@ export function DeliveryCostSection({
                       {!x.fullyPriced && (
                         <span className="text-muted-foreground">
                           {x.attempts.length === 0
-                            ? ' · no runs'
-                            : ` · ${n(x.runsWithoutCost)} not accounted`}
+                            ? ', no runs'
+                            : `, ${n(x.runsWithoutCost)} not accounted`}
                           {x.unresolvedExposureMicros > 0 &&
-                            ` · ${usd(x.unresolvedExposureMicros)} unresolved`}
+                            `, ${usd(x.unresolvedExposureMicros)} unresolved`}
                         </span>
                       )}
                     </span>
@@ -178,7 +177,7 @@ export function DeliveryCostSection({
                             )}
                           </span>
                           <span className="text-muted-foreground">
-                            {SOURCE[a.costSource]} · {when(a.createdAt)}
+                            {SOURCE[a.costSource]}, {when(a.createdAt)}
                           </span>
                           {a.unresolvedCalls > 0 && (
                             <span className="basis-full text-muted-foreground">

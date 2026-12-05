@@ -78,7 +78,6 @@ export async function TaskCoordinatorSection({
                 submit="Take responsibility"
                 pending="Saving…"
                 secondary={Boolean(c.coordinator)}
-                compact
                 fields={[{ kind: 'hidden', name: 'coordinatorId', value: meId }]}
               />
             )}

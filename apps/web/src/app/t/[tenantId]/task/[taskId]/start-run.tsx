@@ -668,15 +668,16 @@ function AttemptOption({
           Run <code>{a.runId.slice(0, 8)}</code> by {a.agentName}
           {a.latest ? ' (latest)' : ''}{' '}
           <span className="text-muted-foreground tabular-nums">
-            · {TERMINAL_TEXT[a.terminalType ?? ''] ?? (a.endedAt ? 'ended' : 'started')}{' '}
+            {', '}
+            {TERMINAL_TEXT[a.terminalType ?? ''] ?? (a.endedAt ? 'ended' : 'started')}{' '}
             {ago(a.endedAt ?? a.createdAt)}
           </span>
         </label>
         <span id={`${id}-detail`} className="text-[13px] [overflow-wrap:anywhere]">
           {a.eligible ? (
             <span className="text-muted-foreground">
-              Base <code>{shortSha(a.baseSha)}</code> · {a.fileCount}{' '}
-              {a.fileCount === 1 ? 'file' : 'files'}, {kb(a.totalBytes)} · Last test:{' '}
+              Base <code>{shortSha(a.baseSha)}</code>, {a.fileCount}{' '}
+              {a.fileCount === 1 ? 'file' : 'files'}, {kb(a.totalBytes)}, Last test:{' '}
               {t ? (t.outcome ? outcomeText(t.outcome) : 'no result') : 'none recorded'}
             </span>
           ) : (

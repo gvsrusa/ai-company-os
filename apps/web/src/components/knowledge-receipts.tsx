@@ -166,9 +166,9 @@ export async function KnowledgeReceivedSection({
                       <KindBadge kind={r.item.kind} />
                     </span>
                     <span className="block text-[13px] text-muted-foreground sm:hidden">
-                      {call(r.eventSeq, 'search')}, result {r.position} ·{' '}
+                      {call(r.eventSeq, 'search')}, result {r.position},{' '}
                       {r.atRetrieval.status === 'stale' ? 'stale' : 'current'} when retrieved
-                      {r.atRetrieval.expired && ', past valid-until'} · now{' '}
+                      {r.atRetrieval.expired && ', past valid-until'}, now{' '}
                       {(NOW[r.item.status] ?? r.item.status).toLowerCase()}
                     </span>
                   </TableCell>
@@ -268,8 +268,8 @@ export async function KnowledgeRunsSection({
                     <span className="block text-[13px] text-muted-foreground">
                       by {r.agentName}
                       <span className="sm:hidden">
-                        {' '}
-                        · {r.state} · {r.receipts === 1 ? 'once' : `${r.receipts} times`}, last{' '}
+                        {', '}
+                        {r.state}, {r.receipts === 1 ? 'once' : `${r.receipts} times`}, last{' '}
                         {when(r.lastReceivedAt)}
                       </span>
                     </span>
@@ -415,10 +415,9 @@ export async function AcceptedWorkSection({
                     </Link>
                     <span className="block text-[13px] text-muted-foreground">
                       accepted <span className="tabular-nums">{when(r.acceptance.acceptedAt)}</span>{' '}
-                      (version {r.acceptance.taskVersion}) · now {r.task.state.replace(/_/g, ' ')}
+                      (version {r.acceptance.taskVersion}), now {r.task.state.replace(/_/g, ' ')}
                       <span className="sm:hidden">
-                        {' '}
-                        ·{' '}
+                        {', '}
                         <Link href={runHref(r.run.id, r.lastRetrieval.place)}>
                           reviewed run by {r.run.agentName}
                         </Link>{' '}

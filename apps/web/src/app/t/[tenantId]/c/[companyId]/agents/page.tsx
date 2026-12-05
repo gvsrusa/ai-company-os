@@ -326,7 +326,7 @@ export default async function Agents({
                     <TableCell className="pl-4 font-medium max-sm:whitespace-normal">
                       {a.name}
                       <span className="block text-[13px] whitespace-normal font-normal text-muted-foreground sm:hidden">
-                        {a.roleTitle} · {a.allowedTools.length}{' '}
+                        {a.roleTitle}, {a.allowedTools.length}{' '}
                         {a.allowedTools.length === 1 ? 'tool' : 'tools'}
                       </span>
                     </TableCell>
@@ -369,7 +369,7 @@ export default async function Agents({
                             title={`Edit ${a.name}`}
                             description={
                               <>
-                                {a.roleTitle} · <Mono>v{a.version}</Mono>. Each change makes a new
+                                {a.roleTitle}, <Mono>v{a.version}</Mono>. Each change makes a new
                                 version; runs already started keep the version they began with.
                               </>
                             }
@@ -668,7 +668,7 @@ export default async function Agents({
                         </span>
                       )}
                       <span className="block text-[13px] whitespace-normal font-normal text-muted-foreground sm:hidden">
-                        {APPROVER[p.approverRole] ?? p.approverRole} · {p.expiresAfterHours} hours ·{' '}
+                        {APPROVER[p.approverRole] ?? p.approverRole}, {p.expiresAfterHours} hours,{' '}
                         {p.isDefault ? 'Default' : `Version ${p.version}`}
                       </span>
                     </TableCell>
@@ -880,9 +880,9 @@ export default async function Agents({
                       <TableCell className="pl-4 max-sm:whitespace-normal">
                         <Mono>{e.alias}</Mono>
                         <span className="block text-[13px] whitespace-normal break-all text-muted-foreground sm:hidden">
-                          {e.baseUrl} · {usd(e.pricePer1kPromptMicros)} /{' '}
+                          {e.baseUrl}, {usd(e.pricePer1kPromptMicros)} /{' '}
                           {usd(e.pricePer1kCompletionMicros)} per 1k tokens
-                          {e.storeCompletions ? ' · completions stored by the provider' : ''}
+                          {e.storeCompletions ? ', completions stored by the provider' : ''}
                         </span>
                       </TableCell>
                       <TableCell className="max-sm:hidden">

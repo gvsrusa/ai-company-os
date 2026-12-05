@@ -137,7 +137,7 @@ export async function QuarantineSection({
               {v.exposedRuns.map((e) => (
                 <li key={e.runId} className="flex flex-wrap items-center gap-2 py-2">
                   <Link href={`/t/${tenantId}/run/${e.runId}`}>
-                    {e.taskTitle ?? 'Run'} · {e.agentName}
+                    {e.taskTitle ?? 'Run'}, {e.agentName}
                   </Link>
                   <span className="text-sm text-muted-foreground">
                     last received {when(e.lastReceivedAt)}
