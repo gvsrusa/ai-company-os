@@ -1,4 +1,4 @@
-/* Hallmark · shape: app screen · genre: modern-minimal · theme: Panes (founder-chosen direction A, docs/design/v6) · redesign: full · nav: left sidebar 224px · signature: the list beside the record, the open item marked · states: pending, running, failed, executed · axes: light+dark/grotesk-sans/neutral+lime · posture: restrained */
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: Panes (founder-chosen direction A) · redesign: full · nav: left sidebar 224px · signature: the list beside the record, the open item marked · states: pending, running, failed, executed · axes: light+dark/grotesk-sans/neutral+lime · posture: restrained */
 /* Hallmark · pre-emit critique: P4 H4 E4 S4 R4 V4 · weakest: H, long legacy pages still stack sections; structure comes from hairlines and type, not boxes */
 /* Enterprise UI on shadcn/ui (ADR-0049), Panes identity (ADR-0213).
    Layer order: Tailwind's reset < the pre-Tailwind stylesheet ("legacy") < shadcn/ui components
@@ -9,7 +9,7 @@
 @import 'tailwindcss' source('..');
 @import 'tw-animate-css';
 
-/* Panes identity (docs/design/v6/README.md, ADR-0213): structure from panes, type and space, not
+/* Panes identity: structure from panes, type and space, not
    boxes. Near-black neutrals; one lime accent for the primary action, focus and selection only.
    Red, amber and green are state text. Dark follows the system. Contrast: ADR-0213. */
 :root {
@@ -90,6 +90,12 @@
   --hover: #ececee;
   --kbd: #ffffff;
   --scrim: rgb(11 11 12 / 0.5);
+  /* Canvas map (ADR-0215): the ground, its dot grid, nodes and connectors. Connectors are 3:1
+     against the ground; selection uses --accent-mark, status the state colours above. */
+  --canvas: #f3f3f4;
+  --canvas-dot: #c6c6cc;
+  --canvas-node: #ffffff;
+  --canvas-edge: #84848c;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -130,6 +136,10 @@
     --hover: #1b1b1d;
     --kbd: #1b1b1d;
     --scrim: rgb(0 0 0 / 0.6);
+    --canvas: #09090a;
+    --canvas-dot: #2c2c31;
+    --canvas-node: #161618;
+    --canvas-edge: #74747b;
   }
 }
 /* Increase Contrast (unlayered, so it beats the token blocks above): stronger separators and secondary text in both appearances. */
@@ -461,7 +471,7 @@
     background: transparent;
   }
 
-  /* Workbench (docs/design/visual-refresh.md, Direction B): sidebar + one content surface, no
+  /* Workbench: sidebar + one content surface, no
    top bar. */
   .workbench {
     display: grid;
@@ -1613,7 +1623,7 @@
     }
   }
 
-  /* ---------- Visual refresh, Direction B (docs/design/visual-refresh.md) ---------- */
+  /* ---------- Visual refresh, Direction B ---------- */
 
   /* Sidebar parts */
   .rail-body {
@@ -1963,7 +1973,7 @@
     outline: none;
   }
 
-  /* Ledger shell (docs/design/enterprise-ui.md): the sidebar sits on the canvas, the content is
+  /* Ledger shell: the sidebar sits on the canvas, the content is
      one bordered surface, and a page's breadcrumb is the strip along its top. These override the
      Direction B rules above. */
   .rail {
@@ -2299,7 +2309,7 @@
   }
 } /* end @layer legacy */
 
-/* Panes (ADR-0213, docs/design/v6/a-panes/): structure from panes, type and space. No section
+/* Panes (ADR-0213): structure from panes, type and space. No section
    boxes: a quiet nav pane, a full-height content pane, hairlines between rows only. */
 @layer components {
   body {
@@ -2827,7 +2837,7 @@
       inset: auto 0 0 0;
       z-index: 30;
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-columns: repeat(4, minmax(0, 1fr));
       padding-bottom: env(safe-area-inset-bottom);
       background: var(--sidebar);
       border-top: 1px solid var(--border);
@@ -2901,6 +2911,1055 @@
     .pane-split .inbox .inbox-row[data-open] .inbox-title {
       font-size: 1.0625rem;
       font-weight: 600;
+    }
+  }
+}
+
+/* Inline review (ADR-0214): the criteria and what was produced side by side, the decision under
+   them; the chosen form opens below its buttons, which stay put, so the choice and its form read
+   as one. Motion only says "this opened from here" and "this just appeared". */
+@layer components {
+  .review-check {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem 2rem;
+    padding-top: 0.25rem;
+  }
+  @media (min-width: 768px) {
+    .review-check {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  .review-check > .basis-full {
+    grid-column: 1 / -1;
+  }
+  .decide-form:not([hidden]) {
+    max-width: 40rem;
+    margin-top: 1rem;
+    padding-left: 1rem;
+    border-left: 2px solid var(--accent-mark);
+    animation: decide-open 180ms cubic-bezier(0.2, 0, 0, 1);
+  }
+  .next-review {
+    margin: 0 0 1.25rem;
+    padding-left: 1rem;
+    border-left: 2px solid var(--success);
+    animation: decide-open 220ms cubic-bezier(0.2, 0, 0, 1);
+  }
+  @keyframes decide-open {
+    from {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .decide-form:not([hidden]),
+    .next-review {
+      animation: none;
+    }
+  }
+}
+
+/* Canvas map (ADR-0215, docs/design/canvas-map.md): the company as a map beside the selected
+   node's details. The map fills the content surface; the inspector is a right panel from
+   1024 px and a bottom sheet below. Motion is the camera's glide and the sheet (transform only),
+   removed under reduced motion. */
+@layer components {
+  .main:has(.cmap) {
+    padding: 0;
+    overflow: hidden;
+  }
+  .main:has(.cmap) .main-inner {
+    max-width: none;
+    margin: 0;
+  }
+  .main:has(.cmap) .crumbs {
+    margin-bottom: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  @media (min-width: 1024px) {
+    /* Clear the sidebar toggle that sits at the strip's left edge. */
+    .main:has(.cmap) .crumbs {
+      padding-left: 3.25rem;
+    }
+  }
+  .cmap {
+    --cmap-ins: clamp(25rem, 30vw, 27.5rem);
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) var(--cmap-ins);
+    height: calc(100dvh - 3rem - 1px);
+    overflow: clip;
+    background: var(--canvas);
+    overflow-wrap: normal;
+  }
+  .cmap-stage {
+    position: relative;
+    display: flex;
+    min-width: 0;
+    overflow: clip;
+  }
+  .cmap-viewport {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    overflow: clip;
+    cursor: grab;
+    touch-action: none;
+    background: var(--canvas);
+  }
+  .cmap-viewport[data-dragging] {
+    cursor: grabbing;
+  }
+  /* The camera: world point (--cx, --cy) lands on the anchor (the free area's centre), at --s. */
+  .cmap-world {
+    position: absolute;
+    left: 50%;
+    top: var(--cmap-oy, 50%);
+    transform-origin: 0 0;
+    transform: translate(calc(var(--cx) * var(--s) * -1px), calc(var(--cy) * var(--s) * -1px))
+      scale(var(--s));
+  }
+  .cmap-world::before {
+    content: '';
+    position: absolute;
+    inset: -3000px;
+    background-image: radial-gradient(var(--canvas-dot) 1.1px, transparent 1.5px);
+    background-size: 22px 22px;
+    pointer-events: none;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .cmap-world[data-glide] {
+      transition: transform 350ms cubic-bezier(0.2, 0.7, 0.2, 1);
+    }
+  }
+
+  /* Connectors: holds and works-on solid, waits-on dashed with an arrow at what is waited on. */
+  .cmap-edges {
+    position: absolute;
+    inset: 0;
+    overflow: visible;
+    pointer-events: none;
+  }
+  .cmap-edges path {
+    fill: none;
+    stroke: var(--canvas-edge);
+    stroke-width: 1.6;
+  }
+  .cmap-edges path[data-kind='waits'] {
+    stroke-dasharray: 6 5;
+  }
+  .cmap-edges path[data-hot] {
+    stroke: var(--accent-mark);
+    stroke-width: 2.6;
+  }
+  .cmap-edges .cmap-ah {
+    fill: var(--canvas-edge);
+    stroke: none;
+  }
+  .cmap-edges .cmap-ah[data-hot] {
+    fill: var(--accent-mark);
+  }
+  .cmap-edges text {
+    font:
+      500 13px var(--font-geist),
+      system-ui,
+      sans-serif;
+    fill: var(--muted-foreground);
+    paint-order: stroke;
+    stroke: var(--canvas);
+    stroke-width: 5px;
+    stroke-linejoin: round;
+  }
+  .cmap-edges text[data-hot] {
+    fill: var(--foreground);
+    font-weight: 600;
+  }
+
+  /* Frames group nodes; a selectable frame's label is its link. */
+  .cmap-frame {
+    position: absolute;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    background: color-mix(in srgb, var(--background) 45%, transparent);
+  }
+  .cmap-frame[data-sel] {
+    border-color: var(--accent-mark);
+    background: color-mix(in srgb, var(--select) 60%, transparent);
+  }
+  .cmap-frame-label {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    /* 30 px, so it stays 24 px tall at a phone's 80 % zoom. */
+    height: 1.875rem;
+    padding: 0 0.375rem 0 0.125rem;
+    border-radius: var(--radius);
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--foreground);
+    white-space: nowrap;
+    text-decoration: none;
+  }
+  .cmap-frame-label span {
+    font-weight: 400;
+    color: var(--muted-foreground);
+  }
+  .cmap-frame-label svg {
+    width: 14px;
+    height: 14px;
+    color: var(--muted-foreground);
+  }
+  a.cmap-frame-label:hover {
+    background: var(--hover);
+    text-decoration: underline;
+  }
+  .cmap-lane {
+    position: absolute;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+  }
+
+  /* Nodes: real links (selectable), plain notes, and links to other pages (dashed). */
+  .cmap-node {
+    position: absolute;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 10px 12px;
+    overflow: hidden;
+    background: var(--canvas-node);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    color: var(--foreground);
+    text-decoration: none;
+    line-height: 1.35;
+  }
+  a.cmap-node:hover {
+    border-color: var(--foreground);
+  }
+  a.cmap-node:focus-visible,
+  .cmap-frame-label:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 3px;
+  }
+  .cmap-node[data-tone='fail'] {
+    border: 2px solid var(--destructive);
+  }
+  .cmap-node[data-tone='wait'] {
+    border: 2px solid var(--person);
+  }
+  .cmap-node[data-kind='note'],
+  .cmap-node[data-kind='link'] {
+    background: transparent;
+    border: 1.5px dashed var(--border-strong);
+  }
+  .cmap-node[data-kind='link'] {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.5rem;
+    font-weight: 500;
+  }
+  .cmap-node[data-kind='link'] svg {
+    width: 16px;
+    height: 16px;
+    flex: none;
+  }
+  .cmap-node[data-kind='link'] .cmap-t {
+    font-size: 14px;
+    font-weight: 500;
+  }
+  .cmap-node[data-copies] {
+    overflow: visible;
+    box-shadow:
+      4px 4px 0 -1px var(--canvas-node),
+      4px 4px 0 0 var(--border-strong);
+  }
+  .cmap-node[data-kind='task'] .cmap-t:where(:not(:only-child)) {
+    font-size: 15px;
+  }
+  .cmap-kind {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .cmap-kind svg {
+    width: 14px;
+    height: 14px;
+    flex: none;
+  }
+  .cmap-t {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    overflow: hidden;
+    font-size: 15.5px;
+    font-weight: 600;
+    line-height: 21px;
+  }
+  .cmap-node[data-kind='task'] .cmap-t {
+    font-size: 15px;
+  }
+  .cmap-meta {
+    font:
+      13px/19px var(--font-geist-mono),
+      ui-monospace,
+      monospace;
+    color: var(--muted-foreground);
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
+  .cmap-s {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    font-size: 13.5px;
+    line-height: 18px;
+    color: var(--muted-foreground);
+  }
+  .cmap-st {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 21px;
+    color: var(--muted-foreground);
+  }
+  .cmap-st svg {
+    width: 14px;
+    height: 14px;
+    flex: none;
+  }
+  .cmap-st[data-tone='fail'] {
+    color: var(--destructive);
+  }
+  .cmap-st[data-tone='wait'] {
+    color: var(--person);
+  }
+  .cmap-st[data-tone='ok'] {
+    color: var(--success);
+  }
+  .cmap-st[data-tone='idle'] {
+    color: var(--foreground);
+  }
+  /* The selection ring sits in the world, so it moves and scales with the camera. */
+  .cmap-ring {
+    position: absolute;
+    border: 2px solid var(--accent-mark);
+    border-radius: 10px;
+    pointer-events: none;
+  }
+  .cmap-ring::before,
+  .cmap-ring::after {
+    content: '';
+    position: absolute;
+    width: 9px;
+    height: 9px;
+    background: var(--background);
+    border: 2px solid var(--accent-mark);
+    border-radius: 2px;
+  }
+  .cmap-ring::before {
+    left: -6px;
+    top: -6px;
+  }
+  .cmap-ring::after {
+    right: -6px;
+    bottom: -6px;
+  }
+
+  /* Floating chrome over the map: Layers button, zoom, minimap. */
+  .cmap-toolbar,
+  .cmap-zoom,
+  .cmap-minimap {
+    position: absolute;
+    z-index: 4;
+    background: var(--background);
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+  }
+  .cmap-toolbar {
+    top: 0.75rem;
+    left: 0.75rem;
+    padding: 0.25rem;
+  }
+  .cmap[data-layers='open'] .cmap-toolbar,
+  .cmap[data-layers='open'] .cmap-minimap {
+    left: calc(15rem + 0.75rem);
+  }
+  .cmap-tool,
+  .cmap-zoom button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    min-width: 2rem;
+    height: 2rem;
+    padding: 0 0.5rem;
+    border: 1px solid transparent;
+    border-radius: var(--radius);
+    background: none;
+    color: var(--foreground);
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .cmap-tool:hover,
+  .cmap-zoom button:hover {
+    background: var(--hover);
+  }
+  .cmap-tool[aria-expanded='true'] {
+    background: var(--select);
+    border-color: var(--accent-mark);
+  }
+  .cmap-tool svg,
+  .cmap-zoom svg {
+    width: 16px;
+    height: 16px;
+  }
+  .cmap-tool kbd {
+    padding: 0 0.25rem;
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    font:
+      11px/16px var(--font-geist-mono),
+      monospace;
+    color: var(--muted-foreground);
+  }
+  .cmap-zoom {
+    right: 0.75rem;
+    bottom: 0.75rem;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 0.25rem;
+  }
+  .cmap-zoom output {
+    min-width: 3rem;
+    font:
+      500 12px var(--font-geist-mono),
+      monospace;
+    text-align: center;
+  }
+  .cmap-zoom .cmap-fit {
+    border-left-color: var(--border);
+    border-radius: 0 var(--radius) var(--radius) 0;
+    font-size: 12px;
+  }
+  .cmap-minimap {
+    left: 0.75rem;
+    bottom: 0.75rem;
+    width: 13rem;
+    padding: 0.5rem;
+  }
+  .cmap-minimap svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    cursor: pointer;
+    border-radius: 4px;
+    background: var(--canvas);
+  }
+  .cmap-minimap p {
+    margin: 0.25rem 0 0;
+    font-size: 12px;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .cmap-mm-frame {
+    fill: none;
+    stroke: var(--border-strong);
+    stroke-width: 6;
+  }
+  .cmap-mm-frame[data-sel] {
+    stroke: var(--accent-mark);
+    stroke-width: 14;
+  }
+  .cmap-mm-node {
+    fill: var(--border-strong);
+    opacity: 0.55;
+  }
+  .cmap-mm-node[data-tone='fail'] {
+    fill: var(--destructive);
+    opacity: 1;
+  }
+  .cmap-mm-node[data-sel] {
+    fill: var(--accent-mark);
+    opacity: 1;
+  }
+  .cmap-mm-view {
+    fill: color-mix(in srgb, var(--accent-mark) 10%, transparent);
+    stroke: var(--accent-mark);
+    stroke-width: 10;
+  }
+
+  /* Layers: docked beside the map (it makes room) from 1024 px, a menu below. */
+  .cmap-layers {
+    flex: none;
+    width: 15rem;
+    padding: 0.75rem 0.5rem;
+    overflow: auto;
+    background: var(--background);
+    border-right: 1px solid var(--border);
+    font-size: 13px;
+  }
+  .cmap-layers[hidden] {
+    display: none;
+  }
+  .cmap-layers h2 {
+    margin: 0 0 0.5rem;
+    padding: 0 0.5rem;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .cmap-layers ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .cmap-layers ul ul {
+    margin-left: 0.9rem;
+    padding-left: 0.5rem;
+    border-left: 1px solid var(--border);
+  }
+  .cmap-layers a,
+  .cmap-layers .cmap-static {
+    display: flex;
+    min-height: 2rem;
+    align-items: center;
+    padding: 0.25rem 0.5rem;
+    border-radius: var(--radius);
+  }
+  .cmap-layers a {
+    color: var(--foreground);
+    text-decoration: none;
+  }
+  .cmap-layers a:hover {
+    background: var(--hover);
+  }
+  .cmap-layers a[aria-current] {
+    background: var(--select);
+    box-shadow: inset 3px 0 0 var(--accent-mark);
+    font-weight: 500;
+  }
+  .cmap-layers .cmap-static {
+    color: var(--muted-foreground);
+  }
+  .cmap-lt {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cmap-layers-label,
+  .cmap-hint {
+    margin: 0.75rem 0.5rem 0.25rem;
+    font-size: 12px;
+    color: var(--muted-foreground);
+  }
+  .cmap-hint kbd {
+    padding: 0 0.25rem;
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    font:
+      11px var(--font-geist-mono),
+      monospace;
+  }
+
+  /* Inspector. */
+  .cmap-inspector {
+    position: relative;
+    z-index: 5;
+    min-width: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    background: var(--background);
+    border-left: 1px solid var(--border);
+    font-size: 14px;
+    overflow-wrap: anywhere;
+  }
+  .cmap-handle {
+    display: none;
+  }
+  .cmap-ins-head {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    padding: 0.875rem 1.25rem 1rem;
+    background: var(--background);
+    border-bottom: 1px solid var(--border);
+  }
+  .cmap-ins-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    min-height: 2rem;
+  }
+  .cmap-ins-kind {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted-foreground);
+  }
+  .cmap-ins-kind svg {
+    width: 14px;
+    height: 14px;
+  }
+  .cmap-close {
+    display: grid;
+    place-items: center;
+    width: 2rem;
+    height: 2rem;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    color: var(--foreground);
+  }
+  .cmap-close:hover {
+    background: var(--hover);
+  }
+  .cmap-close svg {
+    width: 16px;
+    height: 16px;
+  }
+  .cmap-ins-head h1 {
+    margin: 0.25rem 0;
+    font-size: 1.375rem;
+    font-weight: 600;
+    line-height: 1.25;
+  }
+  .cmap-ins-sub {
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted-foreground);
+  }
+  .cmap-ins-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 0.875rem;
+  }
+  .cmap-ins-actions:empty {
+    display: none;
+  }
+  .cmap-sec {
+    padding: 1rem 1.25rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .cmap-sec:last-child {
+    border-bottom: 0;
+  }
+  .cmap-sec-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin: 0 0 0.625rem;
+  }
+  .cmap-sec h2 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .cmap-sec-head > a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 1.5rem;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--foreground);
+    text-decoration: underline;
+    text-decoration-color: var(--border-strong);
+    text-underline-offset: 3px;
+  }
+  .cmap-sec p {
+    margin: 0;
+  }
+  .cmap-sec a:not([class*='group/button']) {
+    color: inherit;
+  }
+  .cmap-count {
+    margin-left: 0.5rem;
+    padding: 0 0.3rem;
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    font:
+      500 12px var(--font-geist-mono),
+      monospace;
+    color: var(--muted-foreground);
+  }
+  .cmap-faint {
+    margin-top: 0.5rem !important;
+    font-size: 13px;
+    color: var(--faint);
+  }
+  .cmap-note {
+    display: grid;
+    gap: 0.125rem;
+    padding: 0.625rem 0.75rem;
+    border: 1.5px dashed var(--border-strong);
+    border-radius: var(--radius);
+  }
+  .cmap-note span {
+    color: var(--muted-foreground);
+  }
+  .cmap-note + .cmap-rows {
+    margin-top: 0.5rem;
+  }
+  .cmap-rows,
+  .cmap-plain,
+  .cmap-steps,
+  .cmap-needs,
+  .cmap-cards {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .cmap-rows li {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.5rem 0;
+    border-top: 1px solid var(--border);
+  }
+  .cmap-rows li:first-child {
+    border-top: 0;
+    padding-top: 0;
+  }
+  .cmap-row-l {
+    display: grid;
+    min-width: 0;
+    color: inherit;
+    text-decoration: none;
+  }
+  a.cmap-row-l b {
+    text-decoration: underline;
+    text-decoration-color: var(--border-strong);
+    text-underline-offset: 3px;
+  }
+  a.cmap-row-l:hover b {
+    text-decoration-color: var(--foreground);
+  }
+  .cmap-row-l b {
+    font-weight: 500;
+  }
+  .cmap-row-l span {
+    font-size: 13px;
+    color: var(--muted-foreground);
+  }
+  .cmap-row-r {
+    flex: none;
+    max-width: 50%;
+    text-align: right;
+  }
+  .cmap-plain li {
+    padding: 0.25rem 0 0.25rem 0.875rem;
+    border-left: 2px solid var(--border);
+  }
+  .cmap-plain li + li {
+    margin-top: 0.25rem;
+  }
+  .cmap-steps li {
+    display: grid;
+    grid-template-columns: 5rem minmax(0, 1fr);
+    gap: 0.5rem;
+    padding: 0.2rem 0;
+  }
+  .cmap-steps li > .font-mono {
+    font-size: 12px;
+    color: var(--muted-foreground);
+  }
+  .cmap-steps li:only-child,
+  .cmap-steps li:has(> a:only-child) {
+    display: block;
+  }
+  .cmap-needs li {
+    display: grid;
+    gap: 0.25rem;
+    padding-left: 0.875rem;
+    border-left: 2px solid var(--person);
+  }
+  .cmap-needs li[data-tone='fail'] {
+    border-left-color: var(--destructive);
+  }
+  .cmap-needs li[data-tone='fail'] > b {
+    color: var(--destructive);
+  }
+  .cmap-needs li + li {
+    margin-top: 1rem;
+  }
+  .cmap-needs li > a {
+    justify-self: start;
+    margin-top: 0.25rem;
+  }
+  .cmap-cards > li + li {
+    margin-top: 0.875rem;
+    padding-top: 0.875rem;
+    border-top: 1px solid var(--border);
+  }
+  .cmap-card-top {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-bottom: 0.375rem;
+    font-weight: 600;
+  }
+  .cmap-kv {
+    display: grid;
+    grid-template-columns: minmax(7rem, auto) minmax(0, 1fr);
+    gap: 0.375rem 1rem;
+    margin: 0;
+  }
+  .cmap-kv dt {
+    color: var(--muted-foreground);
+  }
+  .cmap-kv dd {
+    margin: 0;
+  }
+  .cmap-stats {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+  .cmap-stats > div {
+    display: grid;
+    padding: 0.625rem 0.75rem;
+    border-top: 1px solid var(--border);
+    border-left: 1px solid var(--border);
+  }
+  .cmap-stats > div:nth-child(-n + 3) {
+    border-top: 0;
+  }
+  .cmap-stats > div:nth-child(3n + 1) {
+    border-left: 0;
+  }
+  .cmap-stats b {
+    font:
+      600 15px var(--font-geist-mono),
+      monospace;
+    /* A number never breaks mid-figure; large ones are written compactly ("1.2M"). */
+    white-space: nowrap;
+    overflow-wrap: normal;
+  }
+  .cmap-stats span {
+    font-size: 12px;
+    color: var(--muted-foreground);
+  }
+  .cmap-bars {
+    display: grid;
+    gap: 0.375rem;
+  }
+  .cmap-bar {
+    display: grid;
+    grid-template-columns: 5.5rem minmax(0, 1fr) 2rem;
+    align-items: center;
+    gap: 0.75rem;
+  }
+  .cmap-bar b {
+    font:
+      600 13px var(--font-geist-mono),
+      monospace;
+    text-align: right;
+  }
+  .cmap-track {
+    height: 0.5rem;
+    overflow: hidden;
+    border: 1px solid var(--border-strong);
+    border-radius: 999px;
+    background: var(--muted);
+  }
+  .cmap-track i {
+    display: block;
+    height: 100%;
+    background: var(--muted-foreground);
+    transform-origin: left;
+  }
+  .cmap-bar[data-state='in_review'] .cmap-track i {
+    background: var(--person);
+  }
+  .cmap-bar[data-state='accepted'] .cmap-track i {
+    background: var(--success);
+  }
+  .cmap-bar[data-state='failed'] .cmap-track i {
+    background: var(--destructive);
+  }
+
+  /* Below 1024 px: the rail is a top bar and the tab bar sits at the bottom; the inspector is a
+     bottom sheet over the lower half (full height on request), the map's anchor moves up into
+     the visible half, and Layers is a menu under its button. */
+  @media (max-width: 1023px) {
+    .main:has(.cmap) .crumbs {
+      padding-inline: 1rem;
+    }
+    .cmap {
+      /* The top bar (3.8125rem), the breadcrumb (2.8125rem) and the tab bar (3.3125rem). */
+      --cmap-chrome: calc(9.9375rem + env(safe-area-inset-bottom));
+      --cmap-oy: 25%;
+      grid-template-columns: minmax(0, 1fr);
+      height: calc(100dvh - var(--cmap-chrome));
+    }
+    .cmap[data-sheet='map'] {
+      --cmap-oy: calc(50% - 1.375rem);
+    }
+    .cmap-inspector {
+      position: absolute;
+      inset: 0 0 0 0;
+      top: 0;
+      border-left: 0;
+      border-top: 1px solid var(--border-strong);
+      border-radius: 12px 12px 0 0;
+      transform: translateY(50%);
+      /* The lower half is off-screen while the sheet is half open; keep its end reachable, and
+         scroll a focused control into the visible half, not behind the tab bar (WCAG 2.4.11). */
+      padding-bottom: calc((100dvh - var(--cmap-chrome)) / 2);
+      scroll-padding-bottom: calc((100dvh - var(--cmap-chrome)) / 2 + 0.5rem);
+      scroll-padding-top: 2.75rem;
+    }
+    .cmap[data-sheet='full'] .cmap-inspector {
+      transform: none;
+      padding-bottom: 0;
+      scroll-padding-bottom: 0;
+    }
+    /* Map only: the sheet folds down to its handle. */
+    .cmap[data-sheet='map'] .cmap-inspector {
+      transform: translateY(calc(100% - 2.75rem));
+      overflow: hidden;
+    }
+    .cmap[data-sheet='map'] .cmap-zoom,
+    .cmap[data-sheet='map'] .cmap-minimap {
+      bottom: 3.5rem;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .cmap-inspector {
+        transition: transform 250ms cubic-bezier(0.2, 0, 0, 1);
+      }
+    }
+    .cmap-handle {
+      position: sticky;
+      top: 0;
+      z-index: 3;
+      display: flex;
+      border-bottom: 1px solid var(--border);
+      background: var(--background);
+    }
+    .cmap-handle button {
+      display: flex;
+      flex: 1;
+      min-height: 2.75rem;
+      align-items: center;
+      justify-content: center;
+      gap: 0.375rem;
+      border: 0;
+      background: none;
+      color: var(--muted-foreground);
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .cmap-handle button + button {
+      flex: 0 0 auto;
+      padding-inline: 1rem;
+      border-left: 1px solid var(--border);
+    }
+    .cmap-handle button:hover {
+      color: var(--foreground);
+    }
+    .cmap-handle button:focus-visible {
+      outline: 2px solid var(--ring);
+      outline-offset: -2px;
+    }
+    .cmap-handle svg {
+      width: 16px;
+      height: 16px;
+    }
+    .cmap-close {
+      width: 2.75rem;
+      height: 2.75rem;
+    }
+    /* In the sheet only the handle stays put: a sticky head would cover most of the half-open
+       sheet and hide the control that keyboard focus scrolls to (WCAG 2.4.11). */
+    .cmap-ins-head {
+      position: static;
+    }
+    .cmap-layers {
+      position: absolute;
+      z-index: 6;
+      top: 3.75rem;
+      left: 0.75rem;
+      width: min(18rem, calc(100% - 1.5rem));
+      max-height: calc(50% - 4.5rem);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+    }
+    .cmap[data-layers='open'] .cmap-toolbar,
+    .cmap[data-layers='open'] .cmap-minimap {
+      left: 0.75rem;
+    }
+    .cmap-zoom,
+    .cmap-minimap {
+      bottom: calc(50% + 0.75rem);
+    }
+    .cmap-tool,
+    .cmap-zoom button {
+      min-width: 2.75rem;
+      height: 2.75rem;
+    }
+    .cmap-layers a {
+      min-height: 2.75rem;
+    }
+    .cmap-tool kbd,
+    .cmap-hint {
+      display: none;
+    }
+  }
+  /* Below 1024 px the minimap shows only when the sheet is folded away (map only) and the map
+     has room: never on phones or short viewports (200 % zoom). */
+  @media (max-width: 1023px) {
+    .cmap:not([data-sheet='map']) .cmap-minimap {
+      display: none;
+    }
+  }
+  @media (max-width: 639px), (max-width: 1023px) and (max-height: 700px) {
+    .cmap-minimap {
+      display: none;
+    }
+  }
+  /* Short and narrow (a phone on its side, 200 % zoom): the zoom bar joins Layers at the top so
+     the map keeps the height between them. */
+  @media (max-width: 1023px) and (max-height: 700px) {
+    .cmap[data-sheet] .cmap-zoom {
+      top: 0.75rem;
+      right: 0.75rem;
+      bottom: auto;
+    }
+    /* The half-open sheet takes less of a short screen: 30 %, its head and first lines. */
+    .cmap[data-sheet='half'] {
+      --cmap-oy: 35%;
+    }
+    .cmap[data-sheet='half'] .cmap-inspector {
+      transform: translateY(70%);
+      padding-bottom: calc((100dvh - var(--cmap-chrome)) * 0.7);
+      scroll-padding-bottom: calc((100dvh - var(--cmap-chrome)) * 0.7 + 0.5rem);
+    }
+  }
+  @media (forced-colors: active) {
+    .cmap-ring,
+    .cmap-node[data-sel] {
+      outline: 3px solid Highlight;
     }
   }
 }

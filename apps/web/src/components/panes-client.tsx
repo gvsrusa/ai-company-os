@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect } from 'react';
-import { Activity, CircleCheck, House } from 'lucide-react';
+import { Activity, CircleCheck, House, Map as MapIcon } from 'lucide-react';
 
 const ROWS = '.list-pane .list-row, .inbox .inbox-title';
 
@@ -42,6 +42,7 @@ export function TabBar({ tenantId, waiting }: { tenantId: string; waiting: numbe
   const base = `/t/${tenantId}`;
   const tabs = [
     { href: base, text: 'Home', Icon: House, here: path === base },
+    { href: `${base}/map`, text: 'Map', Icon: MapIcon, here: path === `${base}/map` },
     {
       href: `${base}/approvals`,
       text: 'Approvals',

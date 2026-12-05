@@ -393,6 +393,7 @@ import {
   AgentCreate,
   AgentList,
   AgentRun,
+  AgentRunHistory,
   AgentUpdate,
   ExecutionPolicy,
   ExecutionPolicyUpdate,
@@ -581,6 +582,7 @@ export const API_ROUTES = [
   ['post', '/v1/companies/:companyId/agents'],
   ['get', '/v1/companies/:companyId/agents'],
   ['get', '/v1/agents/:agentId'],
+  ['get', '/v1/agents/:agentId/runs'],
   ['get', '/v1/companies/:companyId/execution-policy'],
   ['put', '/v1/companies/:companyId/execution-policy'],
   ['post', '/v1/companies/:companyId/model-endpoints'],
@@ -1755,6 +1757,9 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/agents/{agentId}': {
         get: tenantGet({ agentId: Uuid }, Agent),
         patch: tenantPatch({ agentId: Uuid }, AgentUpdate, Agent),
+      },
+      '/v1/agents/{agentId}/runs': {
+        get: tenantGet({ agentId: Uuid }, AgentRunHistory, ListQuery),
       },
       '/v1/companies/{companyId}/model-endpoints': {
         post: tenantCreate({ companyId: Uuid }, ModelEndpointCreate, ModelEndpoint),

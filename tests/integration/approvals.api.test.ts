@@ -799,6 +799,28 @@ describe('gated pull request merge', () => {
     expect(gated.every((i) => i.state === 'pending' || i.state === 'approved')).toBe(true);
   });
 
+  it('lists executed requests with who asked, approved and executed them (ADR-0216, map)', async () => {
+    const path = `/v1/companies/${p.company}/approval-requests?status=executed&limit=100`;
+    const read = async (who: 'alice@alpha.test' | 'carol@alpha.test' | 'dave@alpha.test') =>
+      ApprovalRequestList.parse((await client(native.publicUrl, who).get(path, h).expect(200)).body)
+        .items;
+    const executed = await read('alice@alpha.test');
+    expect(executed.length).toBeGreaterThan(0);
+    for (const r of executed) {
+      expect(r.status).toBe('executed');
+      expect(r.execution).not.toBeNull();
+      expect(r.decisions.some((d) => d.decision === 'approved')).toBe(true);
+    }
+    // Newest request first, as the map lists them.
+    const created = executed.map((r) => r.createdAt);
+    expect([...created].sort().reverse()).toEqual(created);
+    // Every reader of the approval center reads the same executed requests (no wider, no narrower).
+    for (const who of ['carol@alpha.test', 'dave@alpha.test'] as const)
+      expect((await read(who)).map((r) => r.id)).toEqual(executed.map((r) => r.id));
+    // Another tenant, or no membership here, is a uniform 404.
+    for (const headers of [bh, h]) await bob.get(path, headers).expect(404);
+  });
+
   it('isolates tenants with a uniform 404', async () => {
     const id = ids.req1!;
     for (const headers of [bh, h]) {

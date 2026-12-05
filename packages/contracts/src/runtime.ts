@@ -572,6 +572,55 @@ export const AgentRun = z
   })
   .strict()
   .meta({ id: 'AgentRun' });
+/** One run in an AI employee's history (ADR-0216): the project, task and what it used. */
+export const AgentRunHistoryItem = z
+  .object({
+    id: Uuid,
+    projectId: Uuid,
+    projectName: z.string(),
+    taskId: Uuid,
+    taskTitle: z.string(),
+    state: z.enum(RUN_STATES),
+    outcome: z.enum(RUN_OUTCOMES).nullable(),
+    usage: RunUsage,
+    failureReason: z.string().nullable(),
+    createdAt: Timestamp,
+    endedAt: Timestamp.nullable(),
+  })
+  .strict()
+  .meta({ id: 'AgentRunHistoryItem' });
+/**
+ * ADR-0216: `GET /v1/agents/{agentId}/runs`, the agent's runs across every project of its
+ * company, newest first (cursor paged), with totals over all of them (not only the page).
+ * `succeeded` counts runs whose outcome is `completed_unverified` (finished; nothing is accepted
+ * until a person reviews it); `failed` counts runs in state `failed`; `averageSeconds` is the
+ * mean time from queueing to the end over `ended` runs, null when none ended.
+ */
+export const AgentRunHistory = z
+  .object({
+    agentId: Uuid,
+    items: z.array(AgentRunHistoryItem),
+    nextCursor: z.string().nullable(),
+    totals: z
+      .object({
+        runs: z.number().int().min(0),
+        succeeded: z.number().int().min(0),
+        failed: z.number().int().min(0),
+        cancelled: z.number().int().min(0),
+        /** Queued or running now. */
+        live: z.number().int().min(0),
+        ended: z.number().int().min(0),
+        averageSeconds: z.number().int().min(0).nullable(),
+        promptTokens: z.number().int().min(0),
+        completionTokens: z.number().int().min(0),
+        costMicros: z.number().int().min(0),
+        /** Projects the runs belong to. */
+        projects: z.number().int().min(0),
+      })
+      .strict(),
+  })
+  .strict()
+  .meta({ id: 'AgentRunHistory' });
 export const RunStart = z
   .object({
     agentId: Uuid,

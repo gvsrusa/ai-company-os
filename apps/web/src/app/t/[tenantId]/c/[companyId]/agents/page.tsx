@@ -35,32 +35,12 @@ import { api } from '@/server/api';
 import { canManageCompanies, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
 import { Paged } from '@/components/paged';
+import { TOOLS } from '@/components/tool-labels';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
 export const metadata: Metadata = { title: 'AI employees' };
 
 export const dynamic = 'force-dynamic';
-
-const TOOLS = [
-  { value: 'catalog_search', label: 'Search the catalog (read-only)' },
-  {
-    value: 'knowledge_search',
-    label: 'Search company knowledge (read-only, never restricted items)',
-  },
-  { value: 'task_details', label: 'Read its task (read-only)' },
-  { value: 'workspace_list', label: 'List repository files (sandboxed copy)' },
-  { value: 'workspace_read', label: 'Read repository files (sandboxed copy)' },
-  {
-    value: 'workspace_write',
-    label: 'Edit repository files (sandboxed copy, published as a pull request)',
-  },
-  { value: 'run_tests', label: 'Run tests in the isolated sandbox' },
-  { value: 'submit_design_concept', label: 'Submit design concepts for review' },
-  {
-    value: 'request_pull_request_merge',
-    label: 'Ask people to approve a pull request merge (never merges itself)',
-  },
-];
 
 const DESIGN_ROLES = [
   { value: 'none', label: 'None' },

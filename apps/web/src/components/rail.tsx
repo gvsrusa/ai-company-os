@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Activity, Building2, CircleCheck, House } from 'lucide-react';
+import { Activity, Building2, CircleCheck, House, Map as MapIcon } from 'lucide-react';
 import { MORE_SECTIONS, SECTIONS } from './sections';
 
 /**
@@ -96,7 +96,7 @@ const initials = (name: string) => {
 };
 
 /**
- * Sidebar (docs/design/visual-refresh.md, Direction B): organization, workspace links with the
+ * Sidebar: organization, workspace links with the
  * approvals count, companies with the open company's sections, and the account.
  */
 export function RailNav({
@@ -140,11 +140,13 @@ export function RailNav({
       : [inCompany.name, sectionName(`${base}/c/${inCompany.id}`)].filter(Boolean).join(' › ')
     : path.startsWith(`${base}/approvals`)
       ? 'Approvals'
-      : path.startsWith(`${base}/operations`)
-        ? 'Operations'
-        : path === base
-          ? 'Home'
-          : 'Workspace';
+      : path === `${base}/map`
+        ? 'Map'
+        : path.startsWith(`${base}/operations`)
+          ? 'Operations'
+          : path === base
+            ? 'Home'
+            : 'Workspace';
   const sectionLink = (companyHref: string, [seg, text]: readonly [string, string]) => {
     const href = seg ? `${companyHref}/${seg}` : companyHref;
     return (
@@ -199,6 +201,12 @@ export function RailNav({
               <Link href={base} aria-current={page(base)}>
                 <House aria-hidden="true" />
                 Home
+              </Link>
+            </li>
+            <li>
+              <Link href={`${base}/map`} aria-current={page(`${base}/map`)}>
+                <MapIcon aria-hidden="true" />
+                Map
               </Link>
             </li>
             <li>

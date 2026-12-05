@@ -1,3 +1,4 @@
+pub mod agent_runs;
 pub mod approvals;
 pub mod artifacts;
 pub mod assets;

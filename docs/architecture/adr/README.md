@@ -202,6 +202,7 @@
 | [0209](0209-trace-model-outcome-handoff.md) | **More trusted spans**: migration 0192 spans for model spend reservations (reserved/settled/released/ambiguous), outcome reconciliation states, and handoffs with platform links between parent and child traces; migration 0194 adds a span per credential broker receipt | Accepted (amends 0200) |
 | [0210](0210-mandate-connector-terms.md) | **Mandate connector terms**: migration 0195 copies the implementer's connector grants into the immutable mandate terms at approval; a start under a mandate whose implementer gained a connector since is refused (`mandate_change_requires_consent`) | Accepted (amends 0201, 0205) |
 | [0211](0211-holding-pattern-visual-identity.md) | **Holding Pattern visual identity**: Holding Pattern tokens (plum, lime clearance, `--agent` blue) and IBM Plex replace Ledger/Inter; `Strip` and clearance edge on approval and run records; client-side `Paged` lists for whole API responses | Accepted (amends 0049) |
+| [0216](0216-map-data-reads.md) | **Map data reads**: `GET /v1/agents/{agentId}/runs` (an agent's runs across projects with totals, `run.read`, migration 0197 index); executed approvals and month-to-date spend from existing reads; "Give <agent> a task" composes create, ready and start | Accepted (amends 0215) |
 
 Numbers 0007–0012 and 0015 (adapters, object store, graph, product communication, sandboxes,
 Paperclip spike, capability requests) are proposals recorded only in SAD §21. No separate file
