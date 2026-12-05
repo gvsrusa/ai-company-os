@@ -28,7 +28,7 @@ test('OPS-004/006: report an untrusted signal, triage queue, reliability shows n
   await page.getByLabel('Organization name').fill(`Ops ${run}`);
   await page.getByLabel('URL name').fill(`ops-${run}`);
   await page.getByRole('button', { name: 'Create organization' }).click();
-  // The company form opens in a dialog (docs/design/enterprise-ui.md).
+  // The company form opens in a dialog.
   await page.getByRole('button', { name: /^(Create the first company|New company)$/ }).click();
   await page.getByLabel('Company name').fill('Acme');
   await page.getByLabel('URL name').fill('acme');

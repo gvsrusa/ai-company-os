@@ -8,7 +8,7 @@ import { ListKeys, TabBar } from '@/components/panes-client';
 import { api } from '@/server/api';
 import { loadTenant, must, sessionName } from '@/server/data';
 
-/** Signed-in shell: sidebar + content (docs/design/visual-refresh.md). No top bar. */
+/** Signed-in shell: sidebar + content. No top bar. */
 export default async function TenantLayout({
   children,
   params,

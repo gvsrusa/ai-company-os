@@ -4,15 +4,15 @@
 - **Date:** 2026-12-05
 - **Supersedes:** ADR-0212 decisions on tokens, fonts and signature styling; `Paged` (ADR-0211)
   and the left sidebar stand
-- **Source:** `docs/design/v6/` direction A, "Panes" (founder chose A over B and C on
+- **Source:** `docs/design/v6/` (removed 2026-12-05; see git history) direction A, "Panes" (founder chose A over B and C on
   2026-12-05 and authorised building it into the app); Blueprint rejected
-  (`docs/design/blueprint/README.md`)
+  (`docs/design/blueprint/README.md` (removed 2026-12-05; see git history))
 
 ## Context
 
 The founder rejected Blueprint, the last of five reskins: "same layouts, new paint; too boxy and
 heavy; colour, mood, type and density wrong". Every page was a column of bordered boxes. The
-brief for v6 (`docs/design/v6/BRIEF.md`) required structure from layout, type and whitespace
+brief for v6 (`docs/design/v6/BRIEF.md` (removed 2026-12-05; see git history)) required structure from layout, type and whitespace
 instead of borders. Of three structural mockups the founder picked A: a quiet list beside the
 open record, the way Linear and mail clients work.
 
@@ -76,4 +76,4 @@ its own link.
   - Control borders: 3.4 light, 3.6 dark.
 - `@layer legacy` still carries old screens' spacing. Its tokens (`--teal*`, `--fog`…) are
   re-pointed at Panes values, and legacy filled buttons use `--primary`.
-- Evidence: `docs/design/panes-implemented/` from the visual tour.
+- Evidence: `docs/design/panes-implemented/` (removed 2026-12-05; see git history) from the visual tour.

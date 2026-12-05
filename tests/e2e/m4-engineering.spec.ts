@@ -140,14 +140,14 @@ async function approveDesign(browser: Browser, label: string, demo?: string) {
   };
   await setRoles('Alice Alpha', 'Product designer');
 
-  // The company form opens in a dialog (docs/design/enterprise-ui.md).
+  // The company form opens in a dialog.
   await page.getByRole('button', { name: /^(Create the first company|New company)$/ }).click();
   await page.getByLabel('Company name').fill('Acme');
   await page.getByLabel('URL name', { exact: true }).fill('acme');
   await page.getByRole('button', { name: 'Create company' }).click();
   await expect(page).toHaveURL(/\/c\/[0-9a-f-]{36}$/);
   const companyUrl = page.url();
-  // The project form opens in a dialog (docs/design/enterprise-ui.md).
+  // The project form opens in a dialog.
   await page.getByRole('button', { name: /^(Create the first project|New project)$/ }).click();
   await page.getByLabel('Project name').fill('Commerce');
   await page.locator('#project-slug').fill('commerce');

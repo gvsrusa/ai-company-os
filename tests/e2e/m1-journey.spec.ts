@@ -53,7 +53,7 @@ test('M1 acceptance journey: login → tenant → company → project → isolat
   await noSeriousA11yIssues(a.page, 'tenant (empty)');
 
   // Validation errors are explained next to the field, not as a generic failure.
-  // The company form opens in a dialog (docs/design/enterprise-ui.md).
+  // The company form opens in a dialog.
   await a.page.getByRole('button', { name: /^(Create the first company|New company)$/ }).click();
   await a.page.getByLabel('Company name').fill('Company A');
   await a.page.getByLabel('URL name').fill('Bad Slug');
@@ -78,7 +78,7 @@ test('M1 acceptance journey: login → tenant → company → project → isolat
     }),
   ).toHaveAttribute('aria-current', 'page');
 
-  // The project form opens in a dialog (docs/design/enterprise-ui.md).
+  // The project form opens in a dialog.
   await a.page.getByRole('button', { name: /^(Create the first project|New project)$/ }).click();
   await a.page.getByLabel('Project name').fill('Project A1');
   await a.page.locator('#project-slug').fill('project-a1');
@@ -106,7 +106,7 @@ test('M1 acceptance journey: login → tenant → company → project → isolat
   // 7. Stale edit: tab 2 saves after tab 1 → conflict shown, nothing silently overwritten.
   const tab2 = await a.context.newPage();
   await tab2.goto(companyUrl);
-  // The edit form opens in a dialog (docs/design/enterprise-ui.md).
+  // The edit form opens in a dialog.
   await tab2.getByRole('button', { name: 'Edit company' }).click();
   await a.page.getByRole('button', { name: 'Edit company' }).click();
   await a.page

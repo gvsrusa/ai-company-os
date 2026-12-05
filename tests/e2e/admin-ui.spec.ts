@@ -315,7 +315,7 @@ test('admin pages: worker pools, secrets, blueprints, policies, agents, endpoint
   expect(await page.content()).not.toContain(shown); // never shown again
   const revoke = page.getByRole('group', { name: 'Revoke Build servers' });
   await revoke.getByRole('button', { name: 'Revoke Build servers' }).click();
-  // Irreversible: a confirmation dialog asks first (docs/design/enterprise-ui.md).
+  // Irreversible: a confirmation dialog asks first.
   const confirm = page.getByRole('alertdialog');
   await expect(confirm).toContainText('Revoke Build servers?');
   // Nothing changed yet. (By tag: the page behind an open dialog is hidden from roles.)
@@ -552,7 +552,7 @@ test('admin pages: worker pools, secrets, blueprints, policies, agents, endpoint
   await expect(page.getByRole('button', { name: 'Disable Pager' })).toHaveCount(0);
 
   // ---- Task page: tracker link form (the repository has no GitHub connection: a real refusal).
-  // The tracker sits on the task's Evidence tab (docs/design/enterprise-ui.md).
+  // The tracker sits on the task's Evidence tab.
   await page.goto(`/t/${tenant}/task/${task}?tab=evidence`);
   const impact = page.getByRole('region', { name: 'Consumer impact' });
   await expect(impact).toContainText('Not checked yet');

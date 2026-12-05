@@ -404,7 +404,7 @@ test('NFR-006: keyboard only — skip link, visible focus, and the main flows', 
   await skipLinkWorks(page, 'project');
   await page.goto(`${t}/p/${project}`);
   // Requirements live on the "Plan" tab; the form is a dialog behind the "New requirement"
-  // button (docs/design/enterprise-ui.md).
+  // button.
   const plan = await tabTo(page, (f) => f.tag === 'a' && f.name.startsWith('Plan'));
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(/\?tab=plan$/);

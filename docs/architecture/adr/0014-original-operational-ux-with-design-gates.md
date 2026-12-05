@@ -11,7 +11,7 @@ Generic dashboards hide missing functionality.
 
 ## Decision
 
-Purpose-designed screens from `docs/design/m1-concepts.md`; only real server data; axe checks in e2e.
+Purpose-designed screens from `docs/design/m1-concepts.md` (removed 2026-12-05; see git history); only real server data; axe checks in e2e.
 
 ## Alternatives considered
 

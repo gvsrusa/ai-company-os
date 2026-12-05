@@ -169,7 +169,7 @@ function groupsOf(items: PaletteItem[], q: string, records: Records, scoped: boo
 /**
  * The strip at the top of the content: the sidebar toggle (1024 px and wider; remembered in a
  * cookie so the server renders the same state) and "Search or jump to…", a command palette
- * opened with ⌘K / Ctrl+K (docs/design/enterprise-ui.md, Ledger mockups).
+ * opened with ⌘K / Ctrl+K.
  */
 export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collapsed: boolean }) {
   const router = useRouter();

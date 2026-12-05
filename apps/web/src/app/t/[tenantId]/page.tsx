@@ -546,7 +546,7 @@ function NeedsAttention({
 
 export const dynamic = 'force-dynamic';
 
-/** Organization home (docs/design/enterprise-ui.md): what waits for you, companies, people. */
+/** Organization home: what waits for you, companies, people. */
 export default async function TenantPage({
   params,
   searchParams,

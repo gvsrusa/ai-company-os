@@ -25,6 +25,8 @@ export default tseslint.config(
       'test-results/**',
       'test-results-r*/**',
       '**/next-env.d.ts',
+      // Static design mockups (browser scripts, not product code).
+      'docs/design/**/*.{js,cjs,mjs}',
     ],
   },
   js.configs.recommended,

@@ -3,7 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-12-03
 - **Amends:** ADR-0049 (shadcn/ui on Base UI; foundation unchanged)
-- **Source:** `docs/design/visual-identity.md` (direction and visual approval, 2026-12-03)
+- **Source:** `docs/design/visual-identity.md` (removed 2026-12-05; see git history) (direction and visual approval, 2026-12-03)
 
 ## Context
 

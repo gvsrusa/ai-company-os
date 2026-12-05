@@ -12,28 +12,28 @@ simulated agent work exists anywhere in the code or UI.
 
 ## Ticket status
 
-| Ticket | Deliverable                               | Status                                                       | Evidence                                                                       |
-| ------ | ----------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------ |
-| M1-01  | Workspace, toolchain pins                 | Done                                                         | `package.json` (pnpm 12.16.1, Node 24), frozen-lockfile install in clean clone |
-| M1-02  | ADRs, boundary lint, runbooks             | Done                                                         | `docs/architecture/adr/`, `eslint.config.mjs`, `tests/boundaries/*`            |
-| M1-03  | Compose + Postgres volume                 | Done                                                         | `tests/ops/persistence.sh` PASS                                                |
-| M1-04  | Keycloak realm                            | Done                                                         | realm import; issuer/audience/back-channel verified; e2e login                 |
-| M1-05  | Typed env validation                      | Done                                                         | `apps/api/src/config/env.test.ts`, `apps/web/src/server/env.ts`                |
-| M1-06  | Migration framework                       | Done                                                         | `tests/migrations/framework.test.ts` (fresh, re-run, upgrade with data)        |
-| M1-07  | Core schema                               | Done                                                         | `tests/migrations/constraints.test.ts`                                         |
-| M1-08  | Tenant scope + RLS                        | Done; independently reviewed                                 | `tests/security/{rls.sql,db-privileges,pool-leak}.test.ts`                     |
-| M1-09  | API shell, errors, health                 | Done                                                         | `tests/integration/{errors,health}.test.ts`                                    |
-| M1-10  | JWT verification, user mapping            | Done                                                         | `jwt-verifier.test.ts` (12 negatives), `auth.api.test.ts`                      |
-| M1-11  | Authorization policy                      | Done                                                         | `policy.test.ts` (24-case matrix), isolation suite                             |
-| M1-12  | Tenant creation + idempotency             | Done                                                         | `m1-api.test.ts`, `rate-limit.test.ts`                                         |
-| M1-13  | Company CRUD + concurrency + audit/outbox | Done                                                         | `m1-api.test.ts`                                                               |
-| M1-14  | Project CRUD                              | Done                                                         | `m1-api.test.ts`                                                               |
-| M1-15  | Contracts + OpenAPI 3.1                   | Done                                                         | `tests/contracts/openapi.test.ts` (served routes = documented routes)          |
-| M1-16  | Web BFF + UI                              | Done; design approval pending                                | `docs/design/m1-concepts.md`, `docs/design/m1-screens/` (at `0890052`)         |
-| M1-17  | Automated suites + browser acceptance     | Done                                                         | `tests/e2e/m1-journey.spec.ts`                                                 |
-| M1-18  | CI + quality gates                        | Done locally; **CI not yet executed** (no remote)            | `scripts/verify.sh`, `.github/workflows/ci.yml`                                |
-| M1-19  | Backup/restore, runbooks                  | Done                                                         | `scripts/restore-test.sh` PASS, `docs/runbooks/`                               |
-| M1-20  | Review + sign-off                         | Engineering review done (see below); **human sign-off open** | this report                                                                    |
+| Ticket | Deliverable                               | Status                                                       | Evidence                                                                                                     |
+| ------ | ----------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| M1-01  | Workspace, toolchain pins                 | Done                                                         | `package.json` (pnpm 12.16.1, Node 24), frozen-lockfile install in clean clone                               |
+| M1-02  | ADRs, boundary lint, runbooks             | Done                                                         | `docs/architecture/adr/`, `eslint.config.mjs`, `tests/boundaries/*`                                          |
+| M1-03  | Compose + Postgres volume                 | Done                                                         | `tests/ops/persistence.sh` PASS                                                                              |
+| M1-04  | Keycloak realm                            | Done                                                         | realm import; issuer/audience/back-channel verified; e2e login                                               |
+| M1-05  | Typed env validation                      | Done                                                         | `apps/api/src/config/env.test.ts`, `apps/web/src/server/env.ts`                                              |
+| M1-06  | Migration framework                       | Done                                                         | `tests/migrations/framework.test.ts` (fresh, re-run, upgrade with data)                                      |
+| M1-07  | Core schema                               | Done                                                         | `tests/migrations/constraints.test.ts`                                                                       |
+| M1-08  | Tenant scope + RLS                        | Done; independently reviewed                                 | `tests/security/{rls.sql,db-privileges,pool-leak}.test.ts`                                                   |
+| M1-09  | API shell, errors, health                 | Done                                                         | `tests/integration/{errors,health}.test.ts`                                                                  |
+| M1-10  | JWT verification, user mapping            | Done                                                         | `jwt-verifier.test.ts` (12 negatives), `auth.api.test.ts`                                                    |
+| M1-11  | Authorization policy                      | Done                                                         | `policy.test.ts` (24-case matrix), isolation suite                                                           |
+| M1-12  | Tenant creation + idempotency             | Done                                                         | `m1-api.test.ts`, `rate-limit.test.ts`                                                                       |
+| M1-13  | Company CRUD + concurrency + audit/outbox | Done                                                         | `m1-api.test.ts`                                                                                             |
+| M1-14  | Project CRUD                              | Done                                                         | `m1-api.test.ts`                                                                                             |
+| M1-15  | Contracts + OpenAPI 3.1                   | Done                                                         | `tests/contracts/openapi.test.ts` (served routes = documented routes)                                        |
+| M1-16  | Web BFF + UI                              | Done; design approval pending                                | `docs/design/m1-concepts.md` (removed 2026-12-05; see git history), `docs/design/m1-screens/` (at `0890052`) |
+| M1-17  | Automated suites + browser acceptance     | Done                                                         | `tests/e2e/m1-journey.spec.ts`                                                                               |
+| M1-18  | CI + quality gates                        | Done locally; **CI not yet executed** (no remote)            | `scripts/verify.sh`, `.github/workflows/ci.yml`                                                              |
+| M1-19  | Backup/restore, runbooks                  | Done                                                         | `scripts/restore-test.sh` PASS, `docs/runbooks/`                                                             |
+| M1-20  | Review + sign-off                         | Engineering review done (see below); **human sign-off open** | this report                                                                                                  |
 
 ## SAD §19.3 acceptance journey — how each step is proven
 
@@ -110,7 +110,7 @@ from the SAD baseline.
 
 **Needs a human decision or action**
 
-- M1-20 sign-off: founder/design approval of `docs/design/m1-concepts.md` (Concept B) and
+- M1-20 sign-off: founder/design approval of `docs/design/m1-concepts.md` (removed 2026-12-05; see git history) (Concept B) and
   security-owner approval of the threat model and accepted risks.
 - Push to a remote and confirm CI runs green. The workflow exists but has never executed.
   The GitHub MCP connection also failed authentication in this session.

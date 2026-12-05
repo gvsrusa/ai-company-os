@@ -45,7 +45,7 @@ export function approvalHref(tenantId: string, a: Approval) {
 }
 
 /**
- * "Waiting for you": decisions the signed-in person can make (docs/design/visual-refresh.md).
+ * "Waiting for you": decisions the signed-in person can make.
  * Renders nothing when there are none. `companyName` is omitted on a company's own page.
  */
 export function Waiting({

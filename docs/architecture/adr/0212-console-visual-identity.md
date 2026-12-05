@@ -4,7 +4,7 @@
 - **Date:** 2026-12-04
 - **Supersedes:** ADR-0211 decisions 1 to 3 (tokens, fonts, signature styling); decision 4
   (`Paged`) stands
-- **Source:** `docs/design/console-paper/README.md` (founder approval 2026-12-04, keeping the
+- **Source:** `docs/design/console-paper/README.md` (removed 2026-12-05; see git history) (founder approval 2026-12-04, keeping the
   sidebar), chosen from seven directions in `docs/design/hallmark-options/`
 
 ## Context
@@ -35,4 +35,4 @@ mean one thing.
 - Visual only; no data, authorization or API behaviour changes. The approval record makes one
   extra read (the approval list) and still renders when it fails.
 - Contrast: every text pair computed ≥ 4.5:1 and control borders ≥ 3:1 in both modes
-  (`docs/design/console-paper/README.md`); verified with axe in the visual tour.
+  (`docs/design/console-paper/README.md` (removed 2026-12-05; see git history)); verified with axe in the visual tour.

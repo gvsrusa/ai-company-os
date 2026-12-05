@@ -16,7 +16,7 @@ import {
 import { StatusBadge } from './bits';
 
 /**
- * Row preview (docs/design/enterprise-ui.md, "Row peek drawers"): opens a right-hand drawer with
+ * Row preview: opens a right-hand drawer with
  * the record's summary while the list stays in view. The summary is read when the drawer opens.
  */
 export function Peek({

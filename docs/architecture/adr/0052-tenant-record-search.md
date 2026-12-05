@@ -3,7 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-11-28
 - **Owner:** api, contracts, web
-- **Requirements:** NFR-002 (tenant isolation); command palette (docs/design/enterprise-ui.md)
+- **Requirements:** NFR-002 (tenant isolation); command palette (docs/design/enterprise-ui.md (removed 2026-12-05; see git history))
 
 ## Context
 

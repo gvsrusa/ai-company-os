@@ -225,7 +225,7 @@ Files: `packages/contracts/src/*.ts` (all DTOs `.strict()`), `openapi.ts` (`buil
 - [ ] `tests/contracts/openapi.test.ts`: document validates as OpenAPI 3.1; every controller route appears in doc (route introspection vs doc paths); recorded integration responses parse with response schemas. Commit.
 
 ### M1-16 Web (design → build)
-Pre-step: `docs/design/m1-concepts.md` — two distinct directions (e.g. "Ledger": dense tabular, monospace IDs; "Workbench": split-pane navigator) with tradeoffs + chosen rationale + token spec (invoke `frontend-design` skill). Human approval noted as pending.
+Pre-step: `docs/design/m1-concepts.md` (removed 2026-12-05; see git history) — two distinct directions (e.g. "Ledger": dense tabular, monospace IDs; "Workbench": split-pane navigator) with tradeoffs + chosen rationale + token spec (invoke `frontend-design` skill). Human approval noted as pending.
 Files: `apps/web/src/server/{oidc.ts,session.ts,api-client.ts}` (session: `sealSession/openSession`, chunked cookie), `app/auth/{login,callback,logout}/route.ts` (state+nonce+PKCE verifier in short-lived sealed cookie), `proxy.ts` (refresh near expiry; unauthenticated → /auth/login), pages: `/` (tenant picker or onboarding), `/t/[tenantId]` (companies list + create form), `/t/[tenantId]/c/[companyId]` (detail, edit w/ conflict message showing current values, projects list + create), `/t/[tenantId]/p/[projectId]`. Server Actions carry an idempotency key generated per form render. Explicit empty/loading/error states; skip-link, labelled fields, visible focus, `aria-live` for form errors; responsive ≥360px.
 - [ ] Unit: `session.test.ts` seal/open roundtrip, tamper → null, chunk ≤3800 bytes. Manual run + screenshots desktop 1440 & 390 widths. Commit.
 

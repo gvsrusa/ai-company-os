@@ -1,6 +1,6 @@
 # Design system — AI Company OS web
 
-Direction: **Panes** (`docs/design/v6/` direction A, chosen by the founder 2026-12-05; ADR-0213):
+Direction: **Panes** (direction A, chosen by the founder 2026-12-05; ADR-0213):
 a quiet list beside the open record, structure from type, whitespace and hairlines instead of
 boxes, one lime accent. It replaces Console (ADR-0212) and the rejected Blueprint; the left
 sidebar and Ledger's pattern rules still hold.
@@ -129,8 +129,9 @@ light and dark schemes.
 
 ## Approved patterns
 
-Mockups: `docs/design/enterprise-ui-mockups/ledger/`. Running app:
-`docs/design/enterprise-ui-implemented/`. The e2e suites write their screenshots to
+Mockups and running-app evidence for Ledger, v6 and Panes were removed on 2026-12-05 (git
+history before that date). The canvas map's are in `docs/design/flows/f07-canvas/` and
+`docs/design/canvas-map-implemented/`. The e2e suites write their screenshots to
 `test-results/screens/m*/` (gitignored, refreshed on every run). Earlier evidence
 (`m1-screens/` … `m6-screens/`, `project-workspace-implemented/`, `visual-refresh-implemented/`)
 was removed from the working tree on 2026-11-28 and remains at commit `0890052`.

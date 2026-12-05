@@ -1,0 +1,107 @@
+{
+  "_note": "Real state of the dev workspace on 5 Dec 2026 (read from the running app and its database). Use only these facts. Times are UTC.",
+  "today": "Saturday 5 December 2026",
+  "viewer": { "name": "Alice Alpha", "initials": "AA", "role": "Owner" },
+  "workspace": "A11y mwyfq5tw",
+  "people": [
+    { "name": "Alice Alpha", "role": "Owner" },
+    { "name": "Dave Alpha", "role": "Member, may review work" }
+  ],
+  "company": { "name": "Acme", "state": "Active", "objective": "Grow exports (proposed, no target date)", "project": "Commerce (active)" },
+  "applications": [
+    { "name": "Notifications Service", "status": "Production check failed on revision 60f91d9bbaf7" },
+    { "name": "Commerce API", "status": "Orders API: 2 contract changes waiting for approval" }
+  ],
+  "needsYou": [
+    {
+      "title": "Production check failed: Notifications Service",
+      "detail": "Revision 60f91d9bbaf7 is in production and its post-release check failed. Link a remediation task or request a rollback to an earlier release. No on-call person is set for this application, so it falls to admins and owners.",
+      "where": "Acme › Commerce",
+      "waiting": "6 days",
+      "actions": ["Link a remediation task", "Request a rollback"]
+    }
+  ],
+  "agents": [
+    {
+      "name": "Ada", "role": "Analyst", "model": "ollama:qwen3:4b", "modelAllowed": true, "hired": "28 Nov",
+      "status": "Idle", "tools": ["Read its task (read-only)", "Edit repository files (sandboxed copy, published as a pull request)"],
+      "runs": 5, "succeeded": 3, "failed": 2, "avgRunSeconds": 23, "tokens": 13215, "spend": "$0.00",
+      "now": "Not working. Her last result, Summarize this week's orders, has waited 4 days for review.",
+      "limitsPerRun": { "modelSteps": 8, "toolCalls": 10, "tokens": 60000, "cost": "$1.00", "timeSeconds": 600 }
+    },
+    {
+      "name": "Rex", "role": "Analyst", "model": "ollama:llama3:8b", "modelAllowed": false, "hired": "28 Nov",
+      "status": "Can't run", "why": "Its model is not allowed by the execution policy. Allow the model or change it.",
+      "tools": ["Read its task (read-only)"], "runs": 0, "spend": "$0.00"
+    },
+    {
+      "name": "Evidence demo", "role": "Engineer", "model": "test:scripted", "modelAllowed": false, "hired": "28 Nov",
+      "status": "Can't run", "why": "Its model is not allowed by the execution policy.",
+      "tools": [], "runs": 1, "succeeded": 1, "spend": "$0.00"
+    }
+  ],
+  "runs": [
+    { "agent": "Evidence demo", "task": "Export orders as CSV for finance", "outcome": "succeeded", "at": "28 Nov 19:04", "model": "test:scripted" },
+    { "agent": "Ada", "task": "Export orders as CSV for finance", "outcome": "failed", "reason": "Model endpoint unreachable", "at": "29 Nov 03:35", "seconds": 6, "tokens": 0 },
+    { "agent": "Ada", "task": "Export orders as CSV for finance", "outcome": "succeeded", "at": "29 Nov 03:36", "seconds": 34, "steps": 1, "tokens": 3376 },
+    { "agent": "Ada", "task": "Export orders as CSV for finance", "outcome": "failed", "reason": "Model endpoint unreachable", "at": "1 Dec 12:08", "seconds": 6, "tokens": 0 },
+    { "agent": "Ada", "task": "Export orders as CSV for finance", "outcome": "succeeded", "at": "1 Dec 12:09", "seconds": 26, "steps": 1, "tokens": 2833 },
+    { "agent": "Ada", "task": "Summarize this week's orders", "outcome": "succeeded (unverified, waiting for review)", "at": "1 Dec 12:55", "seconds": 42, "steps": 2, "toolCalls": 1, "tokens": 7006 }
+  ],
+  "runsPerDay_22Nov_to_5Dec": { "28 Nov": { "succeeded": 1 }, "29 Nov": { "succeeded": 1, "failed": 1 }, "1 Dec": { "succeeded": 2, "failed": 1 } },
+  "latestRun": {
+    "agent": "Ada", "task": "Summarize this week's orders", "started": "1 Dec 12:55:58", "ended": "12:56:40", "seconds": 42,
+    "model": "ollama:qwen3:4b", "policyVersion": 4, "spent": "$0.00 of $1.00",
+    "events": [
+      { "t": "12:55:58", "what": "Run queued and started", "detail": "Model route ollama:qwen3:4b, policy version 4" },
+      { "t": "12:55:58", "what": "Model call 1 sent", "detail": "1,510 bytes" },
+      { "t": "12:56:34", "what": "Model call 1 done", "detail": "36.4 s, asked to use the tool task_details" },
+      { "t": "12:56:34", "what": "Tool task_details", "detail": "Allowed by policy, succeeded" },
+      { "t": "12:56:34", "what": "Model call 2 sent", "detail": "14,979 bytes" },
+      { "t": "12:56:40", "what": "Model call 2 done", "detail": "5.9 s, stop" },
+      { "t": "12:56:40", "what": "Completed, unverified", "detail": "Usage: 2 steps, 1 tool call, 3,418 prompt + 3,588 completion tokens. Waiting for a person to review." }
+    ]
+  },
+  "tasks": {
+    "project": "Commerce", "active": 15, "counts": { "proposed": 13, "ready": 0, "running": 0, "in_review": 2, "accepted": 1, "cancelled": 10 },
+    "inReview": [
+      { "title": "Summarize this week's orders", "by": "Ada", "waiting": "4 days", "version": 4, "createdBy": "Alice Alpha", "criteria": ["Lists order count and total"], "description": "None", "reviewer": "Another member who may review (Alice created it), i.e. Dave Alpha", "evidence": "None recorded" },
+      { "title": "Reconcile refund totals", "waiting": "6 days", "version": 6, "createdBy": "Alice Alpha", "criteria": ["Totals match the ledger"], "description": "Screenshot fixture for review authority (ADR-0065).", "evidence": "None recorded" }
+    ],
+    "proposed": [
+      { "title": "Rank three export markets by demand and tariff cost" },
+      { "title": "Set export price lists in local currencies (EUR, GBP)", "waitsOn": "Rank three export markets by demand and tariff cost" },
+      { "title": "Support local currency at checkout for the chosen market", "waitsOn": "Set export price lists in local currencies (EUR, GBP)" },
+      { "title": "Publish refund report", "waitsOn": "Reconcile refund totals (in review)" },
+      { "title": "Migrate Notifications Service for Orders API 2.1.0", "copies": 2 },
+      { "title": "Remediate high incident in Notifications Service", "copies": 7 }
+    ],
+    "accepted": [ { "title": "Export orders as CSV for finance", "acceptedBy": "Alice Alpha", "at": "29 Nov 03:37" } ]
+  },
+  "activity": [
+    { "at": "1 Dec 12:56", "who": "Ada", "what": "finished Summarize this week's orders; it waits for review" },
+    { "at": "1 Dec 12:55", "who": "Alice Alpha", "what": "started Ada on Summarize this week's orders" },
+    { "at": "1 Dec 12:10", "who": "Ada", "what": "finished Export orders as CSV for finance in 26 s" },
+    { "at": "1 Dec 12:08", "who": "Ada", "what": "run failed: model endpoint unreachable" },
+    { "at": "29 Nov 03:37", "who": "Alice Alpha", "what": "accepted Export orders as CSV for finance" },
+    { "at": "29 Nov 03:36", "who": "Ada", "what": "finished Export orders as CSV for finance in 34 s" },
+    { "at": "29 Nov 03:35", "who": "Ada", "what": "run failed: model endpoint unreachable" },
+    { "at": "28 Nov 19:04", "who": "Evidence demo", "what": "finished Export orders as CSV for finance" }
+  ],
+  "approvals": {
+    "waitingForYou": 0,
+    "waitingForOthers": [
+      { "title": "Summarize this week's orders", "kind": "Work review", "since": "4 days" },
+      { "title": "Reconcile refund totals", "kind": "Work review", "since": "6 days" },
+      { "title": "Orders API 2.0.0 → 2.1.0", "kind": "Contract change", "note": "Assessed compatible", "since": "6 days" },
+      { "title": "Orders API 1.0.0 → 1.1.0", "kind": "Contract change", "note": "Assessed compatible", "since": "8 days" }
+    ],
+    "executed": [ { "title": "Promote to production 60f91d9bbaf7", "requestedBy": "Dave Alpha", "note": "Release with the retry fix", "approvedBy": "Alice Alpha", "at": "28 Nov 20:00" } ]
+  },
+  "usage": {
+    "december": { "spend": "$0.00", "runs": 3, "planningRuns": 0, "limit": "$25.00 hard limit for Commerce", "left": "$25.00", "acceptedTasks": 0 },
+    "november": { "spend": "$0.00", "runs": 3, "planningRuns": 2, "acceptedTasks": 1, "costPerAcceptedTask": "$0.00" },
+    "last7days": { "runs": 6, "steps": 4, "toolCalls": 1, "promptTokens": 4219, "completionTokens": 8996, "cost": "$0.00", "note": "Local models have no monetary cost." }
+  },
+  "health": { "highIncidentsOpen": 8, "signalsWaitingForTriage": 1, "overdueAttestations": ["Approval policies", "Agent execution policy", "Access grants", "Private worker pools"], "changeFailureRate": "0% (0 rolled back of 1)" }
+}

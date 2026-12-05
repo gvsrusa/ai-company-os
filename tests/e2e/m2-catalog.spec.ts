@@ -43,7 +43,7 @@ test('M2: register two products, publish a contract, record a consumer, discover
   await page.getByLabel('Organization name').fill(`Catalog ${run}`);
   await page.getByLabel('URL name').fill(`catalog-${run}`);
   await page.getByRole('button', { name: 'Create organization' }).click();
-  // The company form opens in a dialog (docs/design/enterprise-ui.md).
+  // The company form opens in a dialog.
   await page.getByRole('button', { name: /^(Create the first company|New company)$/ }).click();
   await page.getByLabel('Company name').fill('Acme');
   await page.getByLabel('URL name').fill('acme');
@@ -53,7 +53,7 @@ test('M2: register two products, publish a contract, record a consumer, discover
     ['Commerce', 'commerce'],
     ['Analytics', 'analytics'],
   ]) {
-    // The project form opens in a dialog (docs/design/enterprise-ui.md).
+    // The project form opens in a dialog.
     await page.getByRole('button', { name: /^(Create the first project|New project)$/ }).click();
     await page.getByLabel('Project name').fill(name!);
     await page.locator('#project-slug').fill(slug!);
