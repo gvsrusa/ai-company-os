@@ -255,7 +255,7 @@ export default async function ApplicationRecord({
                   const latest = i.versions[0];
                   return (
                     <TableRow key={i.id}>
-                      <TableCell className="pl-4 font-semibold">
+                      <TableCell className="pl-4 font-medium">
                         <Link href={`/t/${tenantId}/i/${i.id}`}>{i.name}</Link>
                         <span className="block text-[13px] whitespace-normal font-normal text-muted-foreground sm:hidden">
                           {latest ? latest.operations.length : 0} operations ·{' '}
@@ -303,7 +303,7 @@ export default async function ApplicationRecord({
                   {d.consumedBy.map((e) => (
                     <li key={e.id} className="px-4 py-2">
                       <Link
-                        className="font-semibold"
+                        className="font-medium"
                         href={`/t/${tenantId}/a/${e.consumerApplicationId}`}
                       >
                         {e.consumerName}
@@ -323,7 +323,7 @@ export default async function ApplicationRecord({
                   {d.consumes.map((e) => (
                     <li key={e.id} className="px-4 py-2">
                       <Link
-                        className="font-semibold"
+                        className="font-medium"
                         href={`/t/${tenantId}/a/${e.providerApplicationId}`}
                       >
                         {e.providerName}
@@ -388,7 +388,7 @@ export default async function ApplicationRecord({
                   className={`flex scroll-mt-20 flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2 ${selected === r.id ? 'bg-muted' : ''}`}
                 >
                   <span className="min-w-60 flex-1">
-                    <a className="font-semibold" href={r.sourceUri} rel="noreferrer noopener">
+                    <a className="font-medium" href={r.sourceUri} rel="noreferrer noopener">
                       {r.ownerName}/{r.repoName}
                     </a>{' '}
                     <VerificationTag status={r.verificationStatus} />

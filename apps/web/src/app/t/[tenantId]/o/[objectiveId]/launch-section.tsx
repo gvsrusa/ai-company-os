@@ -175,7 +175,7 @@ export async function LaunchSection({
     <div className="border-t">
       <div className="grid gap-1.5 px-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h3 className="m-0 text-sm font-semibold">Authorize execution</h3>
+          <h3 className="m-0 text-sm font-medium">Authorize execution</h3>
           {open.length > 0 && agents.length > 0 && (
             <FormOverlay
               kind="sheet"

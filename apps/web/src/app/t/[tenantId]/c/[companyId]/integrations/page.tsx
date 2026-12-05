@@ -323,7 +323,7 @@ export default async function Integrations({
                   text: c.displayName,
                   node: (
                     <li key={c.id} className="px-4 py-4">
-                      <h3 className="m-0 mb-3 flex flex-wrap items-center gap-2 text-base font-semibold">
+                      <h3 className="m-0 mb-3 flex flex-wrap items-center gap-2 text-base font-medium">
                         {c.displayName}
                         <StatusBadge status={c.status} />
                       </h3>
@@ -457,7 +457,7 @@ export default async function Integrations({
                     text: `${c.displayName} ${c.provider}`,
                     node: (
                       <li key={c.id} className="px-4 py-4">
-                        <h3 className="m-0 mb-3 flex flex-wrap items-center gap-2 text-base font-semibold">
+                        <h3 className="m-0 mb-3 flex flex-wrap items-center gap-2 text-base font-medium">
                           {c.displayName}
                           <span className="font-normal">
                             <Mono>{c.alias}</Mono>
@@ -681,7 +681,7 @@ export default async function Integrations({
                   text: s.name,
                   node: (
                     <li key={s.id} className="px-4 py-4">
-                      <h3 className="m-0 mb-3 flex flex-wrap items-center gap-2 text-base font-semibold">
+                      <h3 className="m-0 mb-3 flex flex-wrap items-center gap-2 text-base font-medium">
                         {s.name}
                         <StatusBadge status={s.status} />
                       </h3>

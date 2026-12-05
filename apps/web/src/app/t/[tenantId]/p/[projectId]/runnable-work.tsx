@@ -85,7 +85,7 @@ export function RunnableWorkSection({
       {work?.match && (
         <div className="grid gap-2 px-4 py-3">
           <p className="m-0">
-            <strong className="font-semibold">{work.match.agent.name}</strong> can start{' '}
+            <strong className="font-medium">{work.match.agent.name}</strong> can start{' '}
             <Link href={`${base}/task/${work.match.task.id}`}>“{work.match.task.title}”</Link> in{' '}
             <span className="font-mono text-[13px]">{work.match.repository.name}</span>
             {work.match.workerPool
@@ -128,7 +128,7 @@ export function RunnableWorkSection({
               : `Judged ${scan.judged} of ${pairs(scan.candidates)} (${scan.checked} run ${
                   scan.checked === 1 ? 'preview' : 'previews'
                 }); none can start yet.`}{' '}
-            Closest: <strong className="font-semibold">{work.best.agent.name}</strong> on{' '}
+            Closest: <strong className="font-medium">{work.best.agent.name}</strong> on{' '}
             <Link href={`${base}/task/${work.best.task.id}`}>“{work.best.task.title}”</Link>.
           </p>
           {work.best.blockers.length > 0 ? (

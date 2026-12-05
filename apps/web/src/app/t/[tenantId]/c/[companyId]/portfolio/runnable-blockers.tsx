@@ -95,7 +95,7 @@ export function RunnableBlockersSection({
               {found.items.map((i) => (
                 <TableRow key={i.task.id} className="align-top">
                   <TableCell className="pl-4 whitespace-normal">
-                    <Link className={`font-semibold ${quiet}`} href={`${base}/task/${i.task.id}`}>
+                    <Link className={`font-medium ${quiet}`} href={`${base}/task/${i.task.id}`}>
                       {i.task.title}
                     </Link>
                     <span className="mt-0.5 block text-[13px] text-muted-foreground">
@@ -166,7 +166,7 @@ export function RunnableBlockersSection({
               : `None of the blocking tasks checked so far can start (${n(scan.checked)} run ${
                   scan.checked === 1 ? 'preview' : 'previews'
                 }).`}{' '}
-            Closest: <strong className="font-semibold">{found.closest.agent.name}</strong> on{' '}
+            Closest: <strong className="font-medium">{found.closest.agent.name}</strong> on{' '}
             <Link href={`${base}/task/${found.closest.task.id}`}>“{found.closest.task.title}”</Link>
             , the only blocker left for {tasks(found.closest.soleBlockerTasks)}.
           </p>

@@ -524,7 +524,7 @@ export async function PlanSection({
                                 Plan serves <Mono>v{draft.servesObjectiveVersion}</Mono>
                               </dt>
                               <dd className="grid gap-1 [overflow-wrap:anywhere]">
-                                <span className="font-semibold">{servedText.title}</span>
+                                <span className="font-medium">{servedText.title}</span>
                                 <span className="whitespace-pre-wrap text-muted-foreground">
                                   {servedText.description || 'No description.'}
                                 </span>
@@ -533,7 +533,7 @@ export async function PlanSection({
                                 Objective now <Mono>v{objectiveVersion}</Mono>
                               </dt>
                               <dd className="grid gap-1 [overflow-wrap:anywhere]">
-                                <span className="font-semibold">{objectiveText.title}</span>
+                                <span className="font-medium">{objectiveText.title}</span>
                                 <span className="whitespace-pre-wrap text-muted-foreground">
                                   {objectiveText.description || 'No description.'}
                                 </span>
@@ -576,7 +576,7 @@ export async function PlanSection({
                   {review.recipient ? (
                     <>
                       Review waits for{' '}
-                      <span className="font-semibold">
+                      <span className="font-medium">
                         {review.recipient.userId === userId ? 'you' : review.recipient.displayName}
                       </span>
                     </>
@@ -716,7 +716,7 @@ export async function PlanSection({
                   return (
                     <TableRow key={task.key}>
                       <TableCell className="pl-4 whitespace-normal [overflow-wrap:anywhere]">
-                        <span className="font-semibold">
+                        <span className="font-medium">
                           {task.createdTaskId ? (
                             <Link href={`/t/${tenantId}/task/${task.createdTaskId}`}>
                               {task.title}
@@ -1036,7 +1036,7 @@ export async function PlanSection({
 
       {(list.items.length > 1 || (unlisted && list.items.length > 0)) && (
         <div className="border-t px-4 py-3">
-          <h3 className="m-0 mb-1.5 text-sm font-semibold">All drafts</h3>
+          <h3 className="m-0 mb-1.5 text-sm font-medium">All drafts</h3>
           {unlisted && (
             <p className="m-0 mb-1.5 text-muted-foreground">
               The draft shown above is older than the {list.items.length} most recent listed here.
@@ -1046,7 +1046,7 @@ export async function PlanSection({
             {list.items.map((d) => (
               <li key={d.id} className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                 {d.id === draft?.id ? (
-                  <span aria-current="true" className="font-semibold">
+                  <span aria-current="true" className="font-medium">
                     {d.projectName}, {when(d.createdAt)}
                   </span>
                 ) : (
@@ -1168,7 +1168,7 @@ function ReviewExchanges({
   if (exchanges.length === 0) return null;
   return (
     <section aria-labelledby="review-exchanges-h" className="grid gap-2">
-      <h3 id="review-exchanges-h" className="m-0 text-[13px] font-semibold">
+      <h3 id="review-exchanges-h" className="m-0 text-[13px] font-medium">
         Review questions
       </h3>
       <ol className="m-0 grid list-none gap-3 p-0">

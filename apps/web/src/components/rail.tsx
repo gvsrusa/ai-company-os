@@ -186,8 +186,11 @@ export function RailNav({
           <span className="org-name">{tenantName}</span>
           <small>
             {role}
-            <span aria-hidden="true"> · </span>
-            <span className="sr-only">, </span>switch<span className="sr-only"> organization</span>
+            <span className="sr-only">, </span>
+            <span className="ml-2 underline decoration-border-strong underline-offset-2">
+              switch
+            </span>
+            <span className="sr-only"> organization</span>
           </small>
         </Link>
         <nav aria-label="Workspace">

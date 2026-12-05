@@ -94,7 +94,7 @@ export default async function InvitationsPage({
                 return (
                   <TableRow key={i.id}>
                     <TableCell className="pl-4 align-top whitespace-normal">
-                      <span className="font-semibold">{label(i.role)}</span>{' '}
+                      <span className="font-medium">{label(i.role)}</span>{' '}
                       <Mono>{short(i.id)}</Mono>
                       <span className="block text-[13px] text-muted-foreground sm:hidden">
                         {i.note && <span className="[overflow-wrap:anywhere]">{i.note} · </span>}

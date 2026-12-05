@@ -24,8 +24,8 @@ const ENVIRONMENTS = [
   { value: 'staging', label: 'Staging' },
   { value: 'production', label: 'Production' },
 ];
-const H3 = 'm-0 text-base font-semibold';
-const H4 = 'm-0 text-sm font-semibold';
+const H3 = 'm-0 text-base font-medium';
+const H4 = 'm-0 text-sm font-medium';
 const NONE = 'm-0 text-muted-foreground';
 const LIST = 'm-0 list-disc pl-5';
 

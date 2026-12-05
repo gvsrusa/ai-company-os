@@ -66,7 +66,7 @@ export default async function RegisterProjectApplication({
         title="Register an application"
         lede={
           <>
-            For <span className="font-semibold text-foreground">{project.name}</span> in{' '}
+            For <span className="font-medium text-foreground">{project.name}</span> in{' '}
             {company.name}. When it is registered you return to{' '}
             <Link href={checklist}>the project’s first-deliverable checklist</Link>.
           </>

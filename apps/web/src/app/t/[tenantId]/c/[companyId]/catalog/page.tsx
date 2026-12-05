@@ -114,7 +114,7 @@ export default async function CatalogSearch({
                   <TableRow
                     key={`${h.kind}-${h.applicationId}-${h.interfaceId ?? ''}-${h.method ?? ''}-${h.path ?? ''}-${n}`}
                   >
-                    <TableCell className="max-w-96 pl-4 font-semibold whitespace-normal">
+                    <TableCell className="max-w-96 pl-4 font-medium whitespace-normal">
                       {h.interfaceId ? (
                         <Link href={`/t/${tenantId}/i/${h.interfaceId}`}>{h.title}</Link>
                       ) : (

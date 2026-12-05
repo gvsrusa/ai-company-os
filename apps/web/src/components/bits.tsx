@@ -26,33 +26,34 @@ const OFF = new Set(['offline']);
 /** A record status as a word plus an icon, so the state never rests on colour alone. */
 export function StatusBadge({ status, text }: { status: string; text?: string }) {
   const words = text ?? label(status.replace(/_/g, ' '));
-  // One shape for every state: a rounded strip chip with a quiet tint; the word (and, for states that
-  // ask for attention, an icon) carries the meaning, never colour alone.
-  const base = 'rounded-full border-transparent px-2';
+  // One shape for every state (Console, ADR-0212): a square-cornered chip with a soft tint; the word
+  // (and, for states that ask for attention, an icon) carries the meaning, never colour alone.
+  // Waiting is amber because a person is what it waits on.
+  const base = 'rounded-[4px] border-transparent px-1.5';
   if (GOOD.has(status))
     return (
-      <Badge variant="outline" className={`${base} bg-success/10 text-success`}>
+      <Badge variant="outline" className={`${base} bg-success-soft text-success`}>
         <Check aria-hidden="true" />
         {words}
       </Badge>
     );
   if (RUN.has(status))
     return (
-      <Badge variant="outline" className={`${base} bg-info/10 text-info`}>
+      <Badge variant="outline" className={`${base} bg-info-soft text-info`}>
         <LoaderCircle aria-hidden="true" />
         {words}
       </Badge>
     );
   if (WAIT.has(status))
     return (
-      <Badge variant="outline" className={`${base} bg-warning/10 text-warning`}>
+      <Badge variant="outline" className={`${base} bg-person-soft text-person`}>
         <Clock aria-hidden="true" />
         {words}
       </Badge>
     );
   if (BAD.has(status))
     return (
-      <Badge variant="outline" className={`${base} bg-destructive/10 text-destructive`}>
+      <Badge variant="outline" className={`${base} bg-destructive-soft text-destructive`}>
         <X aria-hidden="true" />
         {words}
       </Badge>
@@ -73,8 +74,11 @@ export function PageHead({
   lede,
   actions,
   readOnly,
+  reading,
 }: {
   title: string;
+  /** A value the system wrote that names the record (a revision), set large under the title. */
+  reading?: string | undefined;
   icon?: ReactNode;
   meta?: ReactNode;
   lede?: ReactNode;
@@ -86,9 +90,14 @@ export function PageHead({
     <header className="mb-6 flex flex-wrap items-start gap-x-4 gap-y-3">
       <div className="min-w-[min(100%,15rem)] flex-1">
         {/* ponytail: `icon` is accepted and ignored; the title carries the page. */}
-        <h1 className="m-0 min-w-0 text-2xl leading-8 font-semibold tracking-tight [overflow-wrap:anywhere]">
+        <h1 className="m-0 min-w-0 text-[1.75rem] leading-8 font-medium tracking-[-0.03em] [overflow-wrap:anywhere]">
           {title}
         </h1>
+        {reading && (
+          <p className="m-0 mt-1 font-mono text-[clamp(2rem,5vw,3.5rem)] leading-none tracking-[-0.04em] [overflow-wrap:anywhere]">
+            {reading}
+          </p>
+        )}
         {(meta || readOnly) && (
           <p className="mt-1.5 mb-0 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px] leading-5 text-muted-foreground">
             {meta}
@@ -133,7 +142,7 @@ export function Section({
     >
       <CardHeader className="flex min-h-11 flex-nowrap items-center justify-between gap-x-3 gap-y-2 border-b px-4 py-2 max-[480px]:flex-wrap [.border-b]:pb-2">
         <CardTitle>
-          <h2 id={id} className="m-0 text-sm leading-5 font-semibold">
+          <h2 id={id} className="m-0 text-sm leading-5 font-medium">
             {title}
             {count !== undefined && (
               <span className="ml-1.5 font-normal text-muted-foreground tabular-nums">
@@ -165,12 +174,9 @@ export function Strip({
   // outer ones, and an unfilled last row stays the surface colour.
   return (
     <div role="group" aria-label={name} className="mb-6">
-      <dl className="m-0 grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border bg-card sm:grid-cols-3 lg:auto-cols-fr lg:grid-flow-col lg:grid-cols-none">
+      <dl className="m-0 grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border bg-card sm:grid-cols-3">
         {bays.map((b) => (
-          <div
-            key={b.label}
-            className="min-w-0 px-3 py-2 shadow-[1px_1px_0_0_var(--border)]"
-          >
+          <div key={b.label} className="min-w-0 px-3 py-2 shadow-[1px_1px_0_0_var(--border)]">
             <dt className="text-xs leading-4 text-muted-foreground">{b.label}</dt>
             <dd
               className={`m-0 mt-1 leading-5 [overflow-wrap:anywhere] ${b.mono ? 'font-mono text-[13px]' : 'text-sm font-medium'}`}
@@ -184,8 +190,9 @@ export function Strip({
   );
 }
 
+/** A value the system wrote (id, revision, digest): blue mono, ADR-0212. */
 export const Mono = ({ children }: { children: ReactNode }) => (
-  <span className="font-mono text-[0.92em]">{children}</span>
+  <span className="font-mono text-[0.92em] text-info">{children}</span>
 );
 
 /**

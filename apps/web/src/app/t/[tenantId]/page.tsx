@@ -240,7 +240,7 @@ function NeedsAttention({
                     <span className="block text-[13px] text-muted-foreground">
                       {queueKindLabel(i)}
                     </span>
-                    <Link className="font-semibold text-foreground" href={queueHref(tenantId, i)}>
+                    <Link className="font-medium text-foreground" href={queueHref(tenantId, i)}>
                       {i.record.title}
                     </Link>
                     <span className="block text-[13px] text-muted-foreground">{i.detail}</span>
@@ -770,7 +770,7 @@ export default async function TenantPage({
                   const n = waitingIn(c.id);
                   return (
                     <TableRow key={c.id}>
-                      <TableCell className="pl-4 font-semibold">
+                      <TableCell className="pl-4 font-medium">
                         <Link className="text-foreground" href={`/t/${tenantId}/c/${c.id}`}>
                           {c.name}
                         </Link>
@@ -923,7 +923,7 @@ export default async function TenantPage({
             <TableBody>
               {people.members.map((m) => (
                 <TableRow key={m.userId}>
-                  <TableCell className="pl-4 font-semibold">
+                  <TableCell className="pl-4 font-medium">
                     {m.displayName}
                     <span className="block text-[13px] whitespace-normal font-normal text-muted-foreground sm:hidden">
                       {label(m.state)} · {designRoles(m.designRoles)}

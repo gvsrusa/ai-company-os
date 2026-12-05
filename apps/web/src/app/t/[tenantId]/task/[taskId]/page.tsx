@@ -870,7 +870,7 @@ export default async function TaskRecord({
           className="mb-5 flex flex-wrap items-center gap-x-4 gap-y-3 rounded-lg border p-4"
         >
           <div className="min-w-60 flex-1">
-            <h2 id="intent-h" className="m-0 text-sm font-semibold">
+            <h2 id="intent-h" className="m-0 text-sm font-medium">
               Start when dependencies clear
             </h2>
             <p className="m-0 text-muted-foreground">
@@ -965,7 +965,7 @@ export default async function TaskRecord({
           start nothing, rather than open a clean start or a newer attempt in its place. */}
       {pin && pinProblem && (
         <div id="start-from-files" role="alert" className="notice error mb-5">
-          <p className="m-0 font-semibold">The attempt you chose cannot be continued from now</p>
+          <p className="m-0 font-medium">The attempt you chose cannot be continued from now</p>
           <p className="m-0 mt-1 break-words">
             {pinProblem} Nothing was started.{' '}
             <Link href={`/t/${tenantId}/run/${pin.runId}`}>Open the attempt</Link> to see what it
@@ -991,7 +991,7 @@ export default async function TaskRecord({
           className={`mb-5 flex flex-wrap items-center gap-x-4 gap-y-3 rounded-lg border p-4 ${failed ? 'bg-destructive/5' : blocked ? 'bg-warning/5' : ''}`}
         >
           <div className="min-w-60 flex-1">
-            <h2 id="decide-h" className="m-0 flex items-start gap-1.5 text-sm font-semibold">
+            <h2 id="decide-h" className="m-0 flex items-start gap-1.5 text-sm font-medium">
               {failed && (
                 <CircleX aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-destructive" />
               )}
@@ -1290,7 +1290,7 @@ export default async function TaskRecord({
                   <span className="mt-1 flex items-start gap-1.5">
                     <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
                     <span>
-                      <strong className="font-semibold">Cannot decide this review.</strong>{' '}
+                      <strong className="font-medium">Cannot decide this review.</strong>{' '}
                       {assignment.detail}{' '}
                       {assignment.mayReassign
                         ? 'Reassign it to someone who may accept work.'
@@ -1346,7 +1346,7 @@ export default async function TaskRecord({
               <TableBody>
                 {d.runs.map((r) => (
                   <TableRow key={r.id}>
-                    <TableCell className="pl-4 font-semibold">
+                    <TableCell className="pl-4 font-medium">
                       <Link href={`/t/${tenantId}/run/${r.id}`}>
                         {r.agentName}
                         <span className="sr-only">, run of {when(r.createdAt)}</span>
@@ -1399,7 +1399,7 @@ export default async function TaskRecord({
                     className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2"
                   >
                     <span className="min-w-40 flex-1">
-                      <Link className="font-semibold" href={`/t/${tenantId}/task/${x.taskId}`}>
+                      <Link className="font-medium" href={`/t/${tenantId}/task/${x.taskId}`}>
                         {x.title}
                       </Link>
                       <span className="block text-muted-foreground">“{x.reason}”</span>
@@ -1445,7 +1445,7 @@ export default async function TaskRecord({
                     className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2"
                   >
                     <span className="min-w-40 flex-1">
-                      <Link className="font-semibold" href={`/t/${tenantId}/task/${x.taskId}`}>
+                      <Link className="font-medium" href={`/t/${tenantId}/task/${x.taskId}`}>
                         {x.title}
                       </Link>
                       <span className="block text-muted-foreground">“{x.reason}”</span>

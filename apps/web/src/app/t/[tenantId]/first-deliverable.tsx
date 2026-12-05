@@ -117,7 +117,7 @@ export function FirstDeliverableSection({
       {chosen && (
         <div className="flex flex-wrap items-start gap-x-4 gap-y-2 border-b px-4 py-3 last:border-b-0">
           <div className="min-w-0 flex-1 basis-72">
-            <p className="m-0 font-semibold break-words">{chosen.name}</p>
+            <p className="m-0 font-medium break-words">{chosen.name}</p>
             <p className="m-0 text-[13px] text-muted-foreground">
               No project yet. A project holds the tasks your AI employees work on; its checklist
               then sets up the first deliverable.
@@ -186,9 +186,9 @@ export function FirstDeliverableSection({
       {selected && (
         <div className="flex flex-wrap items-start gap-x-4 gap-y-2 px-4 py-3">
           <div className="min-w-0 flex-1 basis-72">
-            <p className="m-0 font-semibold break-words">{where(selected)}</p>
+            <p className="m-0 font-medium break-words">{where(selected)}</p>
             <p className="m-0 text-[13px] text-muted-foreground tabular-nums">
-              {selected.delivering ? 'Delivering the first result' : 'Setting up coding'} ·{' '}
+              {selected.delivering ? 'Delivering the first result' : 'Setting up coding'}:{' '}
               {selected.done} of {selected.total} steps done
             </p>
             {/* ADR-0187: the checklist follows the project's Next task before a delivery attempt. */}
@@ -264,7 +264,7 @@ export function FirstDeliverableSection({
           </div>
           {link?.kind === 'act' ? (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-              <Link href={link.href} className={buttonVariants({ variant: 'default', size: 'sm' })}>
+              <Link href={link.href} className={buttonVariants({ variant: 'outline', size: 'sm' })}>
                 {link.label}
                 <span className="sr-only"> in {where(selected)}</span>
               </Link>
@@ -275,7 +275,7 @@ export function FirstDeliverableSection({
           ) : (
             <Link
               href={`${base}/p/${selected.project.id}?tab=tasks#setup-h`}
-              className={buttonVariants({ variant: 'default', size: 'sm' })}
+              className={buttonVariants({ variant: 'outline', size: 'sm' })}
             >
               {continuing ? 'Continue from this attempt' : 'Continue first deliverable'}
               <span className="sr-only"> in {where(selected)}</span>

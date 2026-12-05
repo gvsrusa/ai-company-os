@@ -29,7 +29,7 @@ type Verification = z.infer<typeof DeploymentVerification>;
 type Summary = Verification['summary'];
 type Check = Verification['checks'][number];
 
-const H3 = 'm-0 border-b px-4 py-2 text-sm font-semibold';
+const H3 = 'm-0 border-b px-4 py-2 text-sm font-medium';
 const ROW =
   'max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:gap-y-1 max-sm:py-3 max-sm:[&>td]:border-0';
 
@@ -349,7 +349,7 @@ export function VerificationSection({
       )}
       {withdrawn.length > 0 && (
         <div className="border-t px-4 py-3">
-          <h4 className="m-0 text-[13px] font-semibold">Withdrawn links</h4>
+          <h4 className="m-0 text-[13px] font-medium">Withdrawn links</h4>
           <ul className="m-0 grid list-none gap-1 p-0 pt-1">
             {withdrawn.map((l) => {
               const w = l.withdrawal;
@@ -748,7 +748,7 @@ function Recovery({
       )}
       {earlier.length > 0 && (
         <div className="grid gap-1 px-4 py-3">
-          <h4 className="m-0 text-[13px] font-semibold">Earlier recovery actions</h4>
+          <h4 className="m-0 text-[13px] font-medium">Earlier recovery actions</h4>
           <ul className="m-0 grid list-none gap-2 p-0">{earlier.map(item)}</ul>
         </div>
       )}

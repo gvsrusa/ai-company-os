@@ -37,7 +37,7 @@ const IMPL_STATUS: Record<string, string> = {
   deviation_rejected: 'Deviation rejected: blocks task acceptance until a new review passes',
   render_failed: 'Not compared: rendering failed',
 };
-const H3 = 'm-0 text-base font-semibold';
+const H3 = 'm-0 text-base font-medium';
 
 export const dynamic = 'force-dynamic';
 
@@ -159,7 +159,7 @@ export default async function DesignBriefPage({
       {write && d.brief.status === 'exploring' && rendered.length > 0 && (
         <section aria-labelledby="review-h" className="mb-5 grid gap-3 rounded-lg border p-4">
           <div>
-            <h2 id="review-h" className="m-0 text-sm font-semibold">
+            <h2 id="review-h" className="m-0 text-sm font-medium">
               Review
             </h2>
             <p className="m-0 text-muted-foreground">

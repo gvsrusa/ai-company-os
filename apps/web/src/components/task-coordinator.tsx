@@ -90,7 +90,7 @@ export async function TaskCoordinatorSection({
       <div className="grid gap-1 px-4 py-3">
         {c.coordinator && c.assignedBy && c.assignedAt ? (
           <p className="m-0">
-            <strong className="font-semibold">{coordinatorName(c.coordinator)}</strong>
+            <strong className="font-medium">{coordinatorName(c.coordinator)}</strong>
             <span className="block text-[13px] text-muted-foreground">
               {c.assignedBy.id === c.coordinator.id
                 ? 'Took responsibility'

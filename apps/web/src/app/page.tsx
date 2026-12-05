@@ -50,7 +50,7 @@ export default async function Home() {
                       <Building2 aria-hidden="true" />
                     </span>
                     <span className="min-w-0 flex-1">
-                      <strong className="block font-semibold">{m.tenantName}</strong>
+                      <strong className="block font-medium">{m.tenantName}</strong>
                       <span className="text-xs text-muted-foreground">
                         {label(m.role)} · {m.tenantSlug}
                       </span>

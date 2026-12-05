@@ -113,7 +113,7 @@ export async function MergeCompletionPanel({
   const c = r.data;
   return (
     <section aria-labelledby={headingId} className="grid gap-2">
-      <h3 id={headingId} className="m-0 text-sm font-semibold">
+      <h3 id={headingId} className="m-0 text-sm font-medium">
         Merge completion
       </h3>
       {c.state === 'stale' && (

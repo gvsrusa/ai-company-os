@@ -429,7 +429,7 @@ export default async function CapabilityRequestPage({
       {write && steps.length > 0 && (
         <section aria-labelledby="step-h" className="mb-5 grid gap-3 rounded-lg border p-4">
           <div>
-            <h2 id="step-h" className="m-0 text-sm font-semibold">
+            <h2 id="step-h" className="m-0 text-sm font-medium">
               Next step
             </h2>
             <p className="m-0 text-muted-foreground">
@@ -532,7 +532,7 @@ export default async function CapabilityRequestPage({
                 <li key={a}>{a}</li>
               ))}
             </ul>
-            <h3 className="mt-2 mb-0 text-sm font-semibold">
+            <h3 className="mt-2 mb-0 text-sm font-medium">
               Why the current interface is not enough
             </h3>
             <p className="m-0">{r.gapEvidence}</p>
@@ -554,7 +554,7 @@ export default async function CapabilityRequestPage({
                 <ul className="m-0 list-none divide-y p-0">
                   {r.blockedTasks.map((b) => (
                     <li key={b.id} className="px-4 py-2">
-                      <Link className="font-semibold" href={`/t/${tenantId}/task/${b.id}`}>
+                      <Link className="font-medium" href={`/t/${tenantId}/task/${b.id}`}>
                         {b.title}
                       </Link>{' '}
                       — {label(b.state)}
@@ -602,7 +602,7 @@ export default async function CapabilityRequestPage({
                 <ul className="m-0 list-none divide-y p-0">
                   {duplicates.map((d) => (
                     <li key={d.id} className="px-4 py-2">
-                      <Link className="font-semibold" href={`/t/${tenantId}/cr/${d.id}`}>
+                      <Link className="font-medium" href={`/t/${tenantId}/cr/${d.id}`}>
                         {d.title}
                       </Link>{' '}
                       — {label(d.state)}

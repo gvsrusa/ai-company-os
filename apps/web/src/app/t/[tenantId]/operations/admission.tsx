@@ -115,7 +115,7 @@ export async function AdmissionSection({ tenantId }: { tenantId: string }) {
                     ) : (
                       <div className="mb-3 grid gap-3 text-sm sm:grid-cols-2">
                         <div>
-                          <h3 className="m-0 mb-1 text-sm font-semibold">Stops</h3>
+                          <h3 className="m-0 mb-1 text-sm font-medium">Stops</h3>
                           <ul className="m-0 list-disc space-y-1 ps-5">
                             {a.covers.map((x) => (
                               <li key={x}>{x}</li>
@@ -123,7 +123,7 @@ export async function AdmissionSection({ tenantId }: { tenantId: string }) {
                           </ul>
                         </div>
                         <div>
-                          <h3 className="m-0 mb-1 text-sm font-semibold">Keeps going</h3>
+                          <h3 className="m-0 mb-1 text-sm font-medium">Keeps going</h3>
                           <ul className="m-0 list-disc space-y-1 ps-5">
                             {a.doesNotCover.map((x) => (
                               <li key={x}>{x}</li>

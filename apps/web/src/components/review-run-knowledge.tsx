@@ -153,7 +153,7 @@ export function ReviewRunKnowledge({
       data-knowledge-for={selected || 'none'}
     >
       <input type="hidden" name="reviewedKnowledge" value={bound} />
-      <h3 id={`${field}-knowledge-h`} className="m-0 text-sm font-semibold">
+      <h3 id={`${field}-knowledge-h`} className="m-0 text-sm font-medium">
         Knowledge changed since this run
       </h3>
       <div aria-live="polite" className="grid gap-2">
@@ -225,7 +225,7 @@ export function ReviewRunKnowledge({
                     data-knowledge-new={isNew(c) || undefined}
                   >
                     {isNew(c) && (
-                      <span className="text-[13px] font-semibold">
+                      <span className="text-[13px] font-medium">
                         New since you opened this form
                       </span>
                     )}

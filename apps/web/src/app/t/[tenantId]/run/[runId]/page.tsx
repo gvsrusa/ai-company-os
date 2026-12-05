@@ -1043,7 +1043,7 @@ export default async function RunInspector({
                     <TableCell className="max-sm:hidden">
                       <Mono>{new Date(e.createdAt).toISOString().slice(11, 19)}</Mono>
                     </TableCell>
-                    <TableCell className="font-semibold max-sm:px-4 max-sm:whitespace-normal">
+                    <TableCell className="font-medium max-sm:px-4 max-sm:whitespace-normal">
                       {alert ? (
                         <span className="inline-flex items-center gap-1.5 text-destructive">
                           <TriangleAlert aria-hidden="true" className="size-4" />

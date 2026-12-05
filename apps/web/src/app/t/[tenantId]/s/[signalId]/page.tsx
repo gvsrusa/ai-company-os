@@ -126,7 +126,7 @@ export default async function SignalPage({
 
       {write && open && !s.applicationId && (
         <section aria-labelledby="triage-h" className="mb-5 grid gap-3 rounded-lg border p-4">
-          <h2 id="triage-h" className="m-0 text-sm font-semibold">
+          <h2 id="triage-h" className="m-0 text-sm font-medium">
             Triage
           </h2>
           {owners.length === 0 ? (
@@ -315,7 +315,7 @@ export default async function SignalPage({
                 <article key={c.id} className="grid gap-3 px-4 py-4" aria-labelledby={`cr-${c.id}`}>
                   <h3
                     id={`cr-${c.id}`}
-                    className="m-0 flex flex-wrap items-center gap-2 text-base font-semibold"
+                    className="m-0 flex flex-wrap items-center gap-2 text-base font-medium"
                   >
                     {c.summary} <StatusBadge status={c.status} text={label(c.status)} />{' '}
                     <Badge variant="outline">{c.risk} risk</Badge>

@@ -70,13 +70,13 @@ export function Peek({
             </dl>
             {data.body && (
               <>
-                <h3 className="mt-4 mb-1 text-sm font-semibold">{data.body.label}</h3>
+                <h3 className="mt-4 mb-1 text-sm font-medium">{data.body.label}</h3>
                 <pre className="code">{data.body.text}</pre>
               </>
             )}
             {data.list && (
               <>
-                <h3 className="mt-4 mb-1 text-sm font-semibold">{data.list.label}</h3>
+                <h3 className="mt-4 mb-1 text-sm font-medium">{data.list.label}</h3>
                 <ol className="m-0 list-decimal pl-5">
                   {data.list.items.map((x) => (
                     <li key={x}>{x}</li>

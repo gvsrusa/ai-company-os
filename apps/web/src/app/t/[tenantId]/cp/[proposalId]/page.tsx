@@ -117,7 +117,7 @@ export default async function MigrationPlanPage({
       {manage && open && !plan.approvedBy && !mine && (
         <section aria-labelledby="approve-h" className="mb-5 grid gap-3 rounded-lg border p-4">
           <div>
-            <h2 id="approve-h" className="m-0 text-sm font-semibold">
+            <h2 id="approve-h" className="m-0 text-sm font-medium">
               Approve the plan
             </h2>
             <p className="m-0 text-muted-foreground">
@@ -175,7 +175,7 @@ export default async function MigrationPlanPage({
                 text: `${i.consumerName} ${i.owningProjectName} ${i.migrationTask?.title ?? ''}`,
                 node: (
                   <TableRow key={`${i.consumerApplicationId}-${i.environment}`}>
-                    <TableCell className="pl-4 font-semibold">
+                    <TableCell className="pl-4 font-medium">
                       <Link href={`/t/${tenantId}/a/${i.consumerApplicationId}`}>
                         {i.consumerName}
                       </Link>{' '}

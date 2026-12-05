@@ -156,7 +156,7 @@ export function PushOptIn({ tenantId, push }: { tenantId: string; push: PushStat
 
   return (
     <details className="border-b px-4 py-3">
-      <summary className="cursor-pointer font-semibold">
+      <summary className="cursor-pointer font-medium">
         Notify me in this browser
         <span className="ml-2 font-normal text-muted-foreground">
           {local.state === 'checking' && push?.available ? 'Checking this browser…' : status}

@@ -158,7 +158,7 @@ export function DependencyPicker({ tenantId, taskId }: { tenantId: string; taskI
                 className="grid cursor-pointer gap-0.5 px-3 py-2 data-highlighted:bg-muted data-selected:bg-muted"
               >
                 <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <span className="min-w-0 font-semibold break-words">{c.title}</span>
+                  <span className="min-w-0 font-medium break-words">{c.title}</span>
                   <StatusBadge status={c.state} />
                 </span>
                 <span className="text-sm break-words text-muted-foreground">
@@ -189,7 +189,7 @@ export function DependencyPicker({ tenantId, taskId }: { tenantId: string; taskI
       {selected ? (
         <div className="grid gap-2">
           <p className="m-0" aria-live="polite">
-            Waits for: <span className="font-semibold">{selected.title}</span>{' '}
+            Waits for: <span className="font-medium">{selected.title}</span>{' '}
             <span className="text-muted-foreground">(project {selected.projectName})</span>
           </p>
           <ActionForm

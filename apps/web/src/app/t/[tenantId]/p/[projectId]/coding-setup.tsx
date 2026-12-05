@@ -70,7 +70,7 @@ export function CodingSetupPanel({
               {i + 1}.
             </span>
             <span className="min-w-52 flex-1">
-              <strong className="font-semibold">{s.title}</strong>
+              <strong className="font-medium">{s.title}</strong>
               <span className="block text-muted-foreground">
                 {s.evidence}
                 {s.observedAt && (
@@ -187,7 +187,8 @@ export function CodingSetupPanel({
                   <Link
                     data-slot="button"
                     className={buttonVariants({
-                      variant: s === next || a.kind === 'start_run' ? 'default' : 'outline',
+                      // Console (ADR-0212): the page head keeps the one amber action.
+                      variant: 'outline',
                       size: 'sm',
                     })}
                     href={actionHref(base, setup.companyId, a)}
@@ -303,7 +304,7 @@ export function CodingSetupPanel({
       <details className="group mb-5 rounded-lg border">
         <summary className="flex min-h-11 cursor-pointer list-none flex-wrap items-center gap-x-2 px-4 py-2 [&::-webkit-details-marker]:hidden">
           <ChevronRight aria-hidden="true" className="size-4 shrink-0 group-open:rotate-90" />
-          <span className="text-sm font-semibold">First deliverable accepted</span>
+          <span className="text-sm font-medium">First deliverable accepted</span>
           <span className="text-muted-foreground">
             <time dateTime={a.acceptedAt} title={when(a.acceptedAt)}>
               {ago(a.acceptedAt)}

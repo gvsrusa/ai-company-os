@@ -160,7 +160,7 @@ export function StartRunForm({
           <>
             {blocking.length > 0 && (
               <div className="notice error m-0">
-                <p className="m-0 font-semibold">This run cannot start:</p>
+                <p className="m-0 font-medium">This run cannot start:</p>
                 <ul className="m-0 mt-1 pl-5">
                   {blocking.map((r) => (
                     <li key={r.code}>
@@ -556,7 +556,7 @@ export function AttemptChooser({
   return (
     <section aria-labelledby="attempts-h" className="grid gap-2 border-y py-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 id="attempts-h" className="m-0 text-sm font-semibold">
+        <h3 id="attempts-h" className="m-0 text-sm font-medium">
           {heading}
         </h3>
         <div className="flex flex-wrap gap-2">

@@ -89,7 +89,7 @@ export async function MergeEvidence({
   }[e.state];
   return (
     <section aria-labelledby={headingId} className="grid gap-2">
-      <H id={headingId} className="m-0 text-sm font-semibold">
+      <H id={headingId} className="m-0 text-sm font-medium">
         Contract evidence for merge
       </H>
       <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1">

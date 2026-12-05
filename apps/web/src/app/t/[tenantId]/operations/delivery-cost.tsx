@@ -85,7 +85,7 @@ export function DeliveryCostSection({
               <TableRow key={i.projectId} className="align-top">
                 <TableCell className="pl-4 whitespace-normal">
                   <Link
-                    className="font-semibold text-foreground"
+                    className="font-medium text-foreground"
                     href={`${here}&project=${i.projectId}#delivery-tasks-h`}
                     aria-current={drill?.projectId === i.projectId ? 'true' : undefined}
                   >
@@ -125,7 +125,7 @@ export function DeliveryCostSection({
       {drill && (
         <section aria-labelledby="delivery-tasks-h" className="border-t">
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 bg-muted/50 px-4 py-2">
-            <h3 id="delivery-tasks-h" className="m-0 text-sm font-semibold" tabIndex={-1}>
+            <h3 id="delivery-tasks-h" className="m-0 text-sm font-medium" tabIndex={-1}>
               Accepted tasks in {drillName ?? 'this project'}
             </h3>
             <Link href={`${here}#delivery-h`}>Close</Link>

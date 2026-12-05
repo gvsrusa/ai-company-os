@@ -23,7 +23,7 @@ export default function TenantNotFound() {
           <FileQuestion aria-hidden="true" />
         </EmptyMedia>
         <EmptyTitle>
-          <h1 className="m-0 text-base font-semibold">Not found</h1>
+          <h1 className="m-0 text-base font-medium">Not found</h1>
         </EmptyTitle>
         <EmptyDescription>
           This record does not exist, was removed, or belongs to another organization.

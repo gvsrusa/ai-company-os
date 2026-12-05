@@ -164,7 +164,7 @@ export default async function WorkerPools({
                 text: p.name,
                 node: (
                   <TableRow key={p.id}>
-                    <TableCell className="pl-4 font-semibold">{p.name}</TableCell>
+                    <TableCell className="pl-4 font-medium">{p.name}</TableCell>
                     <TableCell>
                       {p.status === 'active' ? (
                         <StatusBadge status="active" text="Active" />

@@ -296,7 +296,7 @@ export default async function InterfaceRecord({
                 <TableBody>
                   {i.versions.map((v) => (
                     <TableRow key={v.id}>
-                      <TableCell className="pl-4 font-semibold">
+                      <TableCell className="pl-4 font-medium">
                         <Mono>{v.semanticVersion}</Mono>
                         <span className="block text-[13px] font-normal text-muted-foreground sm:hidden max-sm:whitespace-normal">
                           {v.environments.map(label).join(', ') || 'No environment'} · published{' '}
@@ -343,7 +343,7 @@ export default async function InterfaceRecord({
                 <TableBody>
                   {latest.operations.map((o) => (
                     <TableRow key={`${o.method} ${o.path}`}>
-                      <TableCell className="pl-4 font-semibold">{o.method}</TableCell>
+                      <TableCell className="pl-4 font-medium">{o.method}</TableCell>
                       <TableCell className="max-sm:pr-4 max-sm:whitespace-normal">
                         <code className="break-all">{o.path}</code>
                         <span className="block text-[13px] whitespace-normal font-normal text-muted-foreground sm:hidden">

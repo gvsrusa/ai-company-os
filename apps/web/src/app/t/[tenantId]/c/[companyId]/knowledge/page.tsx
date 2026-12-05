@@ -322,7 +322,7 @@ export default async function Knowledge({
                     ]}
                   />
                   <div className="mt-6 border-t pt-4">
-                    <h3 className="mt-0 mb-3 text-base font-semibold">Invalidate</h3>
+                    <h3 className="mt-0 mb-3 text-base font-medium">Invalidate</h3>
                     <ActionForm
                       id="knowledge-invalidate"
                       confirm={{
@@ -386,7 +386,7 @@ export default async function Knowledge({
                     <div className="flex flex-wrap items-center gap-2">
                       <KindBadge kind={h.kind} />
                       <Link
-                        className="font-semibold"
+                        className="font-medium"
                         href={`/t/${tenantId}/c/${companyId}/knowledge/${h.id}`}
                       >
                         {h.title}

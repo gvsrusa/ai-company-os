@@ -66,7 +66,7 @@ export function DeliveryLog({
         <TableBody>
           {items.map((d) => (
             <TableRow key={d.id}>
-              <TableCell className="pl-4 font-semibold">
+              <TableCell className="pl-4 font-medium">
                 {d.eventType} <Mono>{d.eventId.slice(0, 8)}</Mono>
               </TableCell>
               <TableCell>

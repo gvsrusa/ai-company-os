@@ -47,7 +47,7 @@ const TYPE: Record<string, string> = {
   fontWeight: 'Font weight',
   duration: 'Duration',
 };
-const H3 = 'm-0 px-4 pt-3 text-sm font-semibold';
+const H3 = 'm-0 px-4 pt-3 text-sm font-medium';
 
 /** DES-005: a design system's immutable versions, their tokens and components, and reuse. */
 export default async function DesignSystemPage({
@@ -186,7 +186,7 @@ export default async function DesignSystemPage({
                 <TableBody>
                   {tokens.map((tk) => (
                     <TableRow key={tk.name}>
-                      <TableCell className="pl-4 font-semibold">
+                      <TableCell className="pl-4 font-medium">
                         <Mono>{tk.name}</Mono>
                       </TableCell>
                       <TableCell>{TYPE[tk.type]}</TableCell>

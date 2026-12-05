@@ -323,7 +323,7 @@ export default async function Agents({
                 text: `${a.name} ${a.roleTitle}`,
                 node: (
                   <TableRow key={a.id}>
-                    <TableCell className="pl-4 font-semibold max-sm:whitespace-normal">
+                    <TableCell className="pl-4 font-medium max-sm:whitespace-normal">
                       {a.name}
                       <span className="block text-[13px] whitespace-normal font-normal text-muted-foreground sm:hidden">
                         {a.roleTitle} · {a.allowedTools.length}{' '}
@@ -659,7 +659,7 @@ export default async function Agents({
               <TableBody>
                 {approvalPolicies.items.map((p) => (
                   <TableRow key={p.action}>
-                    <TableCell className="pl-4 font-semibold whitespace-normal">
+                    <TableCell className="pl-4 font-medium whitespace-normal">
                       {APPROVAL_ACTION[p.action] ?? p.action}
                       {p.gatedEnvironments ? ` (${p.gatedEnvironments.join(', ')})` : ''}
                       {p.allowSoleApprover && (

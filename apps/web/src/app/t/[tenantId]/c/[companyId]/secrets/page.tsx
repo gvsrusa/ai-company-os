@@ -142,7 +142,7 @@ export default async function Secrets({
               <TableBody>
                 {secrets.map((s) => (
                   <TableRow key={s.name}>
-                    <TableCell className="pl-4 font-semibold">
+                    <TableCell className="pl-4 font-medium">
                       <Mono>{s.name}</Mono>
                     </TableCell>
                     <TableCell>

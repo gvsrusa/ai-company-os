@@ -236,7 +236,7 @@ export default async function ObjectiveRecord({
                   const counts = Object.entries(p.taskCounts);
                   return (
                     <TableRow key={p.id}>
-                      <TableCell className="pl-4 font-semibold whitespace-normal">
+                      <TableCell className="pl-4 font-medium whitespace-normal">
                         <Link href={`/t/${tenantId}/p/${p.id}`}>{p.name}</Link>
                         <span className="mt-1 block sm:hidden">
                           <StatusBadge status={p.status} />

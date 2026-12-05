@@ -70,7 +70,7 @@ export async function MergeRequiredChecks({
     s.readHeadSha === s.headSha && s.readCompleteness && s.readCompleteness !== 'complete';
   return (
     <section aria-labelledby={headingId} className="grid gap-2">
-      <h3 id={headingId} className="m-0 text-sm font-semibold">
+      <h3 id={headingId} className="m-0 text-sm font-medium">
         Required CI checks
       </h3>
       <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1">

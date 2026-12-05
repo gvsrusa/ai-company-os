@@ -189,7 +189,7 @@ export function TrackerSection({
               />
             )}
           </div>
-          <h3 className="m-0 border-t px-4 pt-3 text-sm font-semibold">Conflicts</h3>
+          <h3 className="m-0 border-t px-4 pt-3 text-sm font-medium">Conflicts</h3>
           {conflicts.length === 0 ? (
             <p className="m-0 px-4 py-3 text-muted-foreground">No conflicts.</p>
           ) : (

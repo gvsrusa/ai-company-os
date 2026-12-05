@@ -194,7 +194,7 @@ export default async function Requests({
                 text: `${r.title} ${appName.get(r.consumerApplicationId) ?? ''} ${appName.get(r.providerApplicationId) ?? ''}`,
                 node: (
                   <TableRow key={r.id}>
-                    <TableCell className="max-w-96 pl-4 font-semibold sm:min-w-48 whitespace-normal">
+                    <TableCell className="max-w-96 pl-4 font-medium sm:min-w-48 whitespace-normal">
                       <Link href={`/t/${tenantId}/cr/${r.id}`}>{r.title}</Link>
                       {r.escalatedAt && (
                         <>
@@ -238,7 +238,7 @@ export default async function Requests({
           ) : (
             candidates.groups.map((g) => (
               <article key={g.requests.map((r) => r.id).join()} className="border-t px-4 py-3">
-                <h3 className="m-0 text-sm font-semibold">
+                <h3 className="m-0 text-sm font-medium">
                   {g.requests.length} requests to {g.providerApplicationIds.length} applications
                 </h3>
                 <ul className="mt-2 mb-0 grid gap-1 pl-5">

@@ -1,8 +1,8 @@
 # Design system — AI Company OS web
 
-Direction: **Holding Pattern** on the Flight Strip layout (`docs/design/visual-identity.md`,
-APPROVED by the founder 2026-12-03; ADR-0211). It replaces the Ledger tokens and Inter
-(`docs/design/enterprise-ui.md`, 2026-11-23); Ledger's layout and pattern rules still hold.
+Direction: **Console** (Hallmark theme; `docs/design/console-paper/README.md`, APPROVED by the
+founder 2026-12-04; ADR-0212): warm paper in light, graphite in dark, the left sidebar kept. It
+replaces Holding Pattern (ADR-0211); Ledger's layout and pattern rules still hold.
 Foundation: shadcn/ui on Base UI with Tailwind CSS v4 (ADR-0049). Source of truth for tokens:
 `apps/web/src/app/globals.css`. Components: `apps/web/src/components/ui/` (stock shadcn) and the
 app-level pieces listed below. Do not invent tokens or restyle stock components per screen;
@@ -23,52 +23,51 @@ stylesheet survives in `@layer legacy` for screens not yet rebuilt; see "Migrati
 
 ## Tokens (light / dark via `prefers-color-scheme`)
 
-| Token                  | Light   | Dark    | Role                                    |
-| ---------------------- | ------- | ------- | --------------------------------------- |
-| `--background`         | #f4f0f7 | #160f1c | page canvas                             |
-| `--card`, `--sidebar`  | #ffffff | #21182a | surfaces: cards, strips, sidebar        |
-| `--foreground`         | #1c1224 | #f1eaf6 | body text                               |
-| `--muted`, `--accent`  | #ece4f2 | #2c2236 | muted fills, hover                      |
-| `--muted-foreground`   | #574a63 | #b3a6c0 | secondary text                          |
-| `--border`             | #ddd3e5 | #3a2e47 | borders, table rules                    |
-| `--input`              | #8a7c97 | #7d6e8c | form-control borders (3:1, WCAG 1.4.11) |
-| `--primary`, `--ring`  | #3f6b00 | #b8f25c | clearance: primary action, focus, state |
-| `--primary-foreground` | #ffffff | #160f1c | text on primary                         |
-| `--agent`, `--info`    | #005f8a | #7fd3ff | agent-authored content; informational   |
-| `--destructive`        | #b4181e | #ff7b7b | errors, destructive actions             |
-| `--success`            | #17703c | #5ed38a | good states                             |
-| `--warning`            | #8f4a00 | #f2b14c | waiting states, attention edge          |
-| `--radius`             | 0.75rem |         | 12 px cards, strips; controls 8–10 px   |
+Values are oklch in `globals.css`; hex here is the sRGB rendering.
 
-System settings (`globals.css`, utilities layer): `prefers-contrast: more` raises `--border`
-and `--line` to #6f6280 / #8f80a0 and secondary text to #3d3248 / #d9cfe3;
-`prefers-reduced-transparency` swaps the blurred dialog scrim for solid 50% black; on
-`pointer: coarse` fields are 44 px tall with 16 px text (no iOS focus zoom).
+| Token                     | Light   | Dark    | Role                                                |
+| ------------------------- | ------- | ------- | --------------------------------------------------- |
+| `--background`            | #faf8f4 | #0d1013 | page canvas                                         |
+| `--card`                  | #fefdfb | #15191c | surfaces: panels, strips                            |
+| `--sidebar`, `--muted`    | #f3f0ea | — / #1e2226 | sidebar, queue pane, muted fills, hover        |
+| `--foreground`            | #17130f | #eceff2 | body text                                           |
+| `--muted-foreground`      | #625c58 | #9da2a8 | secondary text                                      |
+| `--border`                | ≈#e2ddd6 | ≈#33383d | rules between rows and panels                    |
+| `--border-strong`         | —       | —       | link underlines, outline buttons                    |
+| `--input`                 | #8a8580 | #646a70 | form-control borders (3:1, WCAG 1.4.11)             |
+| `--primary`, `--person`   | #a15c00 | #f7b83d | amber: a person, waiting on a person, the primary action, focus |
+| `--agent`, `--info`       | #116bb5 | #6ebcfc | blue: a value the system wrote; agent-authored work |
+| `--success`               | #197037 | #61cb7c | good states                                         |
+| `--destructive`           | #b6322d | #f66d67 | errors, destructive actions                         |
+| `--*-soft`                | tints   | tints   | chip fills under the matching text colour           |
+| `--radius`                | 10 px   |         | panels; controls 6 px; chips 4 px                   |
+
+Every text pair computes ≥ 4.5:1 and every control border ≥ 3:1 in both modes.
+`prefers-contrast: more` strengthens `--border`/`--line` and secondary text;
+`prefers-reduced-transparency` swaps the blurred scrim for solid `--scrim`; on `pointer: coarse`
+fields are 44 px tall with 16 px text.
 
 The legacy layer still reads `--ink`, `--fog`, `--paper`, `--slate`, `--line`, `--teal*` and
-`--alert*`; they hold the Holding Pattern values above and disappear with that layer.
+`--alert*`; they hold the Console values and disappear with that layer.
 
-- Typography: IBM Plex Sans (`--font-plex-sans`), fallback `system-ui`. Body 0.875rem / 1.45;
-  h1 1.5rem / 600; section titles 1.125rem / 600; labels 0.75–0.875rem / 500, sentence case.
-  IBM Plex Mono (`--font-plex-mono`) for ids, versions, digests, model names and money. Sans loads
-  400/500/600/700 (500 and 700 are in use across screens). Both SIL OFL 1.1, self-hosted by
-  `next/font`.
-- Flight strip (`Strip` in `components/bits.tsx`): a record's key facts as bays of label + value
-  under its title (approval request, agent run). First bay = state.
-- Clearance: the human decision panel has a 4 px `--primary` left edge.
-- Strip rows ("Waiting for you"): a rounded chip with a 2 px `--primary` border names the hold.
-- Lists: server cursor pages (`ListPages`) when the API pages; otherwise `Paged`
-  (`components/paged.tsx`, client): filter + Previous/Next above 20 rows (10 on the home strip).
-- Shape: 1 px borders; shadow only on dialogs, drawers and toasts.
+- Typography: Host Grotesk (`--font-host`) 400/500 for everything people read; nothing above 500;
+  labels 0.75–0.875rem / 500, sentence case, never tracked capitals. Atkinson Hyperlegible Mono
+  (`--font-atkinson-mono`) for ids, revisions, versions, digests, times and counts; never for a
+  label, heading or button. Both SIL OFL 1.1, self-hosted by `next/font`.
+- Colour means one thing each: amber is a person; blue is the system. Green and red only for
+  status. Links are ink with a quiet underline that turns amber on hover.
+- Status (`StatusBadge`): a 4 px-radius chip on a soft tint with a word and an icon. Never a
+  coloured border around a cell.
+- Strip (`Strip` in `components/bits.tsx`): a record's key facts as one ruled surface.
+- Approval record: the pending queue (`ApprovalQueue`) beside the record at ≥ 960 px; a
+  promotion's revision set large in mono under the title (`PageHead reading`); request, decisions
+  and outcome as one Trail.
+- Lists: server cursor pages (`ListPages`) when the API pages; otherwise `Paged`.
+- Shape: 1 px hairlines; no resting shadows; depth by lightness steps.
 - Density: table rows 40 px; controls 32–36 px with a mouse and at least 44 px below 1024 px.
 - Icons: Lucide, 16 px, always next to a word or with an accessible name.
 - Focus: visible ring in `--ring` on every interactive element.
-- Motion: only on overlays (fade/slide, 100–200 ms); removed under `prefers-reduced-motion`.
-
-Contrast: the success and warning colours were darkened from the first sketch after the mockups
-measured 4.45:1 on their tinted badges; the final values pass axe (WCAG AA) in the mockups and in
-the app (`enterprise-ui-implemented/README.md`). Form-control borders use `--input`, darker than
-the approved mockups drew, to reach 3:1 against the surface (WCAG 1.4.11).
+- Motion: colour and transform only, 120–200 ms; removed under `prefers-reduced-motion`.
 
 ## Pattern rules
 

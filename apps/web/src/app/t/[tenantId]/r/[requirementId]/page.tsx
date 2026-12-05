@@ -328,7 +328,7 @@ function CarryForward({
           {cf.candidates.map((c) => (
             <li key={c.taskId} className={ROW}>
               <Link
-                className="min-w-40 flex-1 font-semibold"
+                className="min-w-40 flex-1 font-medium"
                 href={`/t/${tenantId}/task/${c.taskId}`}
               >
                 {c.title}
@@ -706,7 +706,7 @@ export default async function RequirementRecord({
               {tr.tasks.map((x) => (
                 <li key={x.linkId} className={ROW}>
                   <Link
-                    className="min-w-40 flex-1 font-semibold"
+                    className="min-w-40 flex-1 font-medium"
                     href={`/t/${tenantId}/task/${x.id}`}
                   >
                     {x.title}
@@ -793,7 +793,7 @@ export default async function RequirementRecord({
               {tr.designBriefs.map((b) => (
                 <li key={b.linkId} className={ROW}>
                   <Link
-                    className="min-w-40 flex-1 font-semibold"
+                    className="min-w-40 flex-1 font-medium"
                     href={`/t/${tenantId}/design/${b.id}`}
                   >
                     {b.title}
@@ -819,7 +819,7 @@ export default async function RequirementRecord({
               {tr.pullRequests.map((x) => (
                 <li key={x.id} className={ROW}>
                   <span className="min-w-40 flex-1">
-                    <a className="font-semibold" href={x.url} rel="noreferrer">
+                    <a className="font-medium" href={x.url} rel="noreferrer">
                       #{x.number}
                     </a>{' '}
                     <span className="text-muted-foreground">
@@ -850,7 +850,7 @@ export default async function RequirementRecord({
               {tr.interfaceVersions.map((v) => (
                 <li key={v.linkId} className={ROW}>
                   <Link
-                    className="min-w-40 flex-1 font-semibold"
+                    className="min-w-40 flex-1 font-medium"
                     href={`/t/${tenantId}/i/${v.interfaceId}`}
                   >
                     <Mono>{v.semanticVersion}</Mono>

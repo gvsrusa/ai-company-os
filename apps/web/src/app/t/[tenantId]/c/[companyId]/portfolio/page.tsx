@@ -240,7 +240,7 @@ export default async function Portfolio({
                   text: `${a.name} ${productName.get(a.productId) ?? ''} ${projectName.get(a.owningProjectId) ?? ''}`,
                   node: (
                     <TableRow key={a.id}>
-                      <TableCell className="pl-4 font-semibold max-sm:whitespace-normal">
+                      <TableCell className="pl-4 font-medium max-sm:whitespace-normal">
                         <Link href={`/t/${tenantId}/a/${a.id}`}>{a.name}</Link>
                         <span className="block text-[13px] whitespace-normal font-normal text-muted-foreground sm:hidden">
                           {productName.get(a.productId) ?? 'Unknown product'} ·{' '}
@@ -387,7 +387,7 @@ export default async function Portfolio({
                       key={p.id}
                       className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3"
                     >
-                      <span className="font-semibold">{p.name}</span>
+                      <span className="font-medium">{p.name}</span>
                       <StatusBadge status={p.lifecycle} text={label(p.lifecycle)} />
                       {p.description && (
                         <span className="basis-full text-muted-foreground">{p.description}</span>

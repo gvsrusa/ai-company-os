@@ -321,7 +321,7 @@ export default async function CompanyRecord({
                 className="border-b border-border last:border-b-0"
               >
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 bg-muted/50 px-4 py-2">
-                  <h3 id={`g-${key}`} className="m-0 text-sm font-semibold">
+                  <h3 id={`g-${key}`} className="m-0 text-sm font-medium">
                     {objective ? (
                       <Link
                         className="text-foreground no-underline hover:underline focus-visible:underline"

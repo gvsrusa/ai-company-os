@@ -46,7 +46,7 @@ export function RunOutcomeCheckNote({ check }: { check: z.infer<typeof RunOutcom
     );
   return (
     <section className="notice" aria-labelledby="outcome-unknown-h" role="status">
-      <h2 id="outcome-unknown-h" className="m-0 text-base font-semibold">
+      <h2 id="outcome-unknown-h" className="m-0 text-base font-medium">
         Outcome unknown
       </h2>
       <p className="m-0 mt-1">

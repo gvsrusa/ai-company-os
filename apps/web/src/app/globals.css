@@ -1,4 +1,7 @@
-/* Enterprise UI on shadcn/ui (ADR-0049), Holding Pattern identity (ADR-0211).
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: Console (by request) · redesign: full · nav: left sidebar kept (founder) · signature: the revision set large as a reading, the trail as one timeline · states: pending, executed · axes: light+dark/grotesk-sans/neutral · posture: restrained · contrast: pass · console: paper/graphite · v2.0.0 */
+/* Hallmark · pre-emit critique: P4 H4 E4 S4 R4 V4 · weakest: H, legacy screens still carry the old layer's spacing; kept to limit the diff */
+/* Hallmark · dropped decisions-h · Decisions and Execution merged into one Trail (approved layout change 4); the execute action is kept, reflowed over lines by prettier */
+/* Enterprise UI on shadcn/ui (ADR-0049), Console identity (ADR-0212).
    Layer order: Tailwind's reset < the pre-Tailwind stylesheet ("legacy") < shadcn/ui components
    and utilities. Screens move out of the legacy layer as they are rebuilt. */
 @layer theme, base, legacy, components, utilities;
@@ -7,118 +10,138 @@
 @import 'tailwindcss' source('..');
 @import 'tw-animate-css';
 
-/* Holding Pattern identity (docs/design/visual-identity.md, ADR-0211): plum neutrals, lime
-   clearance primary, blue marks agent-authored work. Dark follows the system setting. */
+/* Console identity (docs/design/console-paper/README.md, ADR-0212): Hallmark Console, the paper
+   colourway in light and graphite in dark. Amber is a person (and the one primary action); blue is
+   a value the system wrote. Dark follows the system setting. Contrast: ADR-0212. */
 :root {
-  /* Legacy token names, Holding Pattern values. ponytail: --teal* now hold the primary; the
-     names go away with the legacy layer. */
-  --ink: #1c1224;
-  --fog: #f4f0f7;
-  --paper: #ffffff;
-  --slate: #574a63;
-  --line: #ddd3e5;
-  --teal: #3f6b00;
-  --teal-ink: #ffffff;
-  --teal-wash: #e9f2dc;
-  --alert: #b4181e;
-  --alert-wash: #fdecec;
-  --radius-control: 12px;
+  /* Legacy token names, Console values. ponytail: --teal* hold the primary; the names go away
+     with the legacy layer. */
+  --ink: oklch(19% 0.01 60);
+  --fog: oklch(98% 0.006 85);
+  --paper: oklch(99.5% 0.003 85);
+  --slate: oklch(48% 0.01 60);
+  --line: oklch(89% 0.008 80);
+  --teal: oklch(52% 0.14 70);
+  --teal-ink: oklch(99.5% 0.003 85);
+  --teal-wash: oklch(95% 0.035 80);
+  --alert: oklch(52% 0.17 27);
+  --alert-wash: oklch(95% 0.03 27);
+  --radius-control: 6px;
   --space: 1rem;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --ink: #f1eaf6;
-    --fog: #160f1c;
-    --paper: #21182a;
-    --slate: #b3a6c0;
-    --line: #3a2e47;
-    --teal: #b8f25c;
-    --teal-ink: #160f1c;
-    --teal-wash: #26331a;
-    --alert: #ff7b7b;
-    --alert-wash: #3a1418;
+    --ink: oklch(95% 0.005 250);
+    --fog: oklch(17% 0.008 250);
+    --paper: oklch(21% 0.009 250);
+    --slate: oklch(71% 0.01 250);
+    --line: oklch(31% 0.01 250);
+    --teal: oklch(82% 0.15 80);
+    --teal-ink: oklch(18% 0.04 75);
+    --teal-wash: oklch(29% 0.05 80);
+    --alert: oklch(70% 0.17 25);
+    --alert-wash: oklch(24.5% 0.035 25);
     color-scheme: dark;
   }
 }
 
-/* shadcn/ui theme variables. Values and their measured contrast: docs/design/DESIGN_SYSTEM.md. */
+/* shadcn/ui theme variables. */
 :root {
-  --radius: 0.75rem;
-  --background: #f4f0f7;
-  --foreground: #1c1224;
-  --card: #ffffff;
-  --card-foreground: #1c1224;
-  --popover: #ffffff;
-  --popover-foreground: #1c1224;
-  --primary: #3f6b00;
-  --primary-foreground: #ffffff;
-  --secondary: #ece4f2;
-  --secondary-foreground: #1c1224;
-  --muted: #ece4f2;
-  --muted-foreground: #574a63;
-  --accent: #ece4f2;
-  --accent-foreground: #1c1224;
-  --destructive: #b4181e;
-  --success: #17703c;
-  --warning: #8f4a00;
-  --info: #005f8a;
-  /* Agent-authored content (actor chips, "requested by agent"). */
-  --agent: #005f8a;
-  --border: #ddd3e5;
-  /* Control boundaries need 3:1 against the surface (WCAG 1.4.11): 3.9:1 on white. */
-  --input: #8a7c97;
-  --ring: #3f6b00;
-  --sidebar: #ffffff;
+  --radius: 0.625rem;
+  --background: oklch(98% 0.006 85);
+  --foreground: oklch(19% 0.01 60);
+  --card: oklch(99.5% 0.003 85);
+  --card-foreground: oklch(19% 0.01 60);
+  --popover: oklch(99.5% 0.003 85);
+  --popover-foreground: oklch(19% 0.01 60);
+  --primary: oklch(52% 0.14 70);
+  --primary-foreground: oklch(99.5% 0.003 85);
+  --secondary: oklch(95.5% 0.008 85);
+  --secondary-foreground: oklch(19% 0.01 60);
+  --muted: oklch(95.5% 0.008 85);
+  --muted-foreground: oklch(48% 0.01 60);
+  --accent: oklch(95.5% 0.008 85);
+  --accent-foreground: oklch(19% 0.01 60);
+  --destructive: oklch(52% 0.17 27);
+  --success: oklch(48% 0.12 150);
+  --success-soft: oklch(94% 0.04 150);
+  --warning: oklch(52% 0.12 60);
+  --info: oklch(52% 0.14 250);
+  --info-soft: oklch(94% 0.03 250);
+  --person: oklch(50% 0.13 68);
+  --person-soft: oklch(94% 0.04 80);
+  --destructive-soft: oklch(95% 0.03 27);
+  /* Agent-authored content and values the system wrote: the instrument blue. */
+  --agent: oklch(52% 0.14 250);
+  --border: oklch(89% 0.008 80);
+  --border-strong: oklch(80% 0.01 80);
+  /* Control boundaries need 3:1 against the surface (WCAG 1.4.11): 3.6:1 on the card. */
+  --input: oklch(62% 0.01 70);
+  --ring: oklch(52% 0.14 70);
+  --sidebar: oklch(95.5% 0.008 85);
+  --scrim: oklch(19% 0.01 60 / 0.5);
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #160f1c;
-    --foreground: #f1eaf6;
-    --card: #21182a;
-    --card-foreground: #f1eaf6;
-    --popover: #21182a;
-    --popover-foreground: #f1eaf6;
-    --primary: #b8f25c;
-    --primary-foreground: #160f1c;
-    --secondary: #2c2236;
-    --secondary-foreground: #f1eaf6;
-    --muted: #2c2236;
-    --muted-foreground: #b3a6c0;
-    --accent: #2c2236;
-    --accent-foreground: #f1eaf6;
-    --destructive: #ff7b7b;
-    --success: #5ed38a;
-    --warning: #f2b14c;
-    --info: #7fd3ff;
-    --agent: #7fd3ff;
-    --border: #3a2e47;
-    --input: #7d6e8c;
-    --ring: #b8f25c;
-    --sidebar: #21182a;
+    --background: oklch(17% 0.008 250);
+    --foreground: oklch(95% 0.005 250);
+    --card: oklch(21% 0.009 250);
+    --card-foreground: oklch(95% 0.005 250);
+    --popover: oklch(21% 0.009 250);
+    --popover-foreground: oklch(95% 0.005 250);
+    --primary: oklch(82% 0.15 80);
+    --primary-foreground: oklch(18% 0.04 75);
+    --secondary: oklch(25% 0.01 250);
+    --secondary-foreground: oklch(95% 0.005 250);
+    --muted: oklch(25% 0.01 250);
+    --muted-foreground: oklch(71% 0.01 250);
+    --accent: oklch(25% 0.01 250);
+    --accent-foreground: oklch(95% 0.005 250);
+    --destructive: oklch(70% 0.17 25);
+    --success: oklch(76% 0.15 150);
+    --success-soft: oklch(24.5% 0.03 150);
+    --warning: oklch(80% 0.13 70);
+    --info: oklch(77% 0.12 245);
+    --info-soft: oklch(29% 0.05 245);
+    --person: oklch(82% 0.15 80);
+    --person-soft: oklch(29% 0.05 80);
+    --destructive-soft: oklch(24.5% 0.035 25);
+    --agent: oklch(77% 0.12 245);
+    --border: oklch(31% 0.01 250);
+    --border-strong: oklch(42% 0.012 250);
+    --input: oklch(52% 0.012 250);
+    --ring: oklch(82% 0.15 80);
+    --sidebar: oklch(13.5% 0.007 250);
   }
 }
 /* Increase Contrast (unlayered, so it beats the token blocks above): stronger separators and secondary text in both appearances. */
 @media (prefers-contrast: more) {
   :root {
-    --border: #6f6280;
-    --line: #6f6280;
-    --muted-foreground: #3d3248;
-    --slate: #3d3248;
+    --border: oklch(55% 0.01 70);
+    --line: oklch(55% 0.01 70);
+    --muted-foreground: oklch(36% 0.01 60);
+    --slate: oklch(36% 0.01 60);
   }
 }
 @media (prefers-contrast: more) and (prefers-color-scheme: dark) {
   :root {
-    --border: #8f80a0;
-    --line: #8f80a0;
-    --muted-foreground: #d9cfe3;
-    --slate: #d9cfe3;
+    --border: oklch(62% 0.012 250);
+    --line: oklch(62% 0.012 250);
+    --muted-foreground: oklch(86% 0.008 250);
+    --slate: oklch(86% 0.008 250);
   }
 }
 
 @theme inline {
-  --font-sans: var(--font-plex-sans), system-ui, sans-serif;
-  --font-mono: var(--font-plex-mono), ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  --font-sans: var(--font-host), system-ui, sans-serif;
+  --font-mono: var(--font-atkinson-mono), ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  --color-person: var(--person);
+  --color-person-soft: var(--person-soft);
+  --color-success-soft: var(--success-soft);
+  --color-info-soft: var(--info-soft);
+  --color-destructive-soft: var(--destructive-soft);
+  --color-border-strong: var(--border-strong);
   --color-agent: var(--agent);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -257,7 +280,7 @@
   @media (prefers-reduced-transparency: reduce) {
     [data-slot$='-overlay'] {
       backdrop-filter: none;
-      background: rgb(0 0 0 / 0.5);
+      background: var(--scrim);
     }
   }
 }
@@ -281,6 +304,21 @@
   html {
     -webkit-text-size-adjust: 100%;
   }
+  html,
+  body {
+    overflow-x: clip;
+  }
+  /* Console sets nothing above 500; emphasis is weight 500 and ink colour. */
+  b,
+  strong {
+    font-weight: 500;
+    color: var(--ink);
+  }
+  h1,
+  h2,
+  h3 {
+    letter-spacing: -0.02em;
+  }
   /* No orphans: balanced short headings, pretty body text (Baseline; ignored elsewhere). */
   h1,
   h2,
@@ -295,14 +333,19 @@
     margin: 0;
     background: var(--fog);
     color: var(--ink);
-    font-family: var(--font-plex-sans), system-ui, sans-serif;
+    font-family: var(--font-host), system-ui, sans-serif;
     font-size: 0.875rem;
     line-height: 1.45;
   }
   a:where(:not([data-slot], [class*='group/button'])) {
-    color: var(--teal);
+    color: var(--ink);
     text-decoration: underline;
+    text-decoration-color: var(--border-strong);
     text-underline-offset: 0.18em;
+    transition: text-decoration-color 120ms ease-out;
+  }
+  a:where(:not([data-slot], [class*='group/button'])):hover {
+    text-decoration-color: var(--teal);
   }
   /* Entity links in tables read as names: foreground, medium, underlined on hover and focus.
      Links inside sentences keep the underline above (WCAG 1.4.1). */
@@ -429,10 +472,8 @@
     padding: 0;
   }
   .rail-label {
-    font-size: 0.8rem;
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 500;
     color: var(--slate);
     margin: 0.9rem 0 0.15rem 0.6rem;
   }
@@ -451,8 +492,7 @@
     background: var(--paper);
   }
   .rail li a[aria-current] {
-    background: var(--teal-wash);
-    font-weight: 700;
+    font-weight: 500;
   }
   .rail li a[aria-current='page'] {
     box-shadow: inset 3px 0 0 var(--teal);
@@ -507,11 +547,11 @@
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
-      font-weight: 600;
+      font-weight: 500;
     }
     .rail-toggle .menu-label {
-      color: var(--teal);
-      font-weight: 600;
+      color: var(--ink);
+      font-weight: 500;
     }
     .rail-toggle .menu-label::after {
       content: '' / '';
@@ -598,7 +638,7 @@
     display: inline-flex;
     align-items: center;
     min-height: 2.75rem;
-    font-weight: 600;
+    font-weight: 500;
     border-radius: var(--radius-control);
     padding: 0.5rem 1.25rem;
     border: 1px solid var(--teal);
@@ -666,7 +706,7 @@
   }
   th {
     color: var(--slate);
-    font-weight: 600;
+    font-weight: 500;
   }
   td.slug {
     color: var(--slate);
@@ -683,7 +723,7 @@
     gap: 0.3rem;
   }
   .field label {
-    font-weight: 600;
+    font-weight: 500;
   }
   .field .help {
     color: var(--slate);
@@ -742,9 +782,6 @@
       border-radius: var(--radius);
       background: var(--paper);
       color: var(--ink);
-      box-shadow:
-        0 1px 2px rgb(0 0 0 / 0.06),
-        0 8px 24px rgb(0 0 0 / 0.12);
       max-height: min(20rem, 60vh);
     }
     select:where(:not([data-slot], [multiple])) option {
@@ -785,7 +822,7 @@
   }
   button:where(:not([data-slot])) {
     font: inherit;
-    font-weight: 600;
+    font-weight: 500;
     cursor: pointer;
     border-radius: var(--radius-control);
     padding: 0.5rem 1rem;
@@ -795,6 +832,9 @@
     justify-self: start;
   }
   button[disabled]:where(:not([data-slot])) {
+    border-color: var(--line);
+    background: var(--muted);
+    color: var(--slate);
     opacity: 0.6;
     cursor: progress;
   }
@@ -830,7 +870,7 @@
     color: var(--ink);
   }
   .notice dt {
-    font-weight: 600;
+    font-weight: 500;
   }
   .notice dd {
     margin: 0;
@@ -923,7 +963,7 @@
   .subnav a[aria-current='page'] {
     color: var(--ink);
     border-bottom-color: var(--teal);
-    font-weight: 600;
+    font-weight: 500;
   }
   .tag {
     display: inline-block;
@@ -946,10 +986,8 @@
   /* Knowledge kinds (KNW-008): distinct by fill, border style and weight, not by colour alone. */
   .kind {
     display: inline-block;
-    font-size: 0.6875rem;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 500;
     padding: 0.05rem 0.4rem;
     border-radius: 4px;
   }
@@ -1009,7 +1047,7 @@
     gap: 0.4rem;
   }
   .knowledge-meta dt {
-    font-weight: 600;
+    font-weight: 500;
     min-width: 6rem;
   }
   .knowledge-meta dd {
@@ -1025,7 +1063,7 @@
     gap: 0.5rem 1.25rem;
   }
   fieldset.checks legend {
-    font-weight: 600;
+    font-weight: 500;
     margin-bottom: 0.3rem;
     padding: 0;
   }
@@ -1052,7 +1090,7 @@
   .code-field textarea,
   code,
   .digest {
-    font-family: var(--font-plex-mono), ui-monospace, 'SFMono-Regular', Menlo, monospace;
+    font-family: var(--font-atkinson-mono), ui-monospace, 'SFMono-Regular', Menlo, monospace;
     font-size: 0.85rem;
   }
   .code-field textarea {
@@ -1269,7 +1307,7 @@
     gap: 0.35rem;
   }
   .once input {
-    font-family: var(--font-plex-mono), ui-monospace, 'SFMono-Regular', Menlo, monospace;
+    font-family: var(--font-atkinson-mono), ui-monospace, 'SFMono-Regular', Menlo, monospace;
     font-size: 0.85rem;
   }
   .inline-forms {
@@ -1283,7 +1321,7 @@
     min-width: 0;
   }
   .plan-action {
-    font-weight: 600;
+    font-weight: 500;
   }
   ul.tree,
   ul.tree ul {
@@ -1353,7 +1391,7 @@
     min-width: 0;
   }
   .attention .kind-label {
-    font-weight: 700;
+    font-weight: 500;
   }
   .attention .facts {
     display: block;
@@ -1405,7 +1443,7 @@
       min-height: 2.75rem;
       border-top: 1px solid var(--line);
       color: var(--teal);
-      font-weight: 600;
+      font-weight: 500;
       cursor: pointer;
       list-style: none;
     }
@@ -1457,7 +1495,7 @@
   .tag.state-failed,
   .tag.state-blocked {
     background: var(--alert-wash);
-    font-weight: 700;
+    font-weight: 500;
   }
   .section-head {
     display: flex;
@@ -1479,7 +1517,7 @@
     display: flex;
     align-items: center;
     color: var(--teal);
-    font-weight: 600;
+    font-weight: 500;
     cursor: pointer;
   }
 
@@ -1577,7 +1615,7 @@
     text-decoration: none;
   }
   .org-box .org-name {
-    font-weight: 700;
+    font-weight: 500;
     min-width: 0;
   }
   .org-box small {
@@ -1594,7 +1632,7 @@
   }
   .rail .count.due {
     color: var(--ink);
-    font-weight: 700;
+    font-weight: 500;
   }
   .rail-tree,
   .rail-more ul {
@@ -1713,10 +1751,8 @@
     margin: 0 0 1.75rem;
   }
   .band h2 {
-    font-size: 0.8rem;
-    font-weight: 700;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
+    font-size: 0.8125rem;
+    font-weight: 500;
     color: var(--slate);
     margin: 0 0 0.4rem;
   }
@@ -1780,7 +1816,7 @@
   }
   .rows > li > a,
   .rows.people > li > :first-child {
-    font-weight: 600;
+    font-weight: 500;
   }
   .rows .r-time {
     text-align: right;
@@ -1956,10 +1992,13 @@
     content: '' / '';
     transform: translateY(-0.15rem) rotate(45deg);
   }
+  /* Console (ADR-0212): the current page is a raised surface with a 2px amber edge, not a fill. */
   .rail li a[aria-current='page'] {
-    background: var(--teal-wash);
-    color: var(--teal);
-    box-shadow: inset 3px 0 var(--teal);
+    background: var(--paper);
+    color: var(--ink);
+    box-shadow:
+      inset 2px 0 var(--teal),
+      inset 0 0 0 1px var(--line);
   }
   .rail-label {
     margin: 1rem 0 0.25rem 0.5rem;
@@ -1997,7 +2036,7 @@
     grid-row: span 2;
   }
   .org-box .org-name {
-    font-weight: 600;
+    font-weight: 500;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -2014,7 +2053,7 @@
     width: 1.75rem;
     height: 1.75rem;
     font-size: 0.6875rem;
-    font-weight: 600;
+    font-weight: 500;
   }
   .org-logo {
     border-radius: 6px;
@@ -2136,7 +2175,7 @@
     border: 1px solid var(--line);
     border-radius: 4px;
     font:
-      0.6875rem var(--font-plex-mono),
+      0.6875rem var(--font-atkinson-mono),
       ui-monospace,
       monospace;
     color: var(--slate);

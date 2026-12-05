@@ -93,7 +93,7 @@ export function ReviewRunBrief({
   return (
     <div ref={ref} className="field" data-run-brief-for={selected || 'none'}>
       <section aria-labelledby={`${field}-brief-h`} className="grid gap-2 border-y py-3">
-        <h3 id={`${field}-brief-h`} className="m-0 text-sm font-semibold">
+        <h3 id={`${field}-brief-h`} className="m-0 text-sm font-medium">
           Brief used by this run
         </h3>
         <div aria-live="polite" className="grid gap-2">

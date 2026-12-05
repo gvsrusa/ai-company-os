@@ -232,7 +232,7 @@ export async function Releases({
                     key={d.id}
                     className="max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:items-start max-sm:gap-y-2 max-sm:py-3 max-sm:[&>td]:border-0"
                   >
-                    <TableCell className="min-w-28 pl-4 font-semibold whitespace-normal max-sm:h-auto">
+                    <TableCell className="min-w-28 pl-4 font-medium whitespace-normal max-sm:h-auto">
                       {label(d.environment)}
                       {d.requiresApproval ? ' (approval required)' : ''}
                       {/* Narrow screens: the revision rides under the environment; the artifact and
@@ -493,7 +493,7 @@ export async function Releases({
                 <div key={repo.id} className="grid gap-2">
                   <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
                     <p className="m-0">
-                      <span className="font-semibold">{repo.name}</span>{' '}
+                      <span className="font-medium">{repo.name}</span>{' '}
                       {sync ? (
                         <>
                           GitHub Actions read{' '}
@@ -551,7 +551,7 @@ export async function Releases({
         )}
         {history.length > 0 && (
           <div className="grid gap-2 border-b px-4 py-3">
-            <p className="m-0 font-semibold">CI history loaded</p>
+            <p className="m-0 font-medium">CI history loaded</p>
             <ul className="m-0 grid list-none gap-2 p-0">
               {history.map((h) => {
                 const gaps = h.attempts.filter((a) =>
@@ -629,7 +629,7 @@ export async function Releases({
                     ? { 'data-state': 'selected', 'aria-current': 'true' as const }
                     : {})}
                 >
-                  <TableCell className="pl-4 font-semibold">
+                  <TableCell className="pl-4 font-medium">
                     <Mono>{b.revision.slice(0, 12)}</Mono>
                     {/* Narrow screens: which run (and attempt) rides under the revision. */}
                     <span className="block font-normal text-muted-foreground sm:hidden">

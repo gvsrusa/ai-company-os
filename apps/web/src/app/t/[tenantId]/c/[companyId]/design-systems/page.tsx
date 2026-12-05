@@ -104,7 +104,7 @@ export default async function DesignSystemsPage({
               text: s.name,
               node: (
                 <TableRow key={s.id}>
-                  <TableCell className="pl-4 font-semibold">
+                  <TableCell className="pl-4 font-medium">
                     <Link href={`/t/${tenantId}/ds/${s.id}`}>{s.name}</Link>
                   </TableCell>
                   <TableCell className={s.latestVersion ? '' : 'text-muted-foreground'}>

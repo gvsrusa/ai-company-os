@@ -124,7 +124,7 @@ export function HoldingUp({
                   <TableRow key={key} className="align-top">
                     <TableCell className="pl-4 whitespace-normal">
                       <Link
-                        className={`font-semibold ${quiet}`}
+                        className={`font-medium ${quiet}`}
                         href={b.kind === 'task' ? `${base}/task/${key}` : `${base}/cr/${key}`}
                       >
                         {title}

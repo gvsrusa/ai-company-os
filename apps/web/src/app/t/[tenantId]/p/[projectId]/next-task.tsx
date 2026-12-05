@@ -162,7 +162,7 @@ export function NextTaskSection({
           {r?.kind === 'runnable' && r.match && (
             <p className="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
               <span>
-                <strong className="font-semibold">{r.match.agent.name}</strong> can start it in{' '}
+                <strong className="font-medium">{r.match.agent.name}</strong> can start it in{' '}
                 <span className="font-mono text-[13px]">{r.match.repository.name}</span>
                 {r.match.workerPool
                   ? ` on the private worker pool ${r.match.workerPool.name}.`
@@ -189,7 +189,7 @@ export function NextTaskSection({
           {r?.kind === 'blocked' && r.best && (
             <>
               <p className="m-0">
-                Not yet: closest is <strong className="font-semibold">{r.best.agent.name}</strong>
+                Not yet: closest is <strong className="font-medium">{r.best.agent.name}</strong>
                 {r.complete ? '' : ` (judged ${r.judged} of ${r.candidates} employees)`}.
               </p>
               {r.best.blockers.length > 0 ? (
@@ -261,7 +261,7 @@ export function NextTaskSection({
             <>
               <p className="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
                 <span>
-                  <strong className="font-semibold">{emp.match.agent.name}</strong> can start it
+                  <strong className="font-medium">{emp.match.agent.name}</strong> can start it
                   without a repository
                   {emp.match.workerPool
                     ? ` on the private worker pool ${emp.match.workerPool.name}.`
@@ -297,7 +297,7 @@ export function NextTaskSection({
           {emp?.searched && !emp.match && emp.best && (
             <>
               <p className="m-0">
-                Not yet: closest is <strong className="font-semibold">{emp.best.agent.name}</strong>
+                Not yet: closest is <strong className="font-medium">{emp.best.agent.name}</strong>
                 {r?.complete ? '' : ` (judged ${r?.judged} of ${r?.candidates} employees)`}.
               </p>
               <ul className="m-0 pl-5 text-muted-foreground">

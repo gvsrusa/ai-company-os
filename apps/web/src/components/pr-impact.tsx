@@ -66,7 +66,7 @@ export async function PullRequestImpact({
   const c = r.ok ? r.data.check : null;
   return (
     <section aria-labelledby={headingId} className="mt-3 grid gap-2">
-      <h4 id={headingId} className="m-0 text-sm font-semibold">
+      <h4 id={headingId} className="m-0 text-sm font-medium">
         Consumer impact
       </h4>
       {!r.ok ? (
@@ -125,7 +125,7 @@ export async function PullRequestImpact({
                   <Fragment key={i.interfaceId}>
                     <TableRow className="max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:gap-y-1 max-sm:py-2 max-sm:[&>td]:border-0">
                       <TableCell className="pl-0 whitespace-normal max-sm:h-auto">
-                        <span className="font-semibold">{i.interfaceName}</span>
+                        <span className="font-medium">{i.interfaceName}</span>
                         <span className="block text-muted-foreground">
                           <Mono>{i.sourcePath}</Mono>
                           {i.versions && i.versions.length > 0

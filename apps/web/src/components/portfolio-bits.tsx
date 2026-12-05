@@ -78,7 +78,7 @@ export async function CapabilityQueueSection({
             <TableBody>
               {q.items.map((i) => (
                 <TableRow key={i.requestId}>
-                  <TableCell className="max-w-96 pl-4 font-semibold whitespace-normal">
+                  <TableCell className="max-w-96 pl-4 font-medium whitespace-normal">
                     <Link href={`/t/${tenantId}/cr/${i.requestId}`}>{i.title}</Link>
                     {i.capacityNote && (
                       <span className="font-normal text-muted-foreground"> — {i.capacityNote}</span>
@@ -259,7 +259,7 @@ export async function VersionLifecycle({
             >
               <div className="flex flex-wrap items-start gap-x-4 gap-y-2 px-4 py-3">
                 <div className="min-w-60 flex-1">
-                  <h3 id={`dep-${d.interfaceVersionId}`} className="m-0 text-sm font-semibold">
+                  <h3 id={`dep-${d.interfaceVersionId}`} className="m-0 text-sm font-medium">
                     {d.semanticVersion}: {label(d.lifecycle)}
                   </h3>
                   <dl className="kv">

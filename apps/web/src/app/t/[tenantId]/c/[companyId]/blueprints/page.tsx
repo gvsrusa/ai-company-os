@@ -173,7 +173,7 @@ export default async function Blueprints({
                     <div role="group" aria-labelledby={`bp-${b.id}-h`}>
                       <div className="flex flex-wrap items-start gap-x-4 gap-y-2 px-4 py-3">
                         <div className="min-w-60 flex-1">
-                          <h3 id={`bp-${b.id}-h`} className="m-0 text-sm font-semibold">
+                          <h3 id={`bp-${b.id}-h`} className="m-0 text-sm font-medium">
                             {b.name}
                           </h3>
                           {b.description && <p className="mt-1 mb-0">{b.description}</p>}
@@ -222,7 +222,7 @@ export default async function Blueprints({
                               text: `${v.number} ${v.digest} ${companyName(v.capturedFromCompanyId)}`,
                               node: (
                                 <TableRow key={v.id}>
-                                  <TableCell className="pl-4 font-semibold">
+                                  <TableCell className="pl-4 font-medium">
                                     <Mono>{v.number}</Mono>
                                   </TableCell>
                                   <TableCell>
@@ -300,7 +300,7 @@ export default async function Blueprints({
             {chosen && plan?.ok && (
               <div className="border-t">
                 <div className="px-4 py-3">
-                  <h3 id="plan-h" className="m-0 text-sm font-semibold">
+                  <h3 id="plan-h" className="m-0 text-sm font-medium">
                     Plan for {chosen.blueprintName}, version {chosen.number}
                   </h3>
                   <p className="mt-1 mb-0 text-muted-foreground">
@@ -336,16 +336,16 @@ export default async function Blueprints({
                       <TableBody>
                         {plan.data.items.map((i) => (
                           <TableRow key={`${i.kind}:${i.key}`}>
-                            <TableCell className="pl-4 font-semibold">{KIND[i.kind]}</TableCell>
+                            <TableCell className="pl-4 font-medium">{KIND[i.kind]}</TableCell>
                             <TableCell>
                               <Mono>{i.key}</Mono>
                             </TableCell>
                             <TableCell
                               className={`max-w-96 whitespace-normal ${
                                 i.action === 'conflict'
-                                  ? 'font-semibold text-destructive'
+                                  ? 'font-medium text-destructive'
                                   : i.action === 'weakens'
-                                    ? 'font-semibold text-warning'
+                                    ? 'font-medium text-warning'
                                     : ''
                               }`}
                             >

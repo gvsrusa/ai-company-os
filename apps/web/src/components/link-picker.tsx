@@ -212,7 +212,7 @@ export function RequirementLinkPicker({
                 className="grid cursor-pointer gap-0.5 px-3 py-2 data-disabled:cursor-default data-disabled:opacity-70 data-highlighted:bg-muted data-selected:bg-muted"
               >
                 <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <span className="min-w-0 font-semibold break-words">{c.title}</span>
+                  <span className="min-w-0 font-medium break-words">{c.title}</span>
                   {c.status && <StatusBadge status={c.status} />}
                   {c.linkId ? (
                     <span className="text-sm text-muted-foreground">Linked</span>
@@ -250,7 +250,7 @@ export function RequirementLinkPicker({
       {selected ? (
         <div className="grid gap-2">
           <p className="m-0" aria-live="polite">
-            Selected: <span className="font-semibold">{selected.title}</span>
+            Selected: <span className="font-medium">{selected.title}</span>
           </p>
           <ActionForm
             key={selected.id}

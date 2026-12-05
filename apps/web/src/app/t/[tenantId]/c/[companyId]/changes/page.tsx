@@ -481,7 +481,7 @@ export default async function Changes({
         </div>
         {projects.items.length > 1 && (
           <fieldset className="m-0 grid gap-1.5 border-0 p-0">
-            <legend className="mb-1.5 p-0 text-sm font-semibold">
+            <legend className="mb-1.5 p-0 text-sm font-medium">
               Projects <span className="font-normal text-muted-foreground">(none = all)</span>
             </legend>
             <div className="flex flex-wrap gap-x-5 gap-y-1.5">
@@ -588,7 +588,7 @@ export default async function Changes({
                       >
                         <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                           <Link
-                            className="font-semibold text-foreground no-underline hover:underline focus-visible:underline"
+                            className="font-medium text-foreground no-underline hover:underline focus-visible:underline"
                             href={link}
                           >
                             {title}

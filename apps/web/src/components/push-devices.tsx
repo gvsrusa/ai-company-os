@@ -104,7 +104,7 @@ export function PushDevices({
   const kinds = (d: PushDevice) => d.kinds.map((k) => kindLabels[k] ?? k).join(', ') || 'Nothing';
   return (
     <div className="grid gap-2">
-      <h3 id={headingId} className="m-0 text-[15px] font-semibold">
+      <h3 id={headingId} className="m-0 text-[15px] font-medium">
         My notification devices
         <span className="ml-2 font-normal text-muted-foreground tabular-nums">
           {devices.length}

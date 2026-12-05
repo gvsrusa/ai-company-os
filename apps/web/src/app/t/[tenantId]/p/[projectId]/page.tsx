@@ -329,7 +329,7 @@ export default async function ProjectRecord({
   const row = (i: AttentionItem) => (
     <li key={i.key} className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5">
       <span className="min-w-52 flex-1">
-        <strong className="font-semibold">{i.kind}</strong> · {i.title}
+        <strong className="font-medium">{i.kind}</strong> · {i.title}
         <span className="block text-muted-foreground">
           Owner: {i.owner} · Status: {i.status}.
         </span>
@@ -386,7 +386,7 @@ export default async function ProjectRecord({
           key={s}
           href={stateHref(s)}
           aria-current={filter === s ? 'true' : undefined}
-          className={`${urgentText ? 'font-semibold text-destructive' : 'text-muted-foreground'} ${filter === s ? 'underline' : 'no-underline hover:underline focus-visible:underline'}`}
+          className={`${urgentText ? 'font-medium text-destructive' : 'text-muted-foreground'} ${filter === s ? 'underline' : 'no-underline hover:underline focus-visible:underline'}`}
         >
           {n(c)} {stateWord(s)}
         </Link>,
@@ -706,7 +706,7 @@ export default async function ProjectRecord({
                     aria-current={coordinator === c ? 'true' : undefined}
                     className={
                       coordinator === c
-                        ? 'font-semibold text-foreground underline'
+                        ? 'font-medium text-foreground underline'
                         : 'text-muted-foreground no-underline hover:underline focus-visible:underline'
                     }
                   >
@@ -804,7 +804,7 @@ export default async function ProjectRecord({
               <p className="m-0 flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3">
                 <span>
                   Serves{' '}
-                  <Link className="font-semibold" href={`${base}/o/${objective.id}`}>
+                  <Link className="font-medium" href={`${base}/o/${objective.id}`}>
                     {objective.title}
                   </Link>
                 </span>
@@ -877,7 +877,7 @@ export default async function ProjectRecord({
                 <TableBody>
                   {requirements.items.map((r) => (
                     <TableRow key={r.id}>
-                      <TableCell className="pl-4 font-semibold">
+                      <TableCell className="pl-4 font-medium">
                         <Link href={`${base}/r/${r.id}`}>{r.key}</Link>
                       </TableCell>
                       <TableCell className="min-w-60 whitespace-normal max-sm:min-w-40">
@@ -961,7 +961,7 @@ export default async function ProjectRecord({
             {adoption.configured ? (
               <p className="m-0 px-4 py-3">
                 Uses{' '}
-                <Link className="font-semibold" href={`${base}/ds/${adoption.designSystemId}`}>
+                <Link className="font-medium" href={`${base}/ds/${adoption.designSystemId}`}>
                   {adoption.designSystemName} <Mono>{adoption.semver}</Mono>
                 </Link>
                 {adoption.adoptedAt && (
@@ -1063,7 +1063,7 @@ export default async function ProjectRecord({
                     key={b.id}
                     className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5"
                   >
-                    <Link className="min-w-40 flex-1 font-semibold" href={`${base}/design/${b.id}`}>
+                    <Link className="min-w-40 flex-1 font-medium" href={`${base}/design/${b.id}`}>
                       {b.title}
                     </Link>
                     <StatusBadge
@@ -1118,7 +1118,7 @@ export default async function ProjectRecord({
                 <TableBody>
                   {dash.recentRuns.map((r) => (
                     <TableRow key={r.id}>
-                      <TableCell className="pl-4 font-semibold">
+                      <TableCell className="pl-4 font-medium">
                         <Link href={`${base}/run/${r.id}`}>
                           {r.agentName}
                           <span className="sr-only">, run of {when(r.createdAt)}</span>
@@ -1156,7 +1156,7 @@ export default async function ProjectRecord({
                     key={c.id}
                     className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5"
                   >
-                    <Link className="min-w-40 flex-1 font-semibold" href={`${base}/cr/${c.id}`}>
+                    <Link className="min-w-40 flex-1 font-medium" href={`${base}/cr/${c.id}`}>
                       {c.title}
                     </Link>
                     <span className="text-muted-foreground">

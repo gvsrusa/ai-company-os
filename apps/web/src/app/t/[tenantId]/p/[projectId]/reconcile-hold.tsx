@@ -75,7 +75,7 @@ export function ReconcileHoldForm({
         {check.state === 'failed' && <p className="m-0 text-destructive">{check.error}</p>}
         {p && !p.matched && p.unmatched && (
           <div className="notice m-0">
-            <p className="m-0 font-semibold">This hold cannot be reconciled</p>
+            <p className="m-0 font-medium">This hold cannot be reconciled</p>
             <p className="m-0 mt-1">{p.unmatched.message}</p>
           </div>
         )}

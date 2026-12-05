@@ -61,7 +61,7 @@ function Unknown({ reason }: { reason: string }) {
   );
 }
 
-const H4 = 'm-0 text-sm font-semibold';
+const H4 = 'm-0 text-sm font-medium';
 
 type Trace = z.infer<typeof DeploymentTrace>;
 
@@ -196,7 +196,8 @@ export default async function DeploymentTracePage({
         <span>{title}</span>
       </nav>
       <PageHead
-        title={title}
+        title={`Deployment to ${label(d.environment)}`}
+        reading={d.revision.slice(0, 12)}
         meta={
           <>
             <StatusBadge status={d.status} text={label(d.status.replace('_', ' '))} />
@@ -511,7 +512,7 @@ export default async function DeploymentTracePage({
                   className="grid gap-2 px-4 py-4"
                   aria-labelledby={`pr-${pr.id}`}
                 >
-                  <h3 id={`pr-${pr.id}`} className="m-0 text-base font-semibold">
+                  <h3 id={`pr-${pr.id}`} className="m-0 text-base font-medium">
                     <a href={pr.url} rel="noreferrer noopener">
                       Pull request #{pr.number}
                     </a>{' '}

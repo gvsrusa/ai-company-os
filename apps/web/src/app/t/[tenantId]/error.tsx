@@ -33,7 +33,7 @@ export default function TenantError({
           {denied ? <ShieldAlert aria-hidden="true" /> : <TriangleAlert aria-hidden="true" />}
         </EmptyMedia>
         <EmptyTitle>
-          <h1 className="m-0 text-base font-semibold">
+          <h1 className="m-0 text-base font-medium">
             {denied ? 'You do not have access to this page' : 'This page could not be loaded'}
           </h1>
         </EmptyTitle>

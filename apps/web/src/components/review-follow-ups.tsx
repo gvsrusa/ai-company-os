@@ -41,7 +41,7 @@ export function ReviewFollowUps({
     <ul className="m-0 mt-1.5 list-none space-y-1.5 p-0 text-[13px]">
       {f.answers.map((a) => (
         <li key={a.questionId} className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="font-semibold">Answer ready</span>
+          <span className="font-medium">Answer ready</span>
           <Link href={at(a.questionId)}>
             {personLabel(a.assigneeUserId, people)} answered your question about{' '}
             {a.cited === 'run' ? 'a run' : 'evidence'}
@@ -68,7 +68,7 @@ export function ReviewFollowUps({
       ))}
       {f.needsAnotherTeammate.map((s) => (
         <li key={s.questionId} className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="font-semibold">Needs another teammate</span>
+          <span className="font-medium">Needs another teammate</span>
           <span className="text-muted-foreground">
             {personLabel(s.assigneeUserId, people)} {CANNOT_ANSWER[s.reason]}.
           </span>

@@ -157,14 +157,14 @@ export default async function Operations({
                 {states.map(([s, c]) => (
                   <div key={s} className="rounded-md bg-muted px-3 py-2">
                     <dt className="text-xs text-muted-foreground">{label(s.replace(/_/g, ' '))}</dt>
-                    <dd className="m-0 text-xl font-semibold tabular-nums">{n(c)}</dd>
+                    <dd className="m-0 text-xl font-medium tabular-nums">{n(c)}</dd>
                   </div>
                 ))}
               </dl>
             )}
             {ops.recentFailures.length > 0 && (
               <div className="border-t">
-                <h3 className="m-0 px-4 pt-3 pb-1 text-sm font-semibold">Recent failures</h3>
+                <h3 className="m-0 px-4 pt-3 pb-1 text-sm font-medium">Recent failures</h3>
                 <ul className="m-0 list-none divide-y p-0">
                   {ops.recentFailures.map((f) => (
                     <li key={f.runId} className="flex flex-wrap gap-x-3 gap-y-1 px-4 py-2">
@@ -236,7 +236,7 @@ export default async function Operations({
                   <TableRow>
                     <TableHead
                       scope="row"
-                      className="pl-4 max-sm:pl-3 max-sm:pr-1 font-semibold text-foreground"
+                      className="pl-4 max-sm:pl-3 max-sm:pr-1 font-medium text-foreground"
                     >
                       Incidents
                     </TableHead>
@@ -249,7 +249,7 @@ export default async function Operations({
                   <TableRow>
                     <TableHead
                       scope="row"
-                      className="pl-4 max-sm:pl-3 max-sm:pr-1 font-semibold text-foreground"
+                      className="pl-4 max-sm:pl-3 max-sm:pr-1 font-medium text-foreground"
                     >
                       Vulnerabilities
                     </TableHead>
@@ -283,7 +283,7 @@ export default async function Operations({
               <dd>{n(ops.reliability.untriagedSignals)}</dd>
             </dl>
             <div className="border-t">
-              <h3 className="m-0 px-4 pt-3 pb-1 text-sm font-semibold">
+              <h3 className="m-0 px-4 pt-3 pb-1 text-sm font-medium">
                 Overdue policy attestations
               </h3>
               {ops.reliability.overdueAttestations.length === 0 ? (
@@ -352,7 +352,7 @@ export default async function Operations({
               <TableBody>
                 {ops.usageByProject.map((u) => (
                   <TableRow key={u.projectId}>
-                    <TableCell className="pl-4 font-semibold">
+                    <TableCell className="pl-4 font-medium">
                       <Link href={`/t/${tenantId}/p/${u.projectId}`}>{u.projectName}</Link>
                       <span className="block text-[13px] font-normal whitespace-normal text-muted-foreground tabular-nums sm:hidden">
                         {n(u.steps)} steps · {n(u.toolCalls)} tool calls · {n(u.promptTokens)}{' '}
@@ -558,7 +558,7 @@ function MonthlySpend({
               <TableRow key={u.projectId}>
                 <TableCell className="pl-4 whitespace-normal">
                   <Link
-                    className="font-semibold text-foreground"
+                    className="font-medium text-foreground"
                     href={`/t/${tenantId}/p/${u.projectId}`}
                   >
                     {u.projectName}

@@ -22,9 +22,19 @@ next-env.d.ts
 docs/design/enterprise-ui-mockups/**/*.png
 docs/design/enterprise-ui-mockups/**/index.html
 docs/design/enterprise-ui-implemented/*.png
+docs/design/console-paper-implemented/*.jpg
+docs/design/console-paper/mockups/shots/
 
 # Local agent tool state
 .lean-ctx/
 .superpowers/
 /test-results-r[0-9]*/
 /target/
+
+# Design screenshots and HTML mockups stay local (kept on disk, not tracked)
+docs/design/**/*.png
+docs/design/**/*.jpg
+docs/design/**/*.html
+docs/design/hallmark-options/
+docs/design/console-paper/mockups/
+.hallmark/

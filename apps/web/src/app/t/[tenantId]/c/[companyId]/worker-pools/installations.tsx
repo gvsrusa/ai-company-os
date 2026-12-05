@@ -57,7 +57,7 @@ export async function InstallationsSection({
             <li key={pool.id} className="grid gap-3 py-3">
               <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 px-4">
                 <div className="min-w-48 flex-1">
-                  <h3 className="m-0 text-base font-semibold">{pool.name}</h3>
+                  <h3 className="m-0 text-base font-medium">{pool.name}</h3>
                   <p className="m-0 mt-1 flex flex-wrap gap-2 text-sm">
                     {list.sharedTokenJobs ? (
                       <Badge variant="secondary">Shared token runs jobs</Badge>

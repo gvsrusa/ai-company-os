@@ -207,7 +207,7 @@ export default async function Incidents({
                   text: `${s.title} ${s.applicationId ? appName(s.applicationId) : ''}`,
                   node: (
                     <TableRow key={s.id}>
-                      <TableCell className="max-w-96 min-w-48 pl-4 font-semibold whitespace-normal">
+                      <TableCell className="max-w-96 min-w-48 pl-4 font-medium whitespace-normal">
                         <Link href={`/t/${tenantId}/s/${s.id}`}>{s.title}</Link>
                       </TableCell>
                       <TableCell>{label(s.kind)}</TableCell>
@@ -257,7 +257,7 @@ export default async function Incidents({
                       className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3"
                     >
                       <div className="min-w-0 flex-1">
-                        <Link href={`/t/${tenantId}/s/${s.id}`} className="font-semibold">
+                        <Link href={`/t/${tenantId}/s/${s.id}`} className="font-medium">
                           {s.title}
                         </Link>{' '}
                         <span className="text-muted-foreground">
@@ -337,7 +337,7 @@ export default async function Incidents({
                 text: `${o.applicationName} ${o.owningProjectName} ${o.departmentName ?? ''}`,
                 node: (
                   <TableRow key={o.applicationId}>
-                    <TableCell className="pl-4 font-semibold">
+                    <TableCell className="pl-4 font-medium">
                       <Link href={`/t/${tenantId}/a/${o.applicationId}`}>{o.applicationName}</Link>
                     </TableCell>
                     <TableCell>
@@ -559,7 +559,7 @@ export default async function Incidents({
                   text: `${s.name} ${s.webhookPath}`,
                   node: (
                     <TableRow key={s.id}>
-                      <TableCell className="pl-4 font-semibold">{s.name}</TableCell>
+                      <TableCell className="pl-4 font-medium">{s.name}</TableCell>
                       <TableCell>
                         <StatusBadge status={s.status} />
                       </TableCell>

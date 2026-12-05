@@ -132,7 +132,7 @@ export async function BaselineCheckPanel({
   return (
     <div className="border-t px-4 py-3" aria-labelledby="baseline-h">
       <LiveRefresh active={open && !lost} intervalMs={3000} />
-      <h3 id="baseline-h" className="m-0 text-sm font-semibold">
+      <h3 id="baseline-h" className="m-0 text-sm font-medium">
         Repository tests before the first run
       </h3>
       <p className="m-0 mt-1 text-muted-foreground">
@@ -185,7 +185,7 @@ export async function BaselineCheckPanel({
         {outcome && !open && <p className="m-0 text-muted-foreground">{outcome.detail}</p>}
         {c && !open && s.stale.length > 0 && (
           <p className="m-0">
-            <strong className="font-semibold">Out of date:</strong>{' '}
+            <strong className="font-medium">Out of date:</strong>{' '}
             {s.stale.map((x) => STALE[x]).join(', and ')} this check ran.
           </p>
         )}
@@ -212,7 +212,7 @@ export async function BaselineCheckPanel({
 
       {tested && s.canRequest && (
         <div className="mt-3 border-t pt-3" aria-labelledby="baseline-start-h">
-          <h4 id="baseline-start-h" className="m-0 text-sm font-semibold">
+          <h4 id="baseline-start-h" className="m-0 text-sm font-medium">
             Start from this tested baseline
           </h4>
           <dl className="kv mt-1.5">
