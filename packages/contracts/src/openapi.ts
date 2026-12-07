@@ -76,6 +76,7 @@ import {
   RunFilesWritten,
 } from './run-files.js';
 import { ChangeReviewCreate, ChangeReviewResult, ChangesPage, ChangesQuery } from './changes.js';
+import { CoworkRosterPage, CoworkRosterQuery } from './cowork-roster.js';
 import {
   RunAbandonmentReview,
   RunAbandonment,
@@ -583,6 +584,8 @@ export const API_ROUTES = [
   ['get', '/v1/companies/:companyId/agents'],
   ['get', '/v1/agents/:agentId'],
   ['get', '/v1/agents/:agentId/runs'],
+  // Cowork 02: the company roster (working now, waiting for a person, eligible to start).
+  ['get', '/v1/companies/:companyId/cowork/roster'],
   ['get', '/v1/companies/:companyId/execution-policy'],
   ['put', '/v1/companies/:companyId/execution-policy'],
   ['post', '/v1/companies/:companyId/model-endpoints'],
@@ -1760,6 +1763,9 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/agents/{agentId}/runs': {
         get: tenantGet({ agentId: Uuid }, AgentRunHistory, ListQuery),
+      },
+      '/v1/companies/{companyId}/cowork/roster': {
+        get: tenantGet({ companyId: Uuid }, CoworkRosterPage, CoworkRosterQuery),
       },
       '/v1/companies/{companyId}/model-endpoints': {
         post: tenantCreate({ companyId: Uuid }, ModelEndpointCreate, ModelEndpoint),
