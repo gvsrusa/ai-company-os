@@ -8,11 +8,7 @@ use std::{
 pub(crate) fn cursor(prefix: &str, data: Value) -> Value {
     format!("{prefix}:{}", URL_SAFE_NO_PAD.encode(data.to_string())).into()
 }
-pub fn decode(
-    prefix: &str,
-    input: &Value,
-    binding: &Value,
-) -> Result<Option<Value>, JobError> {
+pub fn decode(prefix: &str, input: &Value, binding: &Value) -> Result<Option<Value>, JobError> {
     if input.is_null() || input == "" {
         return Ok(None);
     }
