@@ -29,10 +29,7 @@ export default async function CoworkActivity({
   const sp = await searchParams;
   const preset = ACTIVITY_WINDOWS.find((w) => w.value === sp.window) ?? ACTIVITY_WINDOWS[0];
   // A paging session keeps its `since` in the URL so later pages read the same window.
-  const since =
-    sp.cursor && sp.since && ISO.test(sp.since)
-      ? sp.since
-      : windowStart(preset.ms);
+  const since = sp.cursor && sp.since && ISO.test(sp.since) ? sp.since : windowStart(preset.ms);
   const [company, people] = await Promise.all([
     api(Company, `/v1/companies/${encodeURIComponent(companyId)}`, { tenantId }).then(must),
     loadPeople(tenantId),

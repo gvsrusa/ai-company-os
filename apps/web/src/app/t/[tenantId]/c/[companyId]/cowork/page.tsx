@@ -1,9 +1,11 @@
 import type { Metadata } from 'next';
+import { Suspense } from 'react';
 import { Company } from '@aicos/contracts';
 import { TabNav } from '@/components/bits';
 import { SectionTitle } from '@/components/catalog-bits';
 import { api } from '@/server/api';
 import { loadPeople, must } from '@/server/data';
+import { CoworkComposer, CoworkComposerLoading } from './_composer/composer';
 import { ActivitySummary } from './activity/activity-feed';
 import { RosterSummary } from './team/roster-summary';
 import { CoworkWork } from './work/work-inbox';
@@ -22,7 +24,7 @@ export default async function CoworkPage({
   searchParams,
 }: {
   params: Promise<{ tenantId: string; companyId: string }>;
-  searchParams: Promise<{ view?: string; work?: string; workCursor?: string }>;
+  searchParams: Promise<{ view?: string; work?: string; workCursor?: string; planner?: string }>;
 }) {
   const { tenantId, companyId } = await params;
   const sp = await searchParams;
@@ -56,7 +58,12 @@ export default async function CoworkPage({
         people={people}
         base={cowork}
         searchParams={sp}
-      />
+        keep={sp.planner ? { planner: sp.planner } : {}}
+      >
+        <Suspense fallback={<CoworkComposerLoading />}>
+          <CoworkComposer tenantId={tenantId} companyId={companyId} planner={sp.planner} />
+        </Suspense>
+      </CoworkWork>
       <div className="grid gap-x-8 lg:grid-cols-2">
         <RosterSummary tenantId={tenantId} companyId={companyId} />
         <ActivitySummary tenantId={tenantId} companyId={companyId} people={people} />
