@@ -1,4 +1,7 @@
-SELECT (to_jsonb(s) || jsonb_build_object('cursor_ts',s.at::text,'reviewed_at',rv.reviewed_at))::text FROM (
+-- Cowork 03: the page is chosen first (order, cursor, review filter, limit); only then is each run
+-- event's place in its run timeline (ADR-0149: sequence, 1-based position, inspector page) read.
+SELECT (to_jsonb(s) || jsonb_build_object('cursor_ts',s.at::text,'place',pl.place))::text FROM (
+SELECT s.*, rv.reviewed_at FROM (
   SELECT 'task_transition' AS source_type, x.id, x.created_at AS at,
          'task_transition' AS kind, x.actor_type, x.actor_id,
          t.project_id, NULL::uuid AS counterpart_project_id,
@@ -12,7 +15,8 @@ SELECT (to_jsonb(s) || jsonb_build_object('cursor_ts',s.at::text,'reviewed_at',r
   -- attributed to the person the same tenant's abandonment record for that run names
   -- (one row per run at most); free text alone never makes it one.
   SELECT 'run_event', e.id, e.created_at,
-         CASE WHEN e.type = 'RUN_QUEUED' THEN 'run_queued' ELSE 'run_outcome' END,
+         CASE WHEN e.type = 'RUN_QUEUED' THEN 'run_queued'
+              WHEN e.type = 'RUN_STARTED' THEN 'run_started' ELSE 'run_outcome' END,
          CASE WHEN e.type = 'RUN_QUEUED' OR ab.run_id IS NOT NULL THEN 'human'
               ELSE 'agent' END,
          CASE WHEN e.type = 'RUN_QUEUED' THEN r.initiated_by
@@ -21,7 +25,7 @@ SELECT (to_jsonb(s) || jsonb_build_object('cursor_ts',s.at::text,'reviewed_at',r
          t.id, t.title, t.state,
          'agent_run', r.id, a.name,
          jsonb_build_object(
-           'runId', r.id, 'agentName', a.name,
+           'runId', r.id, 'agentName', a.name, 'seq', e.seq,
            'outcome', coalesce(r.outcome, CASE e.type
              WHEN 'RUN_COMPLETED' THEN 'completed_unverified'
              WHEN 'RUN_FAILED' THEN 'failed'
@@ -35,7 +39,7 @@ SELECT (to_jsonb(s) || jsonb_build_object('cursor_ts',s.at::text,'reviewed_at',r
       ON ab.tenant_id = e.tenant_id AND ab.run_id = e.run_id
      AND e.type = 'RUN_FAILED' AND e.payload->'abandoned' = 'true'::jsonb
    WHERE e.company_id = $1::text::uuid AND r.project_id = ANY($2::text[]::uuid[])
-     AND e.type IN ('RUN_QUEUED', 'RUN_COMPLETED', 'RUN_FAILED', 'RUN_CANCELLED', 'BUDGET_EXHAUSTED')
+     AND e.type IN ('RUN_QUEUED', 'RUN_STARTED', 'RUN_COMPLETED', 'RUN_FAILED', 'RUN_CANCELLED', 'BUDGET_EXHAUSTED')
      AND e.created_at > $3::text::timestamptz AND e.created_at <= $4::text::timestamptz
   UNION ALL
   SELECT 'pull_request', pr.id, pr.created_at, 'pull_request_opened', 'agent', r.agent_id,
@@ -268,3 +272,15 @@ WHERE ($7::text IS NULL OR (s.at,s.source_type,s.id)>($7::text::timestamptz,$8,$
   AND (NOT $10 OR rv.source_id IS NULL)
 ORDER BY s.at, s.source_type, s.id
 LIMIT $11
+) s
+LEFT JOIN LATERAL (
+  SELECT jsonb_build_object('seq', n.seq, 'position', n.position, 'pageAfter',
+           CASE WHEN n.position <= $12 THEN -1 ELSE (
+             SELECT b.seq FROM run_events b WHERE b.tenant_id = $5::text::uuid AND b.run_id = n.run
+              ORDER BY b.seq OFFSET ((n.position - 1) / $12) * $12 - 1 LIMIT 1) END) AS place
+    FROM (SELECT (s.d->>'runId')::uuid AS run, (s.d->>'seq')::int AS seq,
+                 (SELECT count(*)::int FROM run_events x
+                   WHERE x.tenant_id = $5::text::uuid AND x.run_id = (s.d->>'runId')::uuid
+                     AND x.seq <= (s.d->>'seq')::int) AS position) n
+   WHERE s.source_type = 'run_event') pl ON true
+ORDER BY s.at, s.source_type, s.id

@@ -172,6 +172,7 @@ async fn feed(
         .bind(after.as_ref().map(|p| &p.id))
         .bind(view == "unreviewed")
         .bind(limit + 1)
+        .bind(runs::PAGE_SIZE as i32)
         .fetch_all(&mut *ctx.tx)
         .await?;
     let more = raw.len() > limit as usize;

@@ -32,6 +32,7 @@ export * from './review-assignment.js';
 export * from './run-outcome.js';
 export * from './dependencies.js';
 export * from './changes.js';
+export * from './cowork-work.js';
 export * from './baseline-checks.js';
 export * from './first-deliverable.js';
 export * from './task-list.js';

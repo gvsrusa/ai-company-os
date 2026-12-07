@@ -97,9 +97,12 @@ function href(base: string, i: Item) {
       return questionHref(base, i) ?? `${base}/task/${i.subject.id}`;
     case 'agent_run':
       // ADR-0193: an owner's closure opens the recorded decision on the run.
-      return i.detail.kind === 'run_outcome' && i.detail.closedBy
-        ? `${base}/run/${i.subject.id}#abandon-h`
-        : `${base}/run/${i.subject.id}`;
+      if (i.detail.kind === 'run_outcome' && i.detail.closedBy)
+        return `${base}/run/${i.subject.id}#abandon-h`;
+      // Cowork 03 (ADR-0149): the exact event, on the timeline page that holds it.
+      if ('place' in i.detail && i.detail.place)
+        return `${base}/run/${i.subject.id}?after=${i.detail.place.pageAfter}#event-${i.detail.place.seq}`;
+      return `${base}/run/${i.subject.id}`;
     case 'pull_request':
       return i.task ? `${base}/task/${i.task.id}?tab=evidence#pr-${i.subject.id}` : null;
     case 'design_brief':
@@ -183,6 +186,8 @@ function describe(
       return { text: `${label(words(d.from))} → ${words(d.to)}`, note: d.reason || null };
     case 'run_queued':
       return { text: `Run queued for ${d.agentName}`, note: null };
+    case 'run_started':
+      return { text: `Run by ${d.agentName} started`, note: null };
     case 'run_outcome': {
       // ADR-0193: an owner's administrative closure, not an observed agent failure.
       if (d.closedBy)
@@ -327,7 +332,11 @@ function who(i: Item, people: People, agents: Map<string, string>) {
   // The sender GitHub named: provider text, not a person of this company.
   if (i.detail.kind === 'pull_request_reported')
     return i.detail.sender ? `${i.detail.sender} on GitHub` : 'GitHub (sender not named)';
-  if (i.detail.kind === 'run_outcome' || i.detail.kind === 'run_queued') {
+  if (
+    i.detail.kind === 'run_outcome' ||
+    i.detail.kind === 'run_queued' ||
+    i.detail.kind === 'run_started'
+  ) {
     if (i.actorType === 'agent') return i.detail.agentName;
   }
   if (i.actorType === 'agent') return agents.get(i.actorId) ?? 'An AI employee';

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { RUN_OUTCOMES } from '@aicos/domain';
 import { Timestamp, Uuid, Version } from './common.js';
-import { TaskState } from './runtime.js';
+import { RunEventPlace, TaskState } from './runtime.js';
 
 /**
  * Company "Changes since" (ADR-0110): what happened across a company's projects in a time window
@@ -45,6 +45,8 @@ export const ChangesQuery = z
 export const ChangeKind = z.enum([
   'task_transition',
   'run_queued',
+  /** Cowork 03: the worker recorded the run's start (its RUN_STARTED event). */
+  'run_started',
   'run_outcome',
   'pull_request_opened',
   'pull_request_checks',
@@ -118,6 +120,12 @@ const TaskReviewHandoff = {
   current: z.boolean(),
 };
 
+/**
+ * Run event entries (`run_queued`, `run_started`, `run_outcome`) carry `place` (Cowork 03,
+ * ADR-0149): the event's sequence, its 1-based position in the run timeline and the `after` of the
+ * inspector page that holds it, so a link opens that exact event even past the first page. Optional
+ * only so responses recorded before it was added still decode; the API always sends it.
+ */
 export const ChangeDetail = z.discriminatedUnion('kind', [
   z
     .object({
@@ -128,12 +136,28 @@ export const ChangeDetail = z.discriminatedUnion('kind', [
       reason: z.string(),
     })
     .strict(),
-  z.object({ kind: z.literal('run_queued'), runId: Uuid, agentName: z.string() }).strict(),
+  z
+    .object({
+      kind: z.literal('run_queued'),
+      runId: Uuid,
+      agentName: z.string(),
+      place: RunEventPlace.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('run_started'),
+      runId: Uuid,
+      agentName: z.string(),
+      place: RunEventPlace.optional(),
+    })
+    .strict(),
   z
     .object({
       kind: z.literal('run_outcome'),
       runId: Uuid,
       agentName: z.string(),
+      place: RunEventPlace.optional(),
       /** The run's recorded outcome; `completed_unverified` is not an acceptance. */
       outcome: z.enum(RUN_OUTCOMES),
       failureReason: z.string().nullable(),
