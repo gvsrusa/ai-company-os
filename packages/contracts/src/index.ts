@@ -56,3 +56,4 @@ export * from './run-reviews.js';
 export * from './run-mandates.js';
 export * from './credential-broker.js';
 export * from './knowledge-quarantine.js';
+export * from './device-appearance.js';

@@ -24,6 +24,7 @@ import {
   type PaletteRecord,
 } from '@/app/palette-actions';
 import { Button } from '@/components/ui/button';
+import { RAIL_EVENT } from './appearance';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 
 const COOKIE = 'aicos_rail';
@@ -269,6 +270,12 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                   ? `${scopeId}:${stateIn}`
                   : null;
   const [railHidden, setRailHidden] = useState(collapsed);
+  // A saved device appearance (Cowork slice 24) can show or hide the sidebar too.
+  useEffect(() => {
+    const sync = (e: Event) => setRailHidden((e as CustomEvent<boolean>).detail);
+    window.addEventListener(RAIL_EVENT, sync);
+    return () => window.removeEventListener(RAIL_EVENT, sync);
+  }, []);
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<PaletteItem[] | null>(null);
   const [failed, setFailed] = useState(false);

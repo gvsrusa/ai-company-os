@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Activity, Building2, CircleCheck, House, Map as MapIcon } from 'lucide-react';
+import { Activity, Building2, CircleCheck, House, Map as MapIcon, SunMoon } from 'lucide-react';
 import { MORE_SECTIONS, SECTIONS } from './sections';
 
 /**
@@ -90,7 +90,7 @@ export function RailPlace({
 }
 
 /** "Alice Alpha" → "AA"; one word gives its first two letters. */
-const initials = (name: string) => {
+export const initials = (name: string) => {
   const [first = '', second] = name.trim().split(/\s+/);
   return (second ? first.charAt(0) + second.charAt(0) : first.slice(0, 2)).toUpperCase();
 };
@@ -278,6 +278,19 @@ export function RailNav({
                 <p className="empty rail-empty">No companies yet.</p>
               </li>
             )}
+          </ul>
+        </nav>
+        <nav aria-label="Account">
+          <ul className="rail-list rail-account">
+            <li>
+              <Link
+                href={`${base}/settings/appearance`}
+                aria-current={page(`${base}/settings/appearance`)}
+              >
+                <SunMoon aria-hidden="true" />
+                Appearance
+              </Link>
+            </li>
           </ul>
         </nav>
         <div className="rail-user">

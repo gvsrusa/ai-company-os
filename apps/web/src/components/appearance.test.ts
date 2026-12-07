@@ -1,0 +1,243 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_APPEARANCE } from '@aicos/contracts';
+import {
+  ACTIVE_KEY,
+  DENSITY_ATTR,
+  MODE_ATTR,
+  applyAppearance,
+  clearAppearance,
+  effectiveMode,
+  preferenceKey,
+  readActive,
+  readPreference,
+  resetPreference,
+  rootAttributes,
+  savePreference,
+  shouldApplyRail,
+  writeActive,
+  type StorageLike,
+} from './appearance';
+import { appearanceKeyFor } from '../server/appearance-key';
+
+class MemoryStorage implements StorageLike {
+  readonly map = new Map<string, string>();
+  getItem(k: string) {
+    return this.map.get(k) ?? null;
+  }
+  setItem(k: string, v: string) {
+    this.map.set(k, v);
+  }
+  removeItem(k: string) {
+    this.map.delete(k);
+  }
+}
+
+/** Storage that throws on every call, as Safari private mode or blocked site data does. */
+const broken: StorageLike = {
+  getItem: () => {
+    throw new DOMException('denied', 'SecurityError');
+  },
+  setItem: () => {
+    throw new DOMException('quota', 'QuotaExceededError');
+  },
+  removeItem: () => {
+    throw new DOMException('denied', 'SecurityError');
+  },
+};
+
+class FakeRoot {
+  readonly attrs = new Map<string, string>();
+  setAttribute(n: string, v: string) {
+    this.attrs.set(n, v);
+  }
+  removeAttribute(n: string) {
+    this.attrs.delete(n);
+  }
+}
+
+const alice = appearanceKeyFor('11111111-1111-4111-8111-111111111111');
+const bob = appearanceKeyFor('22222222-2222-4222-8222-222222222222');
+const dark = { mode: 'dark', density: 'compact', rail: 'collapsed' } as const;
+
+describe('person key', () => {
+  it('is opaque, stable and distinct per subject', () => {
+    expect(alice).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    expect(alice).toBe(appearanceKeyFor('11111111-1111-4111-8111-111111111111'));
+    expect(alice).not.toBe(bob);
+    expect(preferenceKey(alice)).not.toContain('1111');
+  });
+  it('refuses anything else as a storage namespace', () => {
+    expect(() => preferenceKey('')).toThrow();
+    expect(() => preferenceKey('../alice')).toThrow();
+    expect(() => preferenceKey('alice@alpha.test')).toThrow();
+  });
+});
+
+describe('reading stored preferences (untrusted input)', () => {
+  it('starts with the defaults when nothing is saved', () => {
+    const r = readPreference(new MemoryStorage(), alice);
+    expect(r).toEqual({ status: 'none', choices: DEFAULT_APPEARANCE, revision: 0 });
+  });
+
+  it.each([
+    ['not JSON', '{dark'],
+    ['wrong shape', JSON.stringify({ mode: 'dark' })],
+    [
+      'unknown enum',
+      JSON.stringify({
+        schemaVersion: 1,
+        revision: 1,
+        mode: 'neon',
+        density: 'compact',
+        rail: 'expanded',
+      }),
+    ],
+    ['extra key', JSON.stringify({ schemaVersion: 1, revision: 1, ...dark, css: 'x' })],
+    ['obsolete schema', JSON.stringify({ schemaVersion: 0, revision: 4, ...dark })],
+    ['oversized', JSON.stringify({ schemaVersion: 1, revision: 1, ...dark, pad: 'x'.repeat(600) })],
+  ])('rejects and removes %s', (_, raw) => {
+    const s = new MemoryStorage();
+    s.setItem(preferenceKey(alice), raw);
+    const r = readPreference(s, alice);
+    expect(r.status).toBe('rejected');
+    expect(r.choices).toEqual(DEFAULT_APPEARANCE);
+    expect(s.map.has(preferenceKey(alice))).toBe(false);
+  });
+
+  it('treats unavailable storage as defaults, never as an error page', () => {
+    expect(readPreference(null, alice).status).toBe('unavailable');
+    expect(readPreference(broken, alice)).toEqual({
+      status: 'unavailable',
+      choices: DEFAULT_APPEARANCE,
+      revision: 0,
+    });
+    expect(savePreference(broken, alice, dark, 0)).toEqual({ status: 'unavailable' });
+    expect(savePreference(null, alice, dark, 0)).toEqual({ status: 'unavailable' });
+    expect(resetPreference(broken, alice, 0)).toEqual({ status: 'unavailable' });
+    expect(readActive(broken)).toBeNull();
+    expect(() => writeActive(broken, alice)).not.toThrow();
+  });
+
+  it('reports a full storage on save without throwing', () => {
+    const s = new MemoryStorage();
+    s.setItem = () => {
+      throw new DOMException('quota', 'QuotaExceededError');
+    };
+    expect(savePreference(s, alice, dark, 0)).toEqual({ status: 'unavailable' });
+  });
+});
+
+describe('saving, revisions and reset', () => {
+  it('saves, then reads back the same choices for the same person only', () => {
+    const s = new MemoryStorage();
+    expect(savePreference(s, alice, dark, 0)).toEqual({
+      status: 'saved',
+      revision: 1,
+      choices: dark,
+    });
+    expect(readPreference(s, alice)).toEqual({ status: 'saved', choices: dark, revision: 1 });
+    // A second account on the same browser starts with its own (default) settings.
+    expect(readPreference(s, bob).status).toBe('none');
+    // Stored text carries no identity, only enums and counters.
+    const stored = s.getItem(preferenceKey(alice)) ?? '';
+    expect(Object.keys(JSON.parse(stored)).sort()).toEqual([
+      'density',
+      'mode',
+      'rail',
+      'revision',
+      'schemaVersion',
+    ]);
+  });
+
+  it('refuses a save from an obsolete revision and returns the latest instead', () => {
+    const s = new MemoryStorage();
+    savePreference(s, alice, dark, 0); // revision 1, e.g. another tab
+    const stale = savePreference(s, alice, { ...dark, mode: 'light' }, 0);
+    expect(stale.status).toBe('conflict');
+    if (stale.status === 'conflict')
+      expect(stale.current).toMatchObject({ revision: 1, choices: dark });
+    expect(readPreference(s, alice).choices.mode).toBe('dark');
+    expect(savePreference(s, alice, { ...dark, mode: 'light' }, 1)).toMatchObject({ revision: 2 });
+    expect(resetPreference(s, alice, 1).status).toBe('conflict');
+  });
+
+  it('rejects choices outside the contract before writing', () => {
+    const s = new MemoryStorage();
+    expect(() =>
+      savePreference(s, alice, { ...dark, mode: 'neon' } as unknown as typeof dark, 0),
+    ).toThrow();
+    expect(s.map.size).toBe(0);
+  });
+
+  it('reset removes only this person and returns what to undo to', () => {
+    const s = new MemoryStorage();
+    savePreference(s, alice, dark, 0);
+    savePreference(s, bob, { ...dark, mode: 'light' }, 0);
+    expect(resetPreference(s, alice, 1)).toEqual({ status: 'reset', previous: dark });
+    expect(readPreference(s, alice).status).toBe('none');
+    expect(readPreference(s, bob).choices.mode).toBe('light');
+    // Undo is a save from revision 0.
+    expect(savePreference(s, alice, dark, 0)).toMatchObject({ status: 'saved', revision: 1 });
+    expect(resetPreference(new MemoryStorage(), alice, 0)).toEqual({
+      status: 'reset',
+      previous: null,
+    });
+  });
+});
+
+describe('applying to the page', () => {
+  it('system mode and standard density set no attribute, so the OS setting applies', () => {
+    expect(rootAttributes(DEFAULT_APPEARANCE)).toEqual({ [MODE_ATTR]: null, [DENSITY_ATTR]: null });
+    expect(rootAttributes(dark)).toEqual({ [MODE_ATTR]: 'dark', [DENSITY_ATTR]: 'compact' });
+  });
+
+  it('follows system changes only in system mode', () => {
+    expect(effectiveMode('system', true)).toBe('dark');
+    expect(effectiveMode('system', false)).toBe('light');
+    expect(effectiveMode('light', true)).toBe('light');
+    expect(effectiveMode('dark', false)).toBe('dark');
+  });
+
+  it('switching to system removes a forced mode; clearing leaves no prior person values', () => {
+    const root = new FakeRoot();
+    applyAppearance(root, dark);
+    expect(root.attrs.get(MODE_ATTR)).toBe('dark');
+    applyAppearance(root, { ...dark, mode: 'system', density: 'comfortable' });
+    expect(root.attrs.size).toBe(0);
+    applyAppearance(root, dark);
+    clearAppearance(root);
+    expect(root.attrs.size).toBe(0);
+  });
+
+  it('moves the sidebar for a new person, not on a reload by the same person', () => {
+    const saved = { status: 'saved', choices: dark, revision: 1 } as const;
+    const none = { status: 'none', choices: DEFAULT_APPEARANCE, revision: 0 } as const;
+    expect(shouldApplyRail(alice, alice, saved)).toBe(false);
+    expect(shouldApplyRail(alice, bob, none)).toBe(true);
+    expect(shouldApplyRail(null, alice, saved)).toBe(true);
+    expect(shouldApplyRail(null, alice, none)).toBe(false);
+  });
+
+  it('remembers only a valid opaque key as the active person', () => {
+    const s = new MemoryStorage();
+    writeActive(s, alice);
+    expect(readActive(s)).toBe(alice);
+    s.setItem(ACTIVE_KEY, 'alice@alpha.test');
+    expect(readActive(s)).toBeNull();
+  });
+});
+
+describe('no server writes', () => {
+  it('appearance code never calls the API, a server action or fetch', () => {
+    const files = [
+      './appearance.ts',
+      './appearance-initializer.tsx',
+      '../app/t/[tenantId]/settings/appearance/appearance-editor.tsx',
+    ].map((f) => readFileSync(fileURLToPath(new URL(f, import.meta.url)), 'utf8'));
+    for (const src of files) {
+      expect(src).not.toMatch(/\bfetch\(|@\/server\/|['"]use server['"]|-actions'/);
+    }
+  });
+});

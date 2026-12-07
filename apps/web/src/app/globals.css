@@ -8,11 +8,26 @@
    and send the dev server into a rebuild loop. */
 @import 'tailwindcss' source('..');
 @import 'tw-animate-css';
+/* dark: utilities follow a person's device appearance (Cowork slice 24) as well as the system. */
+@custom-variant dark {
+  &:where([data-appearance-mode='dark'], [data-appearance-mode='dark'] *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:where(
+      :root:not([data-appearance-mode='light']),
+      :root:not([data-appearance-mode='light']) *
+    ) {
+      @slot;
+    }
+  }
+}
 
 /* Panes identity: structure from panes, type and space, not
    boxes. Near-black neutrals; one lime accent for the primary action, focus and selection only.
    Red, amber and green are state text. Dark follows the system. Contrast: ADR-0213. */
-:root {
+:root,
+.appearance-scope {
   /* Legacy token names, Panes values. ponytail: --teal* hold the accent's readable shade; the
      names go away with the legacy layer. Aliases follow the shadcn tokens below in every
      appearance and contrast setting; only --teal-ink has no shadcn twin. */
@@ -31,14 +46,18 @@
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-appearance-mode='light']),
+  .appearance-scope[data-mode='system'] {
     --teal-ink: #0b0b0c;
     color-scheme: dark;
   }
 }
 
-/* shadcn/ui theme variables. */
-:root {
+/* shadcn/ui theme variables. A person's device appearance (Cowork slice 24) forces light with
+   data-appearance-mode='light' on <html>, or dark with the block after the contrast settings; the
+   appearance preview (.appearance-scope) takes the same values for its own data-mode. */
+:root,
+.appearance-scope {
   --radius: 0.375rem;
   --background: #ffffff;
   --foreground: #0b0b0c;
@@ -90,7 +109,8 @@
   --canvas-edge: #84848c;
 }
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-appearance-mode='light']),
+  .appearance-scope[data-mode='system'] {
     --background: #0e0e0f;
     --foreground: #ededee;
     --card: #0e0e0f;
@@ -136,13 +156,73 @@
 }
 /* Increase Contrast (unlayered, so it beats the token blocks above): stronger separators and secondary text in both appearances. */
 @media (prefers-contrast: more) {
-  :root {
+  :root,
+  .appearance-scope {
     --border: #77777f;
     --muted-foreground: #3a3a40;
   }
 }
 @media (prefers-contrast: more) and (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-appearance-mode='light']),
+  .appearance-scope[data-mode='system'] {
+    --border: #8a8a92;
+    --muted-foreground: #d4d4d8;
+  }
+}
+
+/* Device appearance (Cowork slice 24): a person's chosen dark mode, on <html> or on the
+   appearance preview, whatever the system uses. The same values as the dark blocks above
+   (apps/web/src/components/appearance-css.test.ts keeps them identical); light needs no block,
+   since data-appearance-mode='light' only switches the dark blocks off. */
+:root[data-appearance-mode='dark'],
+.appearance-scope[data-mode='dark'] {
+  --teal-ink: #0b0b0c;
+  color-scheme: dark;
+  --background: #0e0e0f;
+  --foreground: #ededee;
+  --card: #0e0e0f;
+  --card-foreground: #ededee;
+  --popover: #161618;
+  --popover-foreground: #ededee;
+  --primary: #c5f04a;
+  --primary-foreground: #0b0b0c;
+  --primary-edge: #c5f04a;
+  --accent-mark: #c5f04a;
+  --select: #1e2414;
+  --secondary: #161618;
+  --secondary-foreground: #ededee;
+  --muted: #161618;
+  --muted-foreground: #a8a8ae;
+  --faint: #8d8d94;
+  --accent: #1b1b1d;
+  --accent-foreground: #ededee;
+  --destructive: #ff8b7e;
+  --success: #9fd67a;
+  --success-soft: #16210f;
+  --warning: #f2b860;
+  --info: #ededee;
+  --info-soft: #161618;
+  --person: #f2b860;
+  --person-soft: #251b0c;
+  --destructive-soft: #2a1513;
+  --agent: #ededee;
+  --border: #242427;
+  --border-strong: #6a6a71;
+  --input: #6a6a71;
+  --ring: #ededee;
+  --sidebar: #09090a;
+  --list: #121213;
+  --hover: #1b1b1d;
+  --kbd: #1b1b1d;
+  --scrim: rgb(0 0 0 / 0.6);
+  --canvas: #09090a;
+  --canvas-dot: #2c2c31;
+  --canvas-node: #161618;
+  --canvas-edge: #74747b;
+}
+@media (prefers-contrast: more) {
+  :root[data-appearance-mode='dark'],
+  .appearance-scope[data-mode='dark'] {
     --border: #8a8a92;
     --muted-foreground: #d4d4d8;
   }
@@ -3387,6 +3467,279 @@
     .cmap-ring,
     .cmap-node[data-sel] {
       outline: 3px solid Highlight;
+    }
+  }
+}
+
+/* Device appearance (Cowork slice 24): compact density, the account links and the editor. */
+@layer components {
+  /* Compact: tighter rows with a mouse on wide screens only; touch targets keep their size. */
+  @media (min-width: 1024px) and (pointer: fine) {
+    :root[data-appearance-density='compact'] .list-row,
+    :root[data-appearance-density='compact'] .rail li a,
+    :root[data-appearance-density='compact'] .rail-more > summary,
+    .appearance-scope[data-density='compact'] .list-row {
+      min-height: 1.75rem;
+    }
+    :root[data-appearance-density='compact'] .sec-head {
+      min-height: 2rem;
+    }
+    :root[data-appearance-density='compact'] .sec {
+      margin-bottom: 1.5rem;
+    }
+    /* The preview shows its own choice, not the page's. */
+    .appearance-scope[data-density='comfortable'] .list-row {
+      min-height: 2.125rem;
+    }
+  }
+
+  /* Account links above the person and Sign out at the foot of the sidebar. */
+  .rail-body > nav:has(> .rail-account) {
+    margin-top: auto;
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--line);
+  }
+  .rail-body > nav:has(> .rail-account) + .rail-user {
+    margin-top: 0;
+    border-top: 0;
+  }
+
+  .appearance-scope-label {
+    font-weight: 500;
+    color: var(--foreground);
+  }
+  .appearance {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2rem;
+    align-items: start;
+  }
+  @media (min-width: 1280px) {
+    .appearance {
+      grid-template-columns: minmax(0, 24rem) minmax(0, 1fr);
+      gap: 2.5rem;
+    }
+  }
+  .appearance-form {
+    display: grid;
+    gap: 1.25rem;
+    min-width: 0;
+  }
+  .appearance-group {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+  }
+  .appearance-group legend {
+    margin-bottom: 0.25rem;
+    padding: 0;
+    font-size: 0.8125rem;
+    font-weight: 600;
+  }
+  .appearance-option {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
+    min-height: 2rem;
+    padding: 0.375rem 0;
+    cursor: pointer;
+  }
+  .appearance-option input {
+    flex: none;
+    margin: 0.1875rem 0 0;
+    accent-color: var(--accent-mark);
+  }
+  .appearance-option small,
+  .appearance-now {
+    display: block;
+    color: var(--faint);
+    font-size: 0.8125rem;
+  }
+  .appearance-now {
+    margin: 0.25rem 0 0 1.5rem;
+  }
+  .appearance-group:disabled .appearance-option {
+    cursor: progress;
+  }
+  @media (max-width: 1023px), (pointer: coarse) {
+    .appearance-option {
+      min-height: 2.75rem;
+      align-items: center;
+    }
+    .appearance-option input {
+      margin: 0;
+      width: 1.25rem;
+      height: 1.25rem;
+    }
+  }
+  .appearance-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--border);
+  }
+  .appearance-dirty {
+    color: var(--muted-foreground);
+    font-size: 0.8125rem;
+  }
+  .appearance-notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+    margin: 0;
+  }
+  .appearance-preview-wrap {
+    min-width: 0;
+  }
+  .appearance-preview-title {
+    margin: 0 0 0.5rem;
+    font-size: 0.8125rem;
+    font-weight: 600;
+  }
+  .appearance-preview-note {
+    font-weight: 400;
+    color: var(--faint);
+  }
+  .appearance-preview {
+    display: grid;
+    grid-template-columns: minmax(0, 11rem) minmax(0, 1fr);
+    min-height: 16rem;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    background: var(--background);
+    color: var(--foreground);
+  }
+  .appearance-preview[data-rail='collapsed'] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .appearance-preview[data-rail='collapsed'] .appearance-preview-side {
+    display: none;
+  }
+  .appearance-preview-side {
+    min-width: 0;
+    padding: 0.5rem 0;
+    background: var(--sidebar);
+  }
+  .appearance-preview-org,
+  .appearance-preview-person {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+    margin: 0 0 0.5rem;
+    padding: 0 1rem;
+    font-weight: 500;
+  }
+  .appearance-preview-person {
+    padding: 0;
+    color: var(--muted-foreground);
+    font-weight: 400;
+  }
+  .appearance-preview-ellipsis {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .appearance-preview-logo,
+  .appearance-preview-avatar {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 1.75rem;
+    height: 1.75rem;
+    font-size: 0.6875rem;
+    font-weight: 500;
+  }
+  .appearance-preview-logo {
+    border-radius: var(--radius-control);
+    background: var(--teal);
+    color: var(--teal-ink);
+  }
+  .appearance-preview-avatar {
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--paper);
+    color: var(--foreground);
+  }
+  .appearance-preview-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .appearance-preview-list .list-row {
+    grid-template-columns: 1rem minmax(0, 1fr);
+  }
+  .appearance-preview-list .list-row:hover {
+    background: transparent;
+  }
+  .appearance-preview-list .list-row[data-open] {
+    background: var(--select);
+  }
+  .appearance-preview-list .list-row[data-open]::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 0.375rem;
+    bottom: 0.375rem;
+    width: 2px;
+    background: var(--accent-mark);
+  }
+  .appearance-preview-empty {
+    padding: 0 1rem;
+    color: var(--faint);
+    font-size: 0.8125rem;
+  }
+  .appearance-preview-body {
+    min-width: 0;
+    padding: 1rem;
+  }
+  .appearance-preview-head {
+    margin: 0 0 0.75rem;
+    font-size: 1.125rem;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .appearance-preview-strip {
+    display: grid;
+    grid-template-columns: minmax(0, 7rem) minmax(0, 1fr);
+    gap: 0.25rem 1rem;
+    margin: 0 0 1rem;
+    padding: 0.75rem 0;
+    border-block: 1px solid var(--border);
+    font-size: 0.875rem;
+  }
+  .appearance-preview-strip dt {
+    color: var(--muted-foreground);
+  }
+  .appearance-preview-strip dd {
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .appearance-preview-action {
+    display: inline-flex;
+    align-items: center;
+    height: 2rem;
+    padding: 0 0.625rem;
+    border: 1px solid var(--primary-edge);
+    border-radius: var(--radius-control);
+    background: var(--primary);
+    color: var(--primary-foreground);
+    font-size: 0.875rem;
+    font-weight: 500;
+  }
+  @media (max-width: 1023px) {
+    .appearance-preview {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .appearance-preview-side {
+      display: none;
     }
   }
 }

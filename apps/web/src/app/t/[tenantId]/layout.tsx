@@ -7,6 +7,8 @@ import { RailNav, RailProvider } from '@/components/rail';
 import { ListKeys, TabBar } from '@/components/panes-client';
 import { api } from '@/server/api';
 import { loadTenant, must, sessionName } from '@/server/data';
+import { AppearanceInitializer } from '@/components/appearance-initializer';
+import { appearancePersonKey } from '@/server/appearance';
 
 /** Signed-in shell: sidebar + content. No top bar. */
 export default async function TenantLayout({
@@ -18,15 +20,17 @@ export default async function TenantLayout({
 }) {
   const { tenantId } = await params;
   const t = encodeURIComponent(tenantId);
-  const [tenant, name, companies, approvals] = await Promise.all([
+  const [tenant, name, companies, approvals, personKey] = await Promise.all([
     loadTenant(tenantId),
     sessionName(),
     api(CompanyPage, `/v1/tenants/${t}/companies?limit=50`).then(must),
     api(ApprovalList, `/v1/tenants/${t}/approvals`, { tenantId }).then(must),
+    appearancePersonKey(),
   ]);
   const collapsed = (await cookies()).get('aicos_rail')?.value === 'collapsed';
   return (
     <RailProvider>
+      <AppearanceInitializer personKey={personKey} />
       <div className="workbench" data-rail-collapsed={collapsed || undefined}>
         <div className="rail" id="workspace-navigation">
           <RailNav
