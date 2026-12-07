@@ -48,7 +48,7 @@ export function Peek({
       </SheetTrigger>
       <SheetContent className="gap-0 data-[side=right]:w-full data-[side=right]:sm:max-w-[480px]">
         <SheetHeader className="border-b pr-12">
-          <SheetTitle>{data ? data.title : name}</SheetTitle>
+          <SheetTitle className="[overflow-wrap:anywhere]">{data ? data.title : name}</SheetTitle>
           <SheetDescription>
             {/* Mounted with the sheet, so the change from Loading to its outcome is announced. */}
             <span role="status">

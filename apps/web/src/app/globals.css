@@ -373,6 +373,11 @@
   .skip-link:focus {
     left: 1rem;
   }
+  /* The map stage clips overflow, so keep the focus ring inside it. */
+  .cmap-stage .skip-link:focus {
+    top: 0.5rem;
+    left: 0.5rem;
+  }
 
   /* Top bar */
   .topbar {

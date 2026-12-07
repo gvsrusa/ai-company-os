@@ -550,7 +550,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
               router.push(i.href);
             }}
           >
-            <div className="flex items-center gap-2 border-b pr-14 pl-3 focus-within:ring-2 focus-within:ring-ring">
+            <div className="flex items-center gap-2 border-b pr-14 pl-3 focus-within:ring-2 focus-within:ring-ring focus-within:ring-inset">
               <Search aria-hidden="true" className="size-4 text-muted-foreground" />
               <Combobox.Input
                 ref={inputRef}

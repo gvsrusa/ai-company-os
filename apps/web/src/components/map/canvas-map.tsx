@@ -576,8 +576,12 @@ export function CanvasMap({
           className="skip-link"
           onClick={(e) => {
             e.preventDefault();
-            if (sheet === 'map') setSheet('half');
-            requestAnimationFrame(() => insBody.current?.focus());
+            // Short viewports (200% zoom) leave only a sliver at half height.
+            if (narrow && sheet !== 'full') setSheet(innerHeight < 600 ? 'full' : 'half');
+            requestAnimationFrame(() => {
+              insBody.current?.focus();
+              insBody.current?.scrollIntoView({ block: 'start' });
+            });
           }}
         >
           Skip to details
