@@ -763,7 +763,9 @@ pub(in crate::resources) async fn for_start(
     if let Some(broader) = m.try_get::<Option<String>, _>("broader")? {
         return Err(Problem::CodedConflict(
             "mandate_change_requires_consent",
-            format!("The AI employee was granted connectors after the mandate was approved ({broader}); approve a new mandate to cover them. Nothing was started."),
+            format!(
+                "The AI employee was granted connectors after the mandate was approved ({broader}); approve a new mandate to cover them. Nothing was started."
+            ),
             None,
         ));
     }
