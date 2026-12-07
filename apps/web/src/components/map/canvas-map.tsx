@@ -151,6 +151,7 @@ export function CanvasMap({
   const stage = useRef<HTMLDivElement>(null);
   const aside = useRef<HTMLElement>(null);
   const handle = useRef<HTMLButtonElement>(null);
+  const insBody = useRef<HTMLDivElement>(null);
   const vp = useRef<HTMLDivElement>(null);
   const world = useRef<HTMLDivElement>(null);
   const layersBtn = useRef<HTMLButtonElement>(null);
@@ -291,20 +292,45 @@ export function CanvasMap({
     return () => el.removeEventListener('wheel', onWheel);
   }, [pan, zoomAt]);
 
-  // Drag on empty canvas pans; two fingers pinch.
+  // Drag anywhere pans, nodes included, once the pointer has moved a few pixels (a tap on a
+  // node still selects it); two fingers pinch wherever they land. A drag that started on a node
+  // swallows the click that follows it.
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const pinch = useRef<number | null>(null);
+  const panning = useRef(false);
+  const dragged = useRef(false);
   const [dragging, setDragging] = useState(false);
+  const capture = (id: number) => {
+    try {
+      vp.current?.setPointerCapture(id);
+    } catch {
+      // The pointer has already gone; nothing to capture.
+    }
+  };
   const onPointerDown = (e: React.PointerEvent) => {
-    if (e.button !== 0 || (e.target as Element).closest('a,button')) return;
+    if (e.button !== 0) return;
+    if (pointers.current.size === 0) dragged.current = false;
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    vp.current?.setPointerCapture(e.pointerId);
-    setDragging(true);
+    if (pointers.current.size === 2) {
+      panning.current = true;
+      dragged.current = true;
+      for (const id of pointers.current.keys()) capture(id);
+      setDragging(true);
+    }
   };
   const onPointerMove = (e: React.PointerEvent) => {
     const p = pointers.current.get(e.pointerId);
     if (!p) return;
+    // A press released outside the map (never captured) left its entry behind.
+    if (e.buttons === 0) return onPointerUp(e);
     const pts = [...pointers.current.values()];
+    if (!panning.current) {
+      if (Math.hypot(e.clientX - p.x, e.clientY - p.y) < 6) return;
+      panning.current = true;
+      dragged.current = true;
+      capture(e.pointerId);
+      setDragging(true);
+    }
     if (pts.length === 2) {
       const [a, b] = pts as [{ x: number; y: number }, { x: number; y: number }];
       pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -326,12 +352,21 @@ export function CanvasMap({
   const onPointerUp = (e: React.PointerEvent) => {
     pointers.current.delete(e.pointerId);
     pinch.current = null;
-    if (pointers.current.size === 0) setDragging(false);
+    if (pointers.current.size === 0) {
+      panning.current = false;
+      setDragging(false);
+    }
+  };
+  const onClickCapture = (e: React.MouseEvent) => {
+    if (!dragged.current) return;
+    dragged.current = false;
+    e.preventDefault();
+    e.stopPropagation();
   };
 
   // Keys: Escape closes Layers, then collapses a full-height sheet. The single-key shortcuts
-  // (arrows, + − 0, L) work only with focus on the map or nothing (WCAG 2.1.4), never while
-  // focus is in the details.
+  // (arrows, + − 0, L) work only with focus on the map's stage (WCAG 2.1.4): never with focus
+  // on the page body or in the details. The viewport itself takes focus for them.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -348,9 +383,8 @@ export function CanvasMap({
         e.preventDefault();
         return;
       }
-      const onStage = t === document.body || Boolean(stage.current?.contains(t));
-      if (!onStage) return;
-      const inMap = t === document.body || Boolean(vp.current?.contains(t));
+      if (!stage.current?.contains(t)) return;
+      const inMap = Boolean(vp.current?.contains(t));
       const step = e.shiftKey ? 240 : 80;
       switch (e.key) {
         case 'l':
@@ -440,6 +474,13 @@ export function CanvasMap({
   const selFrame = layout.frames.find((f) => f.key === key);
   const selName = selNode?.title ?? selFrame?.label ?? offMap ?? 'nothing';
   const go = (k: string) => () => setSel(k);
+  // A changed selection is announced once; the first one is the page's own heading.
+  const [said, setSaid] = useState('');
+  const [saidKey, setSaidKey] = useState(key);
+  if (key !== saidKey) {
+    setSaidKey(key);
+    setSaid(`Showing details: ${selName}`);
+  }
   const mmView = {
     x: cam.cx - view.ax / cam.s,
     y: cam.cy - view.ay / cam.s,
@@ -530,6 +571,17 @@ export function CanvasMap({
   return (
     <div className="cmap" data-layers={layersOpen ? 'open' : 'closed'} data-sheet={sheet}>
       <div ref={stage} className="cmap-stage" inert={narrow && sheet === 'full'}>
+        <a
+          href="#cmap-ins-body"
+          className="skip-link"
+          onClick={(e) => {
+            e.preventDefault();
+            if (sheet === 'map') setSheet('half');
+            requestAnimationFrame(() => insBody.current?.focus());
+          }}
+        >
+          Skip to details
+        </a>
         <nav id="cmap-layers" className="cmap-layers" aria-label="Layers" hidden={!layersOpen}>
           <h2>Layers</h2>
           {companies.length > 0 && (
@@ -560,6 +612,7 @@ export function CanvasMap({
             className="cmap-tool"
             aria-expanded={layersOpen}
             aria-controls="cmap-layers"
+            aria-keyshortcuts="L"
             onClick={() => setLayersOpen((o) => !o)}
           >
             <Layers aria-hidden="true" />
@@ -569,8 +622,11 @@ export function CanvasMap({
         </div>
         <div
           ref={vp}
-          className="cmap-viewport"
+          className="cmap-viewport select-none focus-visible:-outline-offset-4"
+          tabIndex={0}
           data-dragging={dragging || undefined}
+          onClickCapture={onClickCapture}
+          onDragStart={(e) => e.preventDefault()}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
@@ -771,11 +827,16 @@ export function CanvasMap({
           </svg>
           <p>Viewing {selName}</p>
         </div>
+        <p className="sr-only" role="status">
+          {said}
+        </p>
         <div className="cmap-zoom" role="group" aria-label="Zoom">
           <button type="button" onClick={() => zoomCentre(1 / 1.25)} aria-label="Zoom out">
             <Minus aria-hidden="true" />
           </button>
-          <output aria-label="Zoom level">{Math.round(cam.s * 100)}%</output>
+          <output aria-label="Zoom level" aria-live="off">
+            {Math.round(cam.s * 100)}%
+          </output>
           <button type="button" onClick={() => zoomCentre(1.25)} aria-label="Zoom in">
             <Plus aria-hidden="true" />
           </button>
@@ -821,7 +882,13 @@ export function CanvasMap({
           )}
         </div>
         {/* Collapsed to its handle, the details are off screen: keep Tab out of them. */}
-        <div id="cmap-ins-body" className="cmap-ins-body" inert={narrow && sheet === 'map'}>
+        <div
+          ref={insBody}
+          id="cmap-ins-body"
+          className="cmap-ins-body"
+          tabIndex={-1}
+          inert={narrow && sheet === 'map'}
+        >
           {children}
         </div>
       </aside>

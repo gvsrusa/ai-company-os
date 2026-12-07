@@ -311,6 +311,9 @@ export function ActionForm({
                   name={f.name}
                   value={o.value}
                   defaultChecked={f.defaultValues?.includes(o.value)}
+                  // On each box too, so useFocusInvalid can move focus into the group.
+                  aria-invalid={err ? true : undefined}
+                  aria-describedby={err ? `${fid}-error` : undefined}
                 />{' '}
                 {o.label}
               </label>
@@ -417,7 +420,7 @@ export function ActionForm({
           </p>
           <dl>
             {state.current.fields.map((f) => (
-              <div key={f.label} style={{ display: 'contents' }}>
+              <div key={f.label} className="contents">
                 <dt>{f.label}</dt>
                 <dd>{f.value}</dd>
               </div>

@@ -74,10 +74,9 @@ export function Waiting({
                 key={`${a.kind}-${a.id}`}
                 className="grid min-h-10 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1.5 px-4 py-2 sm:grid-cols-[auto_minmax(0,1fr)_auto_auto]"
               >
-                {/* Strip chip: the kind of hold, edged in the clearance colour. */}
-                <span className="rounded-full border-2 border-primary px-2 text-xs leading-5 font-medium">
-                  {approvalKind(a)}
-                </span>
+                {/* The kind of hold, as plain secondary text: lime is kept for the primary
+                    action, focus and selection, and status carries no chip (ADR-0213). */}
+                <span className="text-[13px] text-muted-foreground">{approvalKind(a)}</span>
                 <span className="[overflow-wrap:anywhere]">{a.title}</span>
                 <span className="text-[13px] text-muted-foreground max-sm:col-span-2">
                   {company ? `${company}, ` : ''}waiting {elapsed(a.requestedAt)}

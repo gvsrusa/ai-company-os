@@ -1,5 +1,3 @@
-'use client';
-
 import Link from 'next/link';
 import type { z } from 'zod';
 import type { PushLastDelivery } from '@aicos/contracts';

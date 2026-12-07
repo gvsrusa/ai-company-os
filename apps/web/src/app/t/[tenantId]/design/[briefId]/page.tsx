@@ -293,6 +293,8 @@ export default async function DesignBriefPage({
                             <img
                               src={`/artifact/${tenantId}/${r.screenshotArtifactId}`}
                               alt={`${c.title} rendered at ${r.width} pixels wide`}
+                              width={r.width}
+                              height={r.height}
                               loading="lazy"
                             />
                             <figcaption>
@@ -434,6 +436,8 @@ export default async function DesignBriefPage({
                           <img
                             src={`/artifact/${tenantId}/${x.conceptScreenshotArtifactId}`}
                             alt={`Approved concept at ${x.width} pixels wide`}
+                            width={x.width}
+                            height={x.height}
                             loading="lazy"
                           />
                           <figcaption>Approved concept, {label(x.viewport)}</figcaption>
@@ -443,6 +447,8 @@ export default async function DesignBriefPage({
                           <img
                             src={`/artifact/${tenantId}/${x.screenshotArtifactId}`}
                             alt={`Implementation at ${x.width} pixels wide`}
+                            width={x.width}
+                            height={x.height}
                             loading="lazy"
                           />
                           <figcaption>

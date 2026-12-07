@@ -1,7 +1,7 @@
 'use client';
 
 import { usePathname, useRouter } from 'next/navigation';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useRef, useState } from 'react';
 import { Combobox } from '@base-ui/react/combobox';
 import { PanelLeft, Search } from 'lucide-react';
 import type {
@@ -400,6 +400,26 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
   ]);
 
   const groups = items ? groupsOf(items, trimmed, records, scopeId !== null || mode !== 'all') : [];
+  const resultCount = groups.reduce((n, g) => n + g.items.length, 0);
+  /** What the palette's live region says; empty while closed so it mounts empty on open. */
+  const statusText = !open
+    ? ''
+    : failed
+      ? 'Search is unavailable. Close search and try again.'
+      : !items
+        ? 'Loading…'
+        : records.state === 'searching'
+          ? 'Searching records…'
+          : records.state === 'failed'
+            ? `Couldn’t search records: ${records.message}`
+            : records.state === 'done' || trimmed.length > 0
+              ? resultCount === 0
+                ? 'No matches.'
+                : `${resultCount}${records.state === 'done' && records.next ? ' or more' : ''} ${resultCount === 1 ? 'result' : 'results'}`
+              : '';
+  // Lags one render behind statusText: on open the region first commits empty, then fills, so
+  // the first message is announced too.
+  const announced = useDeferredValue(statusText);
   /** ADR-0146: the next page of the same run finder search, appended. */
   const moreRuns = async () => {
     if (records.state !== 'done' || !records.next || !answer) return;
@@ -530,7 +550,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
               router.push(i.href);
             }}
           >
-            <div className="flex items-center gap-2 border-b pr-14 pl-3">
+            <div className="flex items-center gap-2 border-b pr-14 pl-3 focus-within:ring-2 focus-within:ring-ring">
               <Search aria-hidden="true" className="size-4 text-muted-foreground" />
               <Combobox.Input
                 ref={inputRef}
@@ -922,13 +942,11 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
             ) : null}
             <div className="max-h-[min(60dvh,24rem)] overflow-y-auto p-1">
               {failed ? (
-                <p className="m-0 px-3 py-6 text-center text-muted-foreground" role="alert">
+                <p className="m-0 px-3 py-6 text-center text-muted-foreground">
                   Search is unavailable. Close search and try again.
                 </p>
               ) : !items ? (
-                <p className="m-0 px-3 py-6 text-center text-muted-foreground" role="status">
-                  Loading…
-                </p>
+                <p className="m-0 px-3 py-6 text-center text-muted-foreground">Loading…</p>
               ) : (
                 <>
                   <Combobox.Empty className="px-3 py-6 text-center text-muted-foreground empty:hidden">
@@ -999,11 +1017,11 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                     )}
                   </Combobox.List>
                   {records.state === 'searching' ? (
-                    <p className="m-0 px-3 py-3 text-center text-muted-foreground" role="status">
+                    <p className="m-0 px-3 py-3 text-center text-muted-foreground">
                       Searching records…
                     </p>
                   ) : records.state === 'failed' ? (
-                    <p className="m-0 px-3 py-3 text-center text-muted-foreground" role="alert">
+                    <p className="m-0 px-3 py-3 text-center text-muted-foreground">
                       Couldn’t search records: {records.message}
                     </p>
                   ) : null}
@@ -1053,6 +1071,12 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                 </>
               )}
             </div>
+            {/* The one live region for the palette: mounted empty with the dialog, then filled,
+                so every change of what the list shows is announced (the visible copies above
+                carry no role of their own). */}
+            <p className="sr-only" role="status">
+              {announced}
+            </p>
           </Combobox.Root>
         </DialogContent>
       </Dialog>

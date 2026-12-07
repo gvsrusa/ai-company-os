@@ -50,11 +50,14 @@ export function Peek({
         <SheetHeader className="border-b pr-12">
           <SheetTitle>{data ? data.title : name}</SheetTitle>
           <SheetDescription>
-            {data === undefined
-              ? 'Loading…'
-              : data === null
-                ? 'This record could not be read.'
-                : 'Preview'}
+            {/* Mounted with the sheet, so the change from Loading to its outcome is announced. */}
+            <span role="status">
+              {data === undefined
+                ? 'Loading…'
+                : data === null
+                  ? 'This record could not be read.'
+                  : 'Preview'}
+            </span>
           </SheetDescription>
         </SheetHeader>
         {data && (

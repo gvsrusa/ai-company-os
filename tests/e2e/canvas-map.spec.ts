@@ -161,8 +161,10 @@ test('the map selects nodes through the URL, keeps Back working and is keyboard 
   await page.goBack();
   await expect(heading).toHaveText('Rae');
 
-  // Tab reaches the map's nodes after the Layers button, in reading order.
+  // Tab reaches the map itself after the Layers button, then its nodes in reading order.
   await layers.focus();
+  await page.keyboard.press('Tab');
+  await expect(map).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(map.getByRole('link', { name: /^Company, Acme/ })).toBeFocused();
   await page.keyboard.press('Tab');

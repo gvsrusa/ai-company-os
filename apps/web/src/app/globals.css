@@ -14,33 +14,25 @@
    Red, amber and green are state text. Dark follows the system. Contrast: ADR-0213. */
 :root {
   /* Legacy token names, Panes values. ponytail: --teal* hold the accent's readable shade; the
-     names go away with the legacy layer. */
-  --ink: #0b0b0c;
-  --fog: #ffffff;
-  --paper: #ffffff;
-  --slate: #4f4f57;
-  --line: #e6e6e9;
-  --teal: #4d7c0f;
+     names go away with the legacy layer. Aliases follow the shadcn tokens below in every
+     appearance and contrast setting; only --teal-ink has no shadcn twin. */
+  --ink: var(--foreground);
+  --fog: var(--background);
+  --paper: var(--background);
+  --slate: var(--muted-foreground);
+  --line: var(--border);
+  --teal: var(--accent-mark);
   --teal-ink: #ffffff;
-  --teal-wash: #eef5dc;
-  --alert: #b42318;
-  --alert-wash: #fdecea;
+  --teal-wash: var(--select);
+  --alert: var(--destructive);
+  --alert-wash: var(--destructive-soft);
   --radius-control: 6px;
   --space: 1rem;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --ink: #ededee;
-    --fog: #0e0e0f;
-    --paper: #0e0e0f;
-    --slate: #a8a8ae;
-    --line: #242427;
-    --teal: #c5f04a;
     --teal-ink: #0b0b0c;
-    --teal-wash: #1e2414;
-    --alert: #ff8b7e;
-    --alert-wash: #2a1513;
     color-scheme: dark;
   }
 }
@@ -146,17 +138,13 @@
 @media (prefers-contrast: more) {
   :root {
     --border: #77777f;
-    --line: #77777f;
     --muted-foreground: #3a3a40;
-    --slate: #3a3a40;
   }
 }
 @media (prefers-contrast: more) and (prefers-color-scheme: dark) {
   :root {
     --border: #8a8a92;
-    --line: #8a8a92;
     --muted-foreground: #d4d4d8;
-    --slate: #d4d4d8;
   }
 }
 
@@ -210,8 +198,9 @@
 }
 
 @layer components {
-  /* 44 px targets on touch-sized layouts (the sidebar collapses at the same width). */
-  @media (max-width: 1023px) {
+  /* 44 px targets on touch-sized layouts (the sidebar collapses at the same width) and on any
+     coarse pointer, whatever the width. */
+  @media (max-width: 1023px), (pointer: coarse) {
     [data-slot='button'],
     [data-slot$='-trigger'],
     [data-slot$='-close'],
@@ -227,38 +216,16 @@
    triangle gets the rail's chevron instead, pointing right when closed and down when open.
    Summaries that draw their own indicator are left alone. */
 @layer legacy {
-  summary:where(
-    :not(
-      .rail-more > *,
-      .rail-toggle > *,
-      .att-more > *,
-      .more-group > details > *,
-      [class*='list-none']
-    )
-  ) {
+  summary:where(:not(.rail-more > *, .rail-toggle > *, [class*='list-none'])) {
     list-style: none;
     cursor: pointer;
   }
   summary:where(
-      :not(
-        .rail-more > *,
-        .rail-toggle > *,
-        .att-more > *,
-        .more-group > details > *,
-        [class*='list-none']
-      )
+      :not(.rail-more > *, .rail-toggle > *, [class*='list-none'])
     )::-webkit-details-marker {
     display: none;
   }
-  summary:where(
-      :not(
-        .rail-more > *,
-        .rail-toggle > *,
-        .att-more > *,
-        .more-group > details > *,
-        [class*='list-none']
-      )
-    )::before {
+  summary:where(:not(.rail-more > *, .rail-toggle > *, [class*='list-none']))::before {
     content: '' / '';
     display: inline-block;
     flex: none;
@@ -272,15 +239,7 @@
     transition: transform 0.15s;
   }
   details[open]
-    > summary:where(
-      :not(
-        .rail-more > *,
-        .rail-toggle > *,
-        .att-more > *,
-        .more-group > details > *,
-        [class*='list-none']
-      )
-    )::before {
+    > summary:where(:not(.rail-more > *, .rail-toggle > *, [class*='list-none']))::before {
     transform: translateY(-0.1rem) rotate(45deg);
   }
 }
@@ -301,19 +260,16 @@
     html {
       -webkit-tap-highlight-color: transparent;
     }
-    summary:where(
-      :not(.rail-more > *, .rail-toggle > *, .att-more > *, .more-group > details > *)
-    ) {
+    summary:where(:not(.rail-more > *, .rail-toggle > *, [class*='list-none'])) {
       display: flex;
       align-items: center;
       min-height: 44px;
     }
   }
-  /* Reduce Transparency: solid scrim instead of a blurred one behind dialogs and sheets. */
+  /* Reduce Transparency: overlays already fill with --scrim; drop the blur so it reads solid. */
   @media (prefers-reduced-transparency: reduce) {
     [data-slot$='-overlay'] {
       backdrop-filter: none;
-      background: var(--scrim);
     }
   }
 }
@@ -632,28 +588,6 @@
     font-size: 0.95rem;
     color: var(--slate);
   }
-  .record-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1rem;
-    margin-bottom: 1.5rem;
-  }
-  .record-head h1 {
-    font-size: clamp(1.5rem, 3vw, 1.75rem);
-    line-height: 1.2;
-    margin: 0 0 0.25rem;
-  }
-  .record-meta {
-    color: var(--slate);
-    margin: 0;
-    font-size: 0.95rem;
-  }
-  .record-head .lede {
-    margin: 0.5rem 0 0;
-    max-width: 60ch;
-    white-space: pre-wrap;
-  }
   .version-badge {
     display: inline-block;
     font-size: 0.8rem;
@@ -663,40 +597,6 @@
     border-radius: 999px;
     color: var(--slate);
     white-space: nowrap;
-  }
-  .head-actions {
-    flex: none;
-  }
-  .btn {
-    display: inline-flex;
-    align-items: center;
-    min-height: 2.75rem;
-    font-weight: 500;
-    border-radius: var(--radius-control);
-    padding: 0.5rem 1.25rem;
-    border: 1px solid var(--primary-edge);
-    background: var(--primary);
-    color: var(--primary-foreground);
-    text-decoration: none;
-  }
-  .btn.secondary {
-    background: transparent;
-    color: var(--teal);
-    padding: 0.5rem 1rem;
-  }
-  .readonly-note {
-    color: var(--slate);
-    font-size: 0.9rem;
-    max-width: 18rem;
-    margin: 0;
-  }
-  @media (max-width: 760px) {
-    .record-head {
-      flex-wrap: wrap;
-    }
-    .head-actions {
-      width: 100%;
-    }
   }
 
   /* Sections and surfaces */
@@ -978,25 +878,6 @@
   }
 
   /* M2 catalog */
-  .subnav {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.25rem;
-    margin: 0 0 1.5rem;
-    border-bottom: 1px solid var(--line);
-  }
-  .subnav a {
-    padding: 0.5rem 0.75rem;
-    color: var(--slate);
-    text-decoration: none;
-    border-bottom: 3px solid transparent;
-    margin-bottom: -1px;
-  }
-  .subnav a[aria-current='page'] {
-    color: var(--ink);
-    border-bottom-color: var(--teal);
-    font-weight: 500;
-  }
   .tag {
     display: inline-block;
     font-size: 0.8rem;
@@ -1022,69 +903,6 @@
     font-weight: 500;
     padding: 0.05rem 0.4rem;
     border-radius: 4px;
-  }
-  .kind-fact {
-    background: var(--teal-wash);
-    color: var(--teal);
-    border: 1px solid var(--teal);
-  }
-  .kind-decision {
-    background: var(--paper);
-    color: var(--ink);
-    border: 1px solid var(--ink);
-  }
-  .kind-summary {
-    background: var(--fog);
-    color: var(--slate);
-    border: 1px dashed var(--slate);
-  }
-  .kind-inference {
-    background: var(--alert-wash);
-    color: var(--alert);
-    border: 1px dotted var(--alert);
-    font-style: italic;
-  }
-  .knowledge-list {
-    list-style: none;
-    padding: 0;
-    margin: 0;
-    display: grid;
-    gap: 1rem;
-  }
-  .knowledge-item {
-    border: 1px solid var(--line);
-    border-radius: var(--radius-control);
-    padding: 0.75rem 1rem;
-    background: var(--paper);
-  }
-  .knowledge-item p {
-    margin: 0.5rem 0;
-    overflow-wrap: anywhere;
-  }
-  .knowledge-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.5rem;
-  }
-  .knowledge-meta {
-    display: grid;
-    gap: 0.25rem;
-    margin: 0;
-    font-size: 0.9rem;
-  }
-  .knowledge-meta div {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.4rem;
-  }
-  .knowledge-meta dt {
-    font-weight: 500;
-    min-width: 6rem;
-  }
-  .knowledge-meta dd {
-    margin: 0;
-    overflow-wrap: anywhere;
   }
   fieldset.checks {
     border: 0;
@@ -1127,12 +945,6 @@
   }
   .code-field textarea {
     min-height: 14rem;
-  }
-  .grid-2 {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
-    gap: 1.25rem;
-    align-items: start;
   }
   .kv {
     display: grid;
@@ -1185,18 +997,6 @@
     width: 100%;
     height: 0.6rem;
     accent-color: var(--teal);
-  }
-  tr.row-alert td {
-    color: var(--alert);
-  }
-  .state-accepted {
-    border-color: var(--teal);
-    color: var(--teal);
-  }
-  .state-failed,
-  .state-blocked {
-    border-color: var(--alert);
-    color: var(--alert);
   }
 
   /* M4 engineering */
@@ -1259,15 +1059,6 @@
     white-space: pre-wrap;
     word-break: break-word;
   }
-  .swatch {
-    display: inline-block;
-    width: 1rem;
-    height: 1rem;
-    margin-right: 0.4rem;
-    border: 1px solid var(--line);
-    border-radius: 3px;
-    vertical-align: middle;
-  }
   .compare {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -1308,9 +1099,6 @@
     white-space: nowrap;
     border: 0;
   }
-  .scroll-x {
-    overflow-x: auto;
-  }
 
   /* Completion phase 2: admin pages */
   .field.check label {
@@ -1342,19 +1130,6 @@
     font-family: var(--font-geist-mono), ui-monospace, 'SFMono-Regular', Menlo, monospace;
     font-size: 0.85rem;
   }
-  .inline-forms {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.75rem;
-    align-items: flex-start;
-  }
-  .inline-forms > * {
-    flex: 1 1 14rem;
-    min-width: 0;
-  }
-  .plan-action {
-    font-weight: 500;
-  }
   ul.tree,
   ul.tree ul {
     list-style: none;
@@ -1373,177 +1148,6 @@
   }
 
   /* Project workspace (docs/design/project-workspace.md, Direction A) */
-  .composer {
-    border-color: var(--teal);
-  }
-  /* Projects with tasks: the composer shows only when "New task" targets it (no JS). */
-  .composer.on-demand:not(:target) {
-    display: none;
-  }
-  .composer .cancel {
-    display: inline-flex;
-    align-items: center;
-    min-height: 2.75rem;
-    margin-top: 0.5rem;
-  }
-
-  .attention {
-    border-left: 4px solid var(--alert);
-  }
-  .attention h2 {
-    margin-bottom: 0.25rem;
-  }
-  .att-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-  }
-  .att-list li {
-    border-top: 1px solid var(--line);
-  }
-  .attention > .att-list > li:first-child {
-    border-top: 0;
-  }
-  .att-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem 1rem;
-    align-items: center;
-    justify-content: space-between;
-    padding: 0.75rem 0;
-    color: var(--ink);
-    text-decoration: none;
-  }
-  .att-row:hover .kind-label,
-  .att-row:focus-visible .kind-label {
-    text-decoration: underline;
-  }
-  .attention .what {
-    flex: 1 1 22rem;
-    min-width: 0;
-  }
-  .attention .kind-label {
-    font-weight: 500;
-  }
-  .attention .facts {
-    display: block;
-    color: var(--slate);
-    font-size: 0.95rem;
-  }
-  .att-more > summary {
-    display: none; /* ≥ 761 px: every item is shown */
-  }
-  @media (min-width: 761px) {
-    .att-more::details-content {
-      content-visibility: visible;
-      display: contents;
-    }
-  }
-  @media (max-width: 760px) {
-    .attention {
-      padding: 1rem;
-    }
-    .att-row {
-      display: block;
-      padding: 0.6rem 0;
-    }
-    .attention .facts {
-      display: inline;
-      font-size: 0.9rem;
-    }
-    .attention .facts::before {
-      content: '\A';
-      white-space: pre;
-    }
-    /* The action becomes the row's trailing link text instead of a separate button. */
-    .att-action.btn {
-      display: inline;
-      min-height: 0;
-      padding: 0;
-      border: 0;
-      background: none;
-      font-size: 0.9rem;
-      margin-left: 0.35rem;
-      white-space: nowrap;
-    }
-    .att-action.btn::after {
-      content: ' ›' / '';
-    }
-    .att-more > summary {
-      display: flex;
-      align-items: center;
-      min-height: 2.75rem;
-      border-top: 1px solid var(--line);
-      color: var(--teal);
-      font-weight: 500;
-      cursor: pointer;
-      list-style: none;
-    }
-    .att-more > summary::-webkit-details-marker {
-      display: none;
-    }
-    .att-more[open] > summary {
-      display: none;
-    }
-  }
-
-  .task-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-  }
-  .task-list li {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 0.15rem 1rem;
-    padding: 0.7rem 0;
-    border-top: 1px solid var(--line);
-  }
-  .task-list li:first-child {
-    border-top: 0;
-  }
-  .task-list .tag {
-    align-self: start;
-    justify-self: end;
-    white-space: nowrap;
-  }
-  .task-list .meta {
-    grid-column: 1 / -1;
-    color: var(--slate);
-    font-size: 0.9rem;
-  }
-  /* Failed and blocked: sorted first, a left rule, a filled tag and an ink reason with a bold lead. */
-  .task-list li.needs-action {
-    box-shadow: inset 3px 0 0 var(--alert);
-    padding-left: 0.85rem;
-  }
-  .task-list li.needs-action .meta {
-    color: var(--ink);
-  }
-  .task-list li.needs-action .meta strong,
-  .alert-text {
-    color: var(--alert);
-  }
-  .tag.state-failed,
-  .tag.state-blocked {
-    background: var(--alert-wash);
-    font-weight: 500;
-  }
-  .section-head {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: baseline;
-    gap: 0.5rem 1rem;
-  }
-  .section-head h2 {
-    margin-bottom: 0.25rem;
-  }
-  .task-summary {
-    margin: 0 0 0.5rem;
-    color: var(--slate);
-    font-size: 0.95rem;
-  }
   .finished > summary {
     min-height: 2.75rem;
     display: flex;
@@ -1553,73 +1157,13 @@
     cursor: pointer;
   }
 
-  .more-group {
-    background: var(--paper);
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    margin-bottom: 1.25rem;
-  }
-  .more-group > details {
-    border-top: 1px solid var(--line);
-  }
-  .more-group > details:first-of-type {
-    border-top: 0;
-  }
-  .more-group > details > summary {
-    list-style: none;
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    gap: 0.25rem 1rem;
-    padding: 0.85rem 1.25rem;
-    min-height: 2.75rem;
-    cursor: pointer;
-  }
-  .more-group > details > summary::-webkit-details-marker {
-    display: none;
-  }
-  .more-group > details > summary h2 {
-    display: inline;
-    font-size: 1.05rem;
-    margin: 0;
-  }
-  .more-group > details > summary h2::before {
-    content: '▸ ' / '';
-    color: var(--teal);
-  }
-  .more-group > details[open] > summary h2::before {
-    content: '▾ ' / '';
-  }
-  .more-group .sum {
-    color: var(--slate);
-    font-size: 0.95rem;
-  }
-  .more-group .body {
-    padding: 0 1.25rem 1.25rem;
-  }
-  .more-group h3 {
-    font-size: 1rem;
-    margin: 1rem 0 0.4rem;
-  }
-  .later {
-    color: var(--slate);
-    margin: 0 0 1.25rem;
-    font-size: 0.95rem;
-  }
-
-  /* Forced colours drop box-shadow: keep the current-place and needs-action markers as borders. */
+  /* Forced colours drop box-shadow: keep the current-place marker as a border. */
   @media (forced-colors: active) {
     .rail li a[aria-current='page'] {
       border-left: 3px solid CanvasText;
     }
     .rail li a[aria-current='location'] {
       text-decoration: underline;
-    }
-    .waiting {
-      border-left: 4px solid CanvasText;
-    }
-    .task-list li.needs-action {
-      border-left: 3px solid CanvasText;
     }
   }
 
@@ -1754,20 +1298,6 @@
     }
   }
 
-  /* Page intro without a record header (Approvals). */
-  .page-intro h1 {
-    font-size: clamp(1.5rem, 3vw, 1.75rem);
-    line-height: 1.2;
-    margin: 0 0 0.25rem;
-  }
-  .page-intro .lede {
-    margin: 0;
-    max-width: 62ch;
-    color: var(--slate);
-  }
-  .page-intro {
-    margin-bottom: 1.25rem;
-  }
   .how > summary {
     display: inline-flex;
     align-items: center;
@@ -1781,57 +1311,9 @@
     color: var(--slate);
   }
 
-  /* Band: a section separated by a rule and a small label instead of a box. */
-  .band {
-    margin: 0 0 1.75rem;
-  }
-  .band h2 {
-    font-size: 0.8125rem;
-    font-weight: 500;
-    color: var(--slate);
-    margin: 0 0 0.4rem;
-  }
-  .band-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 0.25rem 1rem;
-  }
-  .band-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.25rem 1.25rem;
-  }
-  .row-link {
-    font-size: 0.9rem;
-    white-space: nowrap;
-  }
-  .band-empty {
-    margin: 0;
-    padding: 0.6rem 0;
-    border-top: 1px solid var(--line);
-    color: var(--slate);
-  }
-  .band-more {
-    margin: 0.5rem 0 0;
-  }
-  .band.composer {
-    border-top: 1px solid var(--teal);
-    padding-top: 0.75rem;
-  }
-  .band.composer > form,
-  .band.composer > .hint {
-    max-width: 34rem;
-  }
   .meta {
     color: var(--slate);
     font-size: 0.9rem;
-  }
-  .cols {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0 2.5rem;
   }
 
   /* Rows: one line on wide screens (title · facts · state · time), stacked when narrow. */
@@ -1853,14 +1335,8 @@
   .rows.people > li > :first-child {
     font-weight: 500;
   }
-  .rows .r-time {
-    text-align: right;
-  }
   .rows.two > li {
     grid-template-columns: minmax(0, 1fr) auto;
-  }
-  .rows.appr > li {
-    grid-template-columns: minmax(12rem, 1.5fr) minmax(0, 1.5fr) 7rem 9rem;
   }
   .rows.people > li {
     grid-template-columns: minmax(10rem, 1fr) 8rem minmax(0, 1fr);
@@ -1899,55 +1375,10 @@
     font-size: 0.8125rem;
     color: var(--slate);
   }
-  .dept-edit > summary {
-    color: var(--teal);
-    font-size: 0.9rem;
-    cursor: pointer;
-  }
-
-  /* Waiting for you: the one boxed element on a refreshed page. */
-  .waiting {
-    border: 1px solid var(--line);
-    border-left: 4px solid var(--alert);
-    border-radius: var(--radius-control);
-    background: var(--fog);
-    padding: 0.9rem 1.1rem 0.4rem;
-    margin: 0 0 1.75rem;
-  }
-  .waiting h2 {
-    font-size: 1rem;
-    margin: 0 0 0.3rem;
-  }
-  .waiting ul {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-  }
-  .waiting li {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.25rem 1rem;
-    min-height: 2.75rem;
-    padding: 0.4rem 0;
-    border-top: 1px solid var(--line);
-  }
-  .waiting li:first-child {
-    border-top: 0;
-  }
-  /* The project workspace's attention block sits on the same surface. */
-  .main .section.attention {
-    background: var(--fog);
-  }
 
   @media (max-width: 760px) {
-    .cols {
-      grid-template-columns: minmax(0, 1fr);
-    }
     .rows > li,
     .rows.two > li,
-    .rows.appr > li,
     .rows.people > li {
       grid-template-columns: minmax(0, 1fr) auto;
     }
@@ -1958,19 +1389,6 @@
     .rows > li > .facts:empty {
       display: none;
     }
-    .rows:not(.appr) > li > .r-time {
-      display: none;
-    }
-    .rows.appr > li > .r-time {
-      grid-column: 1 / -1;
-      text-align: left;
-    }
-  }
-
-  /* An on-demand form takes focus when its link is followed, so the next Tab is its first field;
-   the section itself is not a control and shows no ring. */
-  .composer:focus {
-    outline: none;
   }
 
   /* Ledger shell: the sidebar sits on the canvas, the content is
@@ -3141,10 +2559,11 @@
   a.cmap-node:hover {
     border-color: var(--foreground);
   }
+  /* The world is scaled by --s; divide so the ring stays 2 px on screen at every zoom. */
   a.cmap-node:focus-visible,
   .cmap-frame-label:focus-visible {
-    outline: 2px solid var(--ring);
-    outline-offset: 3px;
+    outline: calc(2px / var(--s)) solid var(--ring);
+    outline-offset: calc(3px / var(--s));
   }
   .cmap-node[data-tone='fail'] {
     border: 2px solid var(--destructive);
@@ -3913,6 +3332,13 @@
     .cmap-minimap {
       bottom: calc(50% + 0.75rem);
     }
+    .cmap-tool kbd,
+    .cmap-hint {
+      display: none;
+    }
+  }
+  /* 44 px map controls on touch-sized layouts and on any coarse pointer. */
+  @media (max-width: 1023px), (pointer: coarse) {
     .cmap-tool,
     .cmap-zoom button {
       min-width: 2.75rem;
@@ -3920,10 +3346,6 @@
     }
     .cmap-layers a {
       min-height: 2.75rem;
-    }
-    .cmap-tool kbd,
-    .cmap-hint {
-      display: none;
     }
   }
   /* Below 1024 px the minimap shows only when the sheet is folded away (map only) and the map

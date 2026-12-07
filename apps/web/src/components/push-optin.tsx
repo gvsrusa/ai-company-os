@@ -215,11 +215,19 @@ export function PushOptIn({ tenantId, push }: { tenantId: string; push: PushStat
             )}
           </div>
         )}
+        {/* Two persistent regions: the message is written into the one whose role fits its tone,
+            so the role never changes in the same render as the text. */}
         <p
-          className={message ? `notice ${message.tone} m-0` : 'sr-only'}
-          role={message?.tone === 'error' ? 'alert' : 'status'}
+          className={message && message.tone !== 'error' ? `notice ${message.tone} m-0` : 'sr-only'}
+          role="status"
         >
-          {message?.text}
+          {message && message.tone !== 'error' ? message.text : null}
+        </p>
+        <p
+          className={message?.tone === 'error' ? `notice ${message.tone} m-0` : 'sr-only'}
+          role="alert"
+        >
+          {message?.tone === 'error' ? message.text : null}
         </p>
         {push && (
           <PushDevices

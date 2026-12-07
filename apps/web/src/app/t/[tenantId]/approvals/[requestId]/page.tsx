@@ -62,7 +62,7 @@ function Facts({ value }: { value: Record<string, unknown> }) {
   return (
     <dl className="kv">
       {Object.entries(value).map(([k, v]) => (
-        <div key={k} style={{ display: 'contents' }}>
+        <div key={k} className="contents">
           <dt>{humanize(k)}</dt>
           <dd className="break-all">{show(v)}</dd>
         </div>
