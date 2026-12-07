@@ -101,12 +101,12 @@ Planned 2 · Active 5 · Paused 1 · Archived 0   (first 100 shown)   ← status
 
 ## Data mapping (no API change)
 
-| UI                   | Source                                                      |
-| -------------------- | ----------------------------------------------------------- |
-| Status line counts   | loaded `ProjectPage.items` grouped by `status`              |
-| Objective groups     | `ObjectiveList` + projects' `objectiveId`                   |
-| Paged flag           | `ProjectPage.nextCursor`                                    |
-| Aside departments    | `DepartmentList` + `loadPeople` (already loaded)            |
+| UI                 | Source                                           |
+| ------------------ | ------------------------------------------------ |
+| Status line counts | loaded `ProjectPage.items` grouped by `status`   |
+| Objective groups   | `ObjectiveList` + projects' `objectiveId`        |
+| Paged flag         | `ProjectPage.nextCursor`                         |
+| Aside departments  | `DepartmentList` + `loadPeople` (already loaded) |
 
 ## Acceptance criteria
 

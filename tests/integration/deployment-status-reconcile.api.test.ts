@@ -1,15 +1,18 @@
 import { compareTrace } from '../support/deployment-verification.js';
-import { runNativeJob, startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
+import {
+  runNativeJob,
+  startNative,
+  stopNative,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type RequestListener, type Server } from 'node:http';
 import { githubTransport } from '../support/github-transport.js';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Build, Deployment, InvitationCreated } from '@aicos/contracts';
-import {
-  signGitHubPayload,
-  tenantSecretPrefix,
-} from '@aicos/integrations';
+import { signGitHubPayload, tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { pgUrl } from '../support/env.js';
 import { createTenant, type ApiClient } from '../support/api.js';

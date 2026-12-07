@@ -78,12 +78,7 @@
           "buildId": "@temporalio/worker@1.25.0+393244b6ce9d13a7071b0e9799782871bd22e83a2bdc36931193e7e75d634a85"
         },
         "sdkMetadata": {
-          "coreUsedFlags": [
-            2,
-            3,
-            4,
-            1
-          ],
+          "coreUsedFlags": [2, 3, 4, 1],
           "sdkName": "temporal-typescript",
           "sdkVersion": "1.25.0"
         },

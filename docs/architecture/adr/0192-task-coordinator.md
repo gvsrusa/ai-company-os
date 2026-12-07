@@ -31,11 +31,12 @@ void approved run terms, so coordination has to live outside the task.
    The table uses composite FKs to `tasks (tenant_id, company_id, project_id, id)` and to
    `memberships (tenant_id, user_id)`. Rows cannot be updated or deleted. RLS is ENABLE+FORCE:
    any active member may read, and only an active owner, admin or member may insert.
+
 2. **Compare-and-set on its own revision.** `PUT /v1/tasks/:taskId/coordinator` takes
    `{ coordinatorId }` with If-Match set to the coordination revision (`"0"` while the task is
    unclaimed). It never uses the task's version.
    - The database accepts a row only as the next revision. `UNIQUE (tenant_id, task_id,
-     revision)` lets exactly one of two racing claims commit.
+revision)` lets exactly one of two racing claims commit.
    - The loser, or a stale hand-off, gets 412 `task_coordinator_changed`. The response names
      the current coordinator and carries their revision as the ETag, so the person can reload
      and decide.
@@ -58,7 +59,7 @@ void approved run terms, so coordination has to live outside the task.
    - `open`, `changePermitted` and `changeLabel`;
    - hand-off `candidates`: active owners, admins and members other than the coordinator.
 7. **Active view filters.** `GET /v1/projects/:projectId/tasks?view=active&coordinator=mine|
-   unclaimed` filters by the task's latest assignment before the limit. The cursor is sealed to
+unclaimed` filters by the task's latest assignment before the limit. The cursor is sealed to
    the filter. For `mine` it is also sealed to the reader, so a cursor is refused on another
    filter, on the unfiltered view or for another person. Active rows carry
    `Task.coordinator`, which is null when unclaimed and absent on other views.

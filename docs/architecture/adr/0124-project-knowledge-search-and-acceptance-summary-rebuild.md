@@ -58,7 +58,7 @@
     acceptance, and no summary of the transition exists.
   - `rebuilt`: a summary of the transition exists, and `summaryId` identifies it.
   - `not_reconstructable`: required records are missing.
-  `missing` lists in words what a rebuilt summary leaves out, or which records are missing.
+    `missing` lists in words what a rebuilt summary leaves out, or which records are missing.
 - `POST /v1/knowledge/ingest-failures/{failureId}/rebuild` requires `knowledge.write`, so members
   can rebuild and auditors get 403. A failure from another tenant, or an unknown failure, is 404.
   The body is built only from immutable records:
@@ -67,9 +67,9 @@
   - the recorded per-criterion assessments;
   - the reviewer's cited-evidence snapshots (`task_transition_evidence`);
   - evidence linked to the task, its runs and its pull requests that existed at the acceptance.
-  Evidence recorded after the acceptance is never listed. The task description at acceptance was
-  never recorded, so the summary leaves it out and says so. It also names the failure it recovers
-  and when it was rebuilt.
+    Evidence recorded after the acceptance is never listed. The task description at acceptance was
+    never recorded, so the summary leaves it out and says so. It also names the failure it recovers
+    and when it was rebuilt.
 - Rebuilds are deduplicated by acceptance. A per-task transaction advisory lock serializes
   rebuilds of the same task, and the unique index (`ON CONFLICT DO NOTHING`) stops a second item.
   A retry or a rebuild that loses a race returns `200 { outcome: 'already_present' }` and writes

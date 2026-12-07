@@ -7,7 +7,9 @@
   var base = parseFloat(getComputedStyle(world).getPropertyValue('--s')) || 1;
   var z = 1;
   var phone = window.matchMedia('(max-width: 760px)');
-  function label() { out.textContent = Math.round((phone.matches ? 0.62 : base) * z * 100) + '%'; }
+  function label() {
+    out.textContent = Math.round((phone.matches ? 0.62 : base) * z * 100) + '%';
+  }
   function focusNode() {
     if (!phone.matches) return;
     var n = document.getElementById('n-' + document.body.dataset.focus);
@@ -21,9 +23,14 @@
       var a = b.dataset.zoom;
       z = a === 'in' ? Math.min(z * 1.25, 2.5) : a === 'out' ? Math.max(z / 1.25, 0.4) : 1;
       world.style.setProperty('--z', z);
-      label(); focusNode();
+      label();
+      focusNode();
     });
   });
-  label(); focusNode();
-  phone.addEventListener('change', function () { label(); focusNode(); });
+  label();
+  focusNode();
+  phone.addEventListener('change', function () {
+    label();
+    focusNode();
+  });
 })();

@@ -5,9 +5,15 @@
   if (!close) return;
   const drawer = close.closest('.drawer');
   const h = drawer.querySelector('h1');
-  if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); }
+  if (h) {
+    h.tabIndex = -1;
+    h.focus({ preventScroll: true });
+  }
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '')) {
+    if (
+      e.key === 'Escape' &&
+      !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '')
+    ) {
       e.preventDefault();
       location.href = close.getAttribute('href');
     }

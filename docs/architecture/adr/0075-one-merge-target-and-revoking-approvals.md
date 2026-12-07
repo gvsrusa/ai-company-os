@@ -50,12 +50,12 @@
      taken (409) or, afterwards, a revoked request (412/409). No provider call is made.
    - execution first: the revocation then sees the terminal state and answers 409 naming it
      (`already executed at …`, ETag of the current version); nothing changes.
-   Stale version → 412; another tenant → 404; a lapsed request is expired instead.
-   The database records `revoked_by`, `revoked_at` (database time) and `revoke_reason`; a check
-   constraint ties them to the `revoked` status and a trigger admits the transition only for an
-   active owner or admin acting as themselves. Audited as `approval_request.revoked`
-   (`ApprovalRevoked` event, previous status and reason) and, for a refused attempt,
-   `approval_request.revoke_refused` with the state found.
+     Stale version → 412; another tenant → 404; a lapsed request is expired instead.
+     The database records `revoked_by`, `revoked_at` (database time) and `revoke_reason`; a check
+     constraint ties them to the `revoked` status and a trigger admits the transition only for an
+     active owner or admin acting as themselves. Audited as `approval_request.revoked`
+     (`ApprovalRevoked` event, previous status and reason) and, for a refused attempt,
+     `approval_request.revoke_refused` with the state found.
 6. **Read model and UI.** `ApprovalRequest` gains `revocation {by, at, reason} | null` and
    `canRevoke`. The approval page offers "Revoke request" (a dialog with a required reason,
    destructive submit) while the request is open, and shows who revoked it, when and why.

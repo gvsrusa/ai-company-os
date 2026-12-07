@@ -45,7 +45,7 @@
   that is the event's deployment or is bound to it as staging evidence. `TaskTransitioned`
   plans `migration_ready` for open migrations whose task it is. As before, one row is planned
   per opted-in subscription of the tenant per episode (`ON CONFLICT (subscription, episode) DO
-  NOTHING`). Nobody is judged eligible at planning time.
+NOTHING`). Nobody is judged eligible at planning time.
 - **Sending** (API, `push.sender.ts`). At send time, unchanged: the subscriber must be an
   active member and the item must be in their own work queue, evaluated as their
   `GET /work-queue` (routing to the on-call person or admins and owners; `catalog.write` for a
@@ -85,6 +85,7 @@
   the same transaction. The audit metadata carries the suspension id, the version and the
   count of open named reviews. The free-text reason is never in the audit metadata or the
   event payload.
+
 - **Race.** Two owners suspending each other are ordered by the lock. The second finds itself
   suspended and is refused (403), or `TenantGuard` refuses it outright when it arrives after
   the commit (404). The trigger `memberships_last_owner` additionally refuses any update, by

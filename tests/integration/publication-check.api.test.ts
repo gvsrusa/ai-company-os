@@ -6,7 +6,13 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { InvitationCreated, RunPublicationCheck, RunPublicationChecks } from '@aicos/contracts';
 import { tenantSecretPrefix } from '@aicos/integrations';
 import { githubTransport } from '../support/github-transport.js';
-import { compareApiRead, startNative, stopNative, startRustApi, type RustTestApi } from '../support/native-api.js';
+import {
+  compareApiRead,
+  startNative,
+  stopNative,
+  startRustApi,
+  type RustTestApi,
+} from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';

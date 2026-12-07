@@ -9,9 +9,7 @@
           "const": "lost"
         }
       },
-      "required": [
-        "status"
-      ],
+      "required": ["status"],
       "additionalProperties": false
     },
     {
@@ -80,27 +78,16 @@
                             "maxLength": 300
                           }
                         },
-                        "required": [
-                          "kind",
-                          "version"
-                        ],
+                        "required": ["kind", "version"],
                         "additionalProperties": false
                       }
                     }
                   },
-                  "required": [
-                    "components"
-                  ],
+                  "required": ["components"],
                   "additionalProperties": false
                 }
               },
-              "required": [
-                "exitCode",
-                "stdout",
-                "stderr",
-                "timedOut",
-                "durationMs"
-              ],
+              "required": ["exitCode", "stdout", "stderr", "timedOut", "durationMs"],
               "additionalProperties": false
             },
             {
@@ -110,10 +97,7 @@
         },
         "testRunner": {
           "type": "string",
-          "enum": [
-            "node_test",
-            "python_unittest"
-          ]
+          "enum": ["node_test", "python_unittest"]
         },
         "draft": {
           "type": "boolean"
@@ -137,18 +121,10 @@
             },
             "state": {
               "type": "string",
-              "enum": [
-                "open",
-                "closed",
-                "merged"
-              ]
+              "enum": ["open", "closed", "merged"]
             }
           },
-          "required": [
-            "number",
-            "url",
-            "state"
-          ],
+          "required": ["number", "url", "state"],
           "additionalProperties": false
         },
         "treeSha": {
@@ -178,22 +154,12 @@
                 "pattern": "^sha256:[0-9a-f]{64}$"
               }
             },
-            "required": [
-              "path",
-              "sha256"
-            ],
+            "required": ["path", "sha256"],
             "additionalProperties": false
           }
         }
       },
-      "required": [
-        "status",
-        "sandbox",
-        "testRunner",
-        "draft",
-        "commitSha",
-        "pr"
-      ],
+      "required": ["status", "sandbox", "testRunner", "draft", "commitSha", "pr"],
       "additionalProperties": false
     },
     {
@@ -260,35 +226,21 @@
                         "maxLength": 300
                       }
                     },
-                    "required": [
-                      "kind",
-                      "version"
-                    ],
+                    "required": ["kind", "version"],
                     "additionalProperties": false
                   }
                 }
               },
-              "required": [
-                "components"
-              ],
+              "required": ["components"],
               "additionalProperties": false
             }
           },
-          "required": [
-            "exitCode",
-            "stdout",
-            "stderr",
-            "timedOut",
-            "durationMs"
-          ],
+          "required": ["exitCode", "stdout", "stderr", "timedOut", "durationMs"],
           "additionalProperties": false
         },
         "testRunner": {
           "type": "string",
-          "enum": [
-            "node_test",
-            "python_unittest"
-          ]
+          "enum": ["node_test", "python_unittest"]
         },
         "revision": {
           "type": "string",
@@ -310,20 +262,12 @@
                 "pattern": "^sha256:[0-9a-f]{64}$"
               }
             },
-            "required": [
-              "path",
-              "sha256"
-            ],
+            "required": ["path", "sha256"],
             "additionalProperties": false
           }
         }
       },
-      "required": [
-        "status",
-        "sandbox",
-        "testRunner",
-        "revision"
-      ],
+      "required": ["status", "sandbox", "testRunner", "revision"],
       "additionalProperties": false
     },
     {
@@ -392,27 +336,16 @@
                             "maxLength": 300
                           }
                         },
-                        "required": [
-                          "kind",
-                          "version"
-                        ],
+                        "required": ["kind", "version"],
                         "additionalProperties": false
                       }
                     }
                   },
-                  "required": [
-                    "components"
-                  ],
+                  "required": ["components"],
                   "additionalProperties": false
                 }
               },
-              "required": [
-                "exitCode",
-                "stdout",
-                "stderr",
-                "timedOut",
-                "durationMs"
-              ],
+              "required": ["exitCode", "stdout", "stderr", "timedOut", "durationMs"],
               "additionalProperties": false
             },
             {
@@ -422,10 +355,7 @@
         },
         "testRunner": {
           "type": "string",
-          "enum": [
-            "node_test",
-            "python_unittest"
-          ]
+          "enum": ["node_test", "python_unittest"]
         },
         "revision": {
           "type": "string",
@@ -447,20 +377,12 @@
                 "pattern": "^sha256:[0-9a-f]{64}$"
               }
             },
-            "required": [
-              "path",
-              "sha256"
-            ],
+            "required": ["path", "sha256"],
             "additionalProperties": false
           }
         }
       },
-      "required": [
-        "status",
-        "sandbox",
-        "testRunner",
-        "revision"
-      ],
+      "required": ["status", "sandbox", "testRunner", "revision"],
       "additionalProperties": false
     },
     {
@@ -475,10 +397,7 @@
           "pattern": "^sha256:[0-9a-f]{64}$"
         }
       },
-      "required": [
-        "status",
-        "revision"
-      ],
+      "required": ["status", "revision"],
       "additionalProperties": false
     },
     {
@@ -547,27 +466,16 @@
                             "maxLength": 300
                           }
                         },
-                        "required": [
-                          "kind",
-                          "version"
-                        ],
+                        "required": ["kind", "version"],
                         "additionalProperties": false
                       }
                     }
                   },
-                  "required": [
-                    "components"
-                  ],
+                  "required": ["components"],
                   "additionalProperties": false
                 }
               },
-              "required": [
-                "exitCode",
-                "stdout",
-                "stderr",
-                "timedOut",
-                "durationMs"
-              ],
+              "required": ["exitCode", "stdout", "stderr", "timedOut", "durationMs"],
               "additionalProperties": false
             },
             {
@@ -577,10 +485,7 @@
         },
         "testRunner": {
           "type": "string",
-          "enum": [
-            "node_test",
-            "python_unittest"
-          ]
+          "enum": ["node_test", "python_unittest"]
         },
         "revision": {
           "type": "string",
@@ -602,10 +507,7 @@
                 "pattern": "^sha256:[0-9a-f]{64}$"
               }
             },
-            "required": [
-              "path",
-              "sha256"
-            ],
+            "required": ["path", "sha256"],
             "additionalProperties": false
           }
         },
@@ -643,11 +545,7 @@
                   "maxLength": 255
                 }
               },
-              "required": [
-                "baseSha",
-                "treeSha",
-                "baseBranch"
-              ],
+              "required": ["baseSha", "treeSha", "baseBranch"],
               "additionalProperties": false
             },
             "observed": {
@@ -707,11 +605,7 @@
                         },
                         "state": {
                           "type": "string",
-                          "enum": [
-                            "open",
-                            "closed",
-                            "merged"
-                          ]
+                          "enum": ["open", "closed", "merged"]
                         },
                         "headSha": {
                           "type": "string",
@@ -722,13 +616,7 @@
                           "maxLength": 255
                         }
                       },
-                      "required": [
-                        "number",
-                        "url",
-                        "state",
-                        "headSha",
-                        "baseBranch"
-                      ],
+                      "required": ["number", "url", "state", "headSha", "baseBranch"],
                       "additionalProperties": false
                     },
                     {
@@ -737,31 +625,15 @@
                   ]
                 }
               },
-              "required": [
-                "branchSha",
-                "treeSha",
-                "parents",
-                "pullRequest"
-              ],
+              "required": ["branchSha", "treeSha", "parents", "pullRequest"],
               "additionalProperties": false
             }
           },
-          "required": [
-            "kind",
-            "branch",
-            "expected",
-            "observed"
-          ],
+          "required": ["kind", "branch", "expected", "observed"],
           "additionalProperties": false
         }
       },
-      "required": [
-        "status",
-        "sandbox",
-        "testRunner",
-        "revision",
-        "conflict"
-      ],
+      "required": ["status", "sandbox", "testRunner", "revision", "conflict"],
       "additionalProperties": false
     }
   ]

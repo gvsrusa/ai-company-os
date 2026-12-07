@@ -12,9 +12,7 @@
             "description": "Words to search for, 2-100 characters"
           }
         },
-        "required": [
-          "query"
-        ]
+        "required": ["query"]
       }
     },
     "knowledge_search": {
@@ -30,28 +28,16 @@
           },
           "kind": {
             "type": "string",
-            "enum": [
-              "fact",
-              "decision",
-              "summary",
-              "inference"
-            ],
+            "enum": ["fact", "decision", "summary", "inference"],
             "description": "Only items of this kind"
           },
           "scopeType": {
             "type": "string",
-            "enum": [
-              "company",
-              "project",
-              "agent",
-              "application"
-            ],
+            "enum": ["company", "project", "agent", "application"],
             "description": "Only items about this kind of record"
           }
         },
-        "required": [
-          "query"
-        ]
+        "required": ["query"]
       }
     },
     "task_details": {
@@ -103,9 +89,7 @@
             "description": "The nextCursor of the previous page of the same file; omit for the first page"
           }
         },
-        "required": [
-          "path"
-        ]
+        "required": ["path"]
       }
     },
     "workspace_write": {
@@ -124,10 +108,7 @@
             "description": "Complete file content"
           }
         },
-        "required": [
-          "path",
-          "content"
-        ]
+        "required": ["path", "content"]
       }
     },
     "run_tests": {
@@ -159,11 +140,7 @@
             "description": "Complete HTML document with inline CSS"
           }
         },
-        "required": [
-          "title",
-          "rationale",
-          "html"
-        ]
+        "required": ["title", "rationale", "html"]
       }
     },
     "request_pull_request_merge": {
@@ -183,10 +160,7 @@
             "description": "Why it is ready to merge, 1-2000 characters"
           }
         },
-        "required": [
-          "pullRequestNumber",
-          "reason"
-        ]
+        "required": ["pullRequestNumber", "reason"]
       }
     }
   },
@@ -218,12 +192,7 @@
           "description": "Byte offset of oldText in the file; needed only when oldText occurs more than once"
         }
       },
-      "required": [
-        "path",
-        "revision",
-        "oldText",
-        "newText"
-      ]
+      "required": ["path", "revision", "oldText", "newText"]
     }
   },
   "search": {
@@ -246,9 +215,7 @@
           "description": "The nextCursor of the previous page of the same search; omit at first"
         }
       },
-      "required": [
-        "literal"
-      ]
+      "required": ["literal"]
     }
   },
   "readRevision": {
@@ -275,9 +242,7 @@
           "description": "With maxBytes or cursor: also return the file's revision (sha256:…) for workspace_edit"
         }
       },
-      "required": [
-        "path"
-      ]
+      "required": ["path"]
     }
   },
   "children": {
@@ -323,10 +288,7 @@
           "description": "Replace the existing file only while it is this revision, sha256:<64 hex characters>"
         }
       },
-      "required": [
-        "path",
-        "content"
-      ]
+      "required": ["path", "content"]
     }
   },
   "delete": {
@@ -345,10 +307,7 @@
           "description": "The revision of the file you are deleting, sha256:<64 hex characters>"
         }
       },
-      "required": [
-        "path",
-        "revision"
-      ]
+      "required": ["path", "revision"]
     }
   }
 }

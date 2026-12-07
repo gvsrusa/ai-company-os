@@ -19,16 +19,16 @@ counts. Right-aligned action: **Pause new runs** (destructive variant) or **Resu
 
 ## States
 
-| State | Behaviour |
-| --- | --- |
-| No companies | "No companies yet." |
-| Admitting | Badge `Admitting`, Pause button |
-| Paused | Badge `Paused`, decider, time, reason, Resume button |
-| Member / auditor | No button (`changePermitted` false) |
-| Empty reason | Field error "Give a reason; it is recorded with the decision." |
-| Stale (412) | Problem detail shown in the dialog; reload shows the current decision |
-| No-op (409) | Problem detail shown |
-| Long reason | Wraps; max 500 characters |
+| State            | Behaviour                                                             |
+| ---------------- | --------------------------------------------------------------------- |
+| No companies     | "No companies yet."                                                   |
+| Admitting        | Badge `Admitting`, Pause button                                       |
+| Paused           | Badge `Paused`, decider, time, reason, Resume button                  |
+| Member / auditor | No button (`changePermitted` false)                                   |
+| Empty reason     | Field error "Give a reason; it is recorded with the decision."        |
+| Stale (412)      | Problem detail shown in the dialog; reload shows the current decision |
+| No-op (409)      | Problem detail shown                                                  |
+| Long reason      | Wraps; max 500 characters                                             |
 
 ## Evidence
 

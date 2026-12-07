@@ -57,7 +57,7 @@ it was given.
   totals, per-call counts and pages; on the item view they get an empty list (indistinguishable
   from "no run received it"). A version the reader cannot read is 404.
 - Pre-feature history is labelled unavailable: a call without the marker is `recorded: false,
-  received: null`, distinct from a recorded call with zero results (`recorded: true, received: 0`).
+received: null`, distinct from a recorded call with zero results (`recorded: true, received: 0`).
 
 ### Web
 

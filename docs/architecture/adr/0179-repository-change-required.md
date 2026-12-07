@@ -58,7 +58,7 @@ and no copy or pool job is needed to decide that.
   earlier in the run. The correction message goes back as a kept user turn in the same loop, with
   the same workspace, route, pool, deadline and remaining budgets. Nothing is extended.
 - **Empty again, or no allowance left:** the run ends `failed` with reason `repository_change_missing:
-  …` and output = the agent's final answer + "No repository change was made, so nothing was
+…` and output = the agent's final answer + "No repository change was made, so nothing was
   published and the task did not go to review." The task goes to `failed`, not `in_review`.
 - A budget, the deadline or a cancellation reached during the correction ends the run through
   those existing paths. Cancellation still wins at the finish (ADR-0092). An exhausted repair that

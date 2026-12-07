@@ -30,7 +30,7 @@
   profile version shown, body `{ agentId }` strict) recovers exactly that check, in one
   transaction: the profile is re-read under a share lock (412 if it changed), then a conditional
   `UPDATE … SET status = 'failed' WHERE id = :checkId AND status IN ('queued','running') AND
-  deadline_at <= now() RETURNING`, then the replacement is inserted for the current selection
+deadline_at <= now() RETURNING`, then the replacement is inserted for the current selection
   (the insert policy re-checks the caller's role), audited as
   `repository.baseline_check_recovered` (outbox `RepositoryBaselineCheckRecovered`) plus the usual
   `repository.baseline_check_requested`, and dispatched. It answers `202 { expired, replacement }`.
@@ -38,7 +38,7 @@
   request (which still fails overdue open checks) all write the same row; Postgres serializes them
   and re-evaluates each condition after the first commits. A loser changes nothing:
   `409 baseline_check_already_finished` when the check ended (its result is kept), `409
-  baseline_check_in_progress` before the deadline. A check of another repository or execution
+baseline_check_in_progress` before the deadline. A check of another repository or execution
   environment than the selection's, or of another tenant, is 404; auditors are 403 and still see
   the history.
 - The provider head is pinned before the transaction (as for a request); if it cannot be read,

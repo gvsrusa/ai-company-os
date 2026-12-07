@@ -51,7 +51,7 @@ again. Version matching cannot prevent that.
   state. It reads the pinned base and archive digest from `WORKSPACE_PREPARED` and the verified
   recorded writes. A corrupt or missing artifact fails here (`WorkspaceRecordInvalid`) and nothing
   is dispatched. The result is one job: the same operation plus `recovery { baseSha,
-  tarballSha256, writes, operation: { seq } }`. The pool worker (0.5.0) rebuilds the copy in its
+tarballSha256, writes, operation: { seq } }`. The pool worker (0.5.0) rebuilds the copy in its
   own workspace root, from a cached or downloaded archive whose digest must match, and runs the
   operation only when the rebuilt copy holds exactly `workspaceState`. Otherwise it reports
   `RepositoryNotReady` and leaves the copy untrusted. A job creation passes the run fence (0079).

@@ -11,7 +11,7 @@
 Change impact (ADR-0026 era, `ImpactService`) answered "what does this candidate contract break"
 only when a person pasted a candidate. A pull request that edits a registered contract file was
 not checked against its consumers until someone proposed a version. Separately, the deployment
-trace matched pull requests to a revision only when the revision *was* their head or merge commit;
+trace matched pull requests to a revision only when the revision _was_ their head or merge commit;
 nobody could see what a release candidate adds over the live deployment.
 
 ## Decision

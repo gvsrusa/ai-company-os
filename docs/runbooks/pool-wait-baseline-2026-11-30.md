@@ -51,7 +51,7 @@ last lease ran out, until leased or timed out); **lease held** = lease start unt
 
 Output, verbatim:
 
-~~~~
+````
 ## Configuration
 
 - date: 2026-12-01T05:12:23.631Z
@@ -93,13 +93,13 @@ aicos_pool_activity_slots_waiting{state="queued"} 0
 aicos_pool_activity_slots_waiting{state="leased"} 0
 aicos_pool_activity_slots_waiting{state="unobserved"} 0
 ```
-~~~~
+````
 
 ## Run 2 — Rust workflow worker (`AICOS_TEST_NATIVE_WORKFLOWS=true`)
 
 Output, verbatim:
 
-~~~~
+````
 ## Configuration
 
 - date: 2026-12-01T05:12:54.084Z
@@ -141,7 +141,7 @@ aicos_pool_activity_slots_waiting{state="queued"} 0
 aicos_pool_activity_slots_waiting{state="leased"} 0
 aicos_pool_activity_slots_waiting{state="unobserved"} 0
 ```
-~~~~
+````
 
 ## Reading
 

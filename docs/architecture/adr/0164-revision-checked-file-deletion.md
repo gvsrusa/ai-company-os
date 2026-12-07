@@ -56,7 +56,7 @@ empty test file, a config loader still finds an empty config).
 - The deleted paths and their previous (base) digests are recorded with SANDBOX_EXECUTED (the
   test evidence of that revision), PR_OPENED, both evidence records, and the pull request body
   (`Files deleted: \`path\` (was \`sha256:…\`)`). A pool publication that carried a deletion must
-  report `deleted`, each one a recorded deletion at most once, or it is refused.
+report `deleted`, each one a recorded deletion at most once, or it is refused.
 - Files written lists a deletion as a version (`tool: workspace_delete`, `status: deleted`,
   `previous`); it is tested/published when the recorded revision equals the recomputed one.
   Compare answers `unavailable: deleted` when either side is a deletion. Earlier artifacts stay

@@ -145,17 +145,15 @@ it('honors the server lease deadline, renewal refusal and extension, and redeliv
     expect(renewed).toContain('extended');
     // Finish after the original 25-second grant. The accepted renewal is what permits this answer.
     await new Promise((r) => setTimeout(r, 6000));
-    calls
-      .get('extended')
-      ?.end(
-        JSON.stringify({
-          model: 'extended',
-          done: true,
-          message: { role: 'assistant', content: 'Renewed.' },
-          prompt_eval_count: 1,
-          eval_count: 1,
-        }),
-      );
+    calls.get('extended')?.end(
+      JSON.stringify({
+        model: 'extended',
+        done: true,
+        message: { role: 'assistant', content: 'Renewed.' },
+        prompt_eval_count: 1,
+        eval_count: 1,
+      }),
+    );
     await expect.poll(() => answers.has('extended'), { timeout: 5000 }).toBe(true);
     expect(answers.size).toBe(1);
     expect(unexpected).toBe('');

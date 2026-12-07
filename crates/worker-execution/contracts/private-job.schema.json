@@ -51,21 +51,11 @@
               "maximum": 4096
             }
           },
-          "required": [
-            "tenantId",
-            "runId",
-            "route",
-            "endpoint",
-            "messages",
-            "tools"
-          ],
+          "required": ["tenantId", "runId", "route", "endpoint", "messages", "tools"],
           "additionalProperties": false
         }
       },
-      "required": [
-        "kind",
-        "input"
-      ],
+      "required": ["kind", "input"],
       "additionalProperties": false
     },
     {
@@ -109,18 +99,11 @@
               ]
             }
           },
-          "required": [
-            "repo",
-            "baseSha",
-            "writes"
-          ],
+          "required": ["repo", "baseSha", "writes"],
           "additionalProperties": false
         }
       },
-      "required": [
-        "kind",
-        "input"
-      ],
+      "required": ["kind", "input"],
       "additionalProperties": false
     },
     {
@@ -134,10 +117,7 @@
           "$ref": "#/$defs/__schema13"
         }
       },
-      "required": [
-        "kind",
-        "input"
-      ],
+      "required": ["kind", "input"],
       "additionalProperties": false
     },
     {
@@ -151,10 +131,7 @@
           "$ref": "#/$defs/__schema13"
         }
       },
-      "required": [
-        "kind",
-        "input"
-      ],
+      "required": ["kind", "input"],
       "additionalProperties": false
     },
     {
@@ -240,10 +217,7 @@
           "additionalProperties": false
         }
       },
-      "required": [
-        "kind",
-        "input"
-      ],
+      "required": ["kind", "input"],
       "additionalProperties": false
     },
     {
@@ -267,18 +241,11 @@
               "$ref": "#/$defs/__schema14"
             }
           },
-          "required": [
-            "repo",
-            "commitSha",
-            "testProfile"
-          ],
+          "required": ["repo", "commitSha", "testProfile"],
           "additionalProperties": false
         }
       },
-      "required": [
-        "kind",
-        "input"
-      ],
+      "required": ["kind", "input"],
       "additionalProperties": false
     },
     {
@@ -329,10 +296,7 @@
                       "maxLength": 100000
                     }
                   },
-                  "required": [
-                    "role",
-                    "content"
-                  ],
+                  "required": ["role", "content"],
                   "additionalProperties": false
                 },
                 {
@@ -347,10 +311,7 @@
                       "maxLength": 400000
                     }
                   },
-                  "required": [
-                    "role",
-                    "content"
-                  ],
+                  "required": ["role", "content"],
                   "additionalProperties": false
                 }
               ],
@@ -382,10 +343,7 @@
           "additionalProperties": false
         }
       },
-      "required": [
-        "kind",
-        "input"
-      ],
+      "required": ["kind", "input"],
       "additionalProperties": false
     }
   ],
@@ -426,19 +384,11 @@
               "$ref": "#/$defs/__schema3"
             }
           },
-          "required": [
-            "promptPer1kMicros",
-            "completionPer1kMicros"
-          ],
+          "required": ["promptPer1kMicros", "completionPer1kMicros"],
           "additionalProperties": false
         }
       },
-      "required": [
-        "alias",
-        "baseUrl",
-        "credentialRef",
-        "pricing"
-      ],
+      "required": ["alias", "baseUrl", "credentialRef", "pricing"],
       "additionalProperties": false
     },
     "__schema2": {
@@ -457,19 +407,13 @@
           "properties": {
             "role": {
               "type": "string",
-              "enum": [
-                "system",
-                "user"
-              ]
+              "enum": ["system", "user"]
             },
             "content": {
               "type": "string"
             }
           },
-          "required": [
-            "role",
-            "content"
-          ],
+          "required": ["role", "content"],
           "additionalProperties": false
         },
         {
@@ -511,19 +455,12 @@
                     "maxLength": 500
                   }
                 },
-                "required": [
-                  "id",
-                  "name",
-                  "arguments"
-                ],
+                "required": ["id", "name", "arguments"],
                 "additionalProperties": false
               }
             }
           },
-          "required": [
-            "role",
-            "content"
-          ],
+          "required": ["role", "content"],
           "additionalProperties": false
         },
         {
@@ -543,12 +480,7 @@
               "type": "string"
             }
           },
-          "required": [
-            "role",
-            "toolCallId",
-            "name",
-            "content"
-          ],
+          "required": ["role", "toolCallId", "name", "content"],
           "additionalProperties": false
         }
       ]
@@ -576,11 +508,7 @@
           "additionalProperties": {}
         }
       },
-      "required": [
-        "name",
-        "description",
-        "parameters"
-      ],
+      "required": ["name", "description", "parameters"],
       "additionalProperties": false
     },
     "__schema8": {
@@ -606,13 +534,7 @@
           "$ref": "#/$defs/__schema2"
         }
       },
-      "required": [
-        "tenantId",
-        "runId",
-        "owner",
-        "name",
-        "credentialRef"
-      ],
+      "required": ["tenantId", "runId", "owner", "name", "credentialRef"],
       "additionalProperties": false
     },
     "__schema9": {
@@ -626,16 +548,10 @@
           "$ref": "#/$defs/__schema11"
         },
         "content": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": ["string", "null"]
         }
       },
-      "required": [
-        "path",
-        "content"
-      ],
+      "required": ["path", "content"],
       "additionalProperties": false
     },
     "__schema11": {
@@ -655,10 +571,7 @@
           "$ref": "#/$defs/__schema9"
         }
       },
-      "required": [
-        "number",
-        "headSha"
-      ],
+      "required": ["number", "headSha"],
       "additionalProperties": false
     },
     "__schema13": {
@@ -714,10 +627,7 @@
               "maximum": 65536
             }
           },
-          "required": [
-            "cursor",
-            "maxBytes"
-          ],
+          "required": ["cursor", "maxBytes"],
           "additionalProperties": false
         },
         "readRevision": {
@@ -733,9 +643,7 @@
               "maximum": 1048576
             }
           },
-          "required": [
-            "maxSerializedBytes"
-          ],
+          "required": ["maxSerializedBytes"],
           "additionalProperties": false
         },
         "writeGuard": {
@@ -748,9 +656,7 @@
                   "const": true
                 }
               },
-              "required": [
-                "ifAbsent"
-              ],
+              "required": ["ifAbsent"],
               "additionalProperties": false
             },
             {
@@ -761,9 +667,7 @@
                   "pattern": "^sha256:[0-9a-f]{64}$"
                 }
               },
-              "required": [
-                "revision"
-              ],
+              "required": ["revision"],
               "additionalProperties": false
             }
           ]
@@ -790,19 +694,11 @@
               "$ref": "#/$defs/__schema24"
             }
           },
-          "required": [
-            "baseSha",
-            "tarballSha256",
-            "operation"
-          ],
+          "required": ["baseSha", "tarballSha256", "operation"],
           "additionalProperties": false
         }
       },
-      "required": [
-        "repo",
-        "name",
-        "arguments"
-      ],
+      "required": ["repo", "name", "arguments"],
       "additionalProperties": false
     },
     "__schema14": {
@@ -810,10 +706,7 @@
       "properties": {
         "runner": {
           "type": "string",
-          "enum": [
-            "node_test",
-            "python_unittest"
-          ]
+          "enum": ["node_test", "python_unittest"]
         },
         "version": {
           "type": "integer",
@@ -826,11 +719,7 @@
           "maximum": 150
         }
       },
-      "required": [
-        "runner",
-        "version",
-        "timeoutSeconds"
-      ],
+      "required": ["runner", "version", "timeoutSeconds"],
       "additionalProperties": false
     },
     "__schema15": {
@@ -851,16 +740,10 @@
           "$ref": "#/$defs/__schema11"
         },
         "content": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": ["string", "null"]
         }
       },
-      "required": [
-        "path",
-        "content"
-      ],
+      "required": ["path", "content"],
       "additionalProperties": false
     },
     "__schema18": {
@@ -888,10 +771,7 @@
           ]
         }
       },
-      "required": [
-        "path",
-        "content"
-      ],
+      "required": ["path", "content"],
       "additionalProperties": false
     },
     "__schema20": {
@@ -922,13 +802,7 @@
           }
         }
       },
-      "required": [
-        "v",
-        "baseSha",
-        "state",
-        "history",
-        "files"
-      ],
+      "required": ["v", "baseSha", "state", "history", "files"],
       "additionalProperties": false
     },
     "__schema21": {
@@ -952,10 +826,7 @@
           ]
         }
       },
-      "required": [
-        "path",
-        "sha256"
-      ],
+      "required": ["path", "sha256"],
       "additionalProperties": false
     },
     "__schema23": {
@@ -975,10 +846,7 @@
           ]
         }
       },
-      "required": [
-        "path",
-        "sha256"
-      ],
+      "required": ["path", "sha256"],
       "additionalProperties": false
     },
     "__schema24": {
@@ -990,9 +858,7 @@
           "maximum": 1000000000
         }
       },
-      "required": [
-        "seq"
-      ],
+      "required": ["seq"],
       "additionalProperties": false
     },
     "__schema25": {
@@ -1013,10 +879,7 @@
           ]
         }
       },
-      "required": [
-        "path",
-        "content"
-      ],
+      "required": ["path", "content"],
       "additionalProperties": false
     },
     "__schema26": {

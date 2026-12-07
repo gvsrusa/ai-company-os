@@ -10,12 +10,18 @@ document.querySelectorAll('.views[role="tablist"]').forEach(function (list) {
     });
   }
   tabs.forEach(function (tab, i) {
-    tab.addEventListener('click', function () { select(tab); });
+    tab.addEventListener('click', function () {
+      select(tab);
+    });
     tab.addEventListener('keydown', function (e) {
       var j = null;
       if (e.key === 'ArrowRight') j = (i + 1) % tabs.length;
       if (e.key === 'ArrowLeft') j = (i - 1 + tabs.length) % tabs.length;
-      if (j !== null) { e.preventDefault(); select(tabs[j]); tabs[j].focus(); }
+      if (j !== null) {
+        e.preventDefault();
+        select(tabs[j]);
+        tabs[j].focus();
+      }
     });
   });
 });

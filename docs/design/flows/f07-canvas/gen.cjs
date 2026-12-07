@@ -5,11 +5,13 @@ const OUT = '/Users/gvsrusa/PWA/ai-company-os/docs/design/flows/f07-canvas';
 
 const P = {
   building: '<path d="M4 21V5l8-3v19M12 9l8 3v9M2 21h20M7 8h2M7 12h2M7 16h2M15 14h2M15 17h2"/>',
-  target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
+  target:
+    '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
   app: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/>',
   person: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/>',
-  agent: '<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4M9 13h.01M15 13h.01M9 17h6"/>',
+  agent:
+    '<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4M9 13h.01M15 13h.01M9 17h6"/>',
   task: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 12l3 3 5-6"/>',
   run: '<circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l6-3.5z"/>',
   stamp: '<path d="M9 3h6l-1 7h4l1 5H5l1-5h4zM5 19h14"/>',
@@ -24,48 +26,363 @@ const P = {
   idle: '<circle cx="12" cy="12" r="9"/><path d="M10 9v6M14 9v6"/>',
   empty: '<circle cx="12" cy="12" r="9"/><path d="M5.6 18.4L18.4 5.6"/>',
   fit: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
-  copies: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
-  chain: '<path d="M10 14l4-4M8.5 11.5l-2 2a3 3 0 0 0 4.2 4.2l2-2M15.5 12.5l2-2a3 3 0 0 0-4.2-4.2l-2 2"/>',
+  copies:
+    '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+  chain:
+    '<path d="M10 14l4-4M8.5 11.5l-2 2a3 3 0 0 0 4.2 4.2l2-2M15.5 12.5l2-2a3 3 0 0 0-4.2-4.2l-2 2"/>',
 };
-const ic = (n, cls = 'i') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
-const st = (k, word) => `<span class="st ${k}">${ic({ ok: 'ok', fail: 'fail', wait: 'wait', idle: 'idle', none: 'empty' }[k])}${word}</span>`;
+const ic = (n, cls = 'i') =>
+  `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
+const st = (k, word) =>
+  `<span class="st ${k}">${ic({ ok: 'ok', fail: 'fail', wait: 'wait', idle: 'idle', none: 'empty' }[k])}${word}</span>`;
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
 
 // ---------------- map definition (world coordinates, px) ----------------
 const WORLD = { w: 2280, h: 1060 };
 const frames = {
   apps: { x: 570, y: 40, w: 270, h: 340, label: 'Applications', sub: '2, one failing', href: null },
-  appr: { x: 570, y: 690, w: 270, h: 350, label: 'Approvals', sub: '0 for you', href: 'approvals.html' },
-  team: { x: 880, y: 40, w: 280, h: 780, label: 'Team', sub: '2 people, 3 AI employees', href: 'team.html' },
-  work: { x: 1220, y: 40, w: 700, h: 960, label: 'Work', sub: 'Commerce, 16 tasks', href: 'work.html' },
+  appr: {
+    x: 570,
+    y: 690,
+    w: 270,
+    h: 350,
+    label: 'Approvals',
+    sub: '0 for you',
+    href: 'approvals.html',
+  },
+  team: {
+    x: 880,
+    y: 40,
+    w: 280,
+    h: 780,
+    label: 'Team',
+    sub: '2 people, 3 AI employees',
+    href: 'team.html',
+  },
+  work: {
+    x: 1220,
+    y: 40,
+    w: 700,
+    h: 960,
+    label: 'Work',
+    sub: 'Commerce, 16 tasks',
+    href: 'work.html',
+  },
 };
 // n: kind, icon, title, status [cls, word], meta, s (sub), href, cls
 const nodes = {
-  acme: { x: 40, y: 470, w: 210, h: 104, kind: 'Company', icon: 'building', title: 'Acme', status: ['ok', 'Active'], href: 'overview.html' },
-  obj: { x: 310, y: 470, w: 220, h: 104, kind: 'Objective', icon: 'target', title: 'Grow exports', s: 'Proposed, no target date', href: '#' },
-  proj: { x: 590, y: 462, w: 230, h: 120, kind: 'Project', icon: 'folder', title: 'Commerce', s: 'Active, 15 active tasks', meta: '$0.00 of $25.00', href: 'work.html' },
-  notif: { frame: 'apps', x: 590, y: 76, w: 230, h: 140, kind: 'Application', icon: 'app', title: 'Notifications Service', status: ['fail', 'Production check failed'], meta: '60f91d9bbaf7', s: 'Needs you, 6 days', href: 'overview.html', cls: 'fail' },
-  api: { frame: 'apps', x: 590, y: 236, w: 230, h: 124, kind: 'Application', icon: 'app', title: 'Commerce API', status: ['wait', 'Waiting for approval'], s: 'Orders API: 2 contract changes', href: 'approvals.html', cls: 'wait' },
-  ayou: { frame: 'appr', x: 590, y: 714, w: 230, h: 84, kind: 'Waiting for you', icon: 'stamp', title: '0', s: 'Nothing waits for you', cls: 'empty', inner: true },
-  aoth: { frame: 'appr', x: 590, y: 812, w: 230, h: 116, kind: 'Waiting for others', icon: 'stamp', title: '4', status: ['wait', 'Waiting on a person'], s: '2 work reviews, 2 contract changes', cls: 'wait', inner: true },
-  aexe: { frame: 'appr', x: 590, y: 942, w: 230, h: 84, kind: 'Executed', icon: 'stamp', title: '1', s: 'Promote to production 60f91d9bbaf7', inner: true },
-  alice: { frame: 'team', x: 905, y: 76, w: 230, h: 76, kind: 'Person', icon: 'person', title: 'Alice Alpha', s: 'Owner, you', href: '#' },
-  dave: { frame: 'team', x: 905, y: 168, w: 230, h: 76, kind: 'Person', icon: 'person', title: 'Dave Alpha', s: 'Member, may review work', href: '#' },
-  ada: { frame: 'team', x: 905, y: 264, w: 230, h: 140, kind: 'AI employee, Analyst', icon: 'agent', title: 'Ada', status: ['idle', 'Idle'], meta: 'ollama:qwen3:4b', s: '5 runs, 3 succeeded', href: 'agent.html', cls: 'agent' },
-  rex: { frame: 'team', x: 905, y: 420, w: 230, h: 140, kind: 'AI employee, Analyst', icon: 'agent', title: 'Rex', status: ['fail', "Can't run"], meta: 'ollama:llama3:8b', s: 'Model not allowed, 0 runs', href: 'team.html', cls: 'agent fail' },
-  evid: { frame: 'team', x: 905, y: 576, w: 230, h: 140, kind: 'AI employee, Engineer', icon: 'agent', title: 'Evidence demo', status: ['fail', "Can't run"], meta: 'test:scripted', s: 'Model not allowed, 1 run', href: 'team.html', cls: 'agent fail' },
+  acme: {
+    x: 40,
+    y: 470,
+    w: 210,
+    h: 104,
+    kind: 'Company',
+    icon: 'building',
+    title: 'Acme',
+    status: ['ok', 'Active'],
+    href: 'overview.html',
+  },
+  obj: {
+    x: 310,
+    y: 470,
+    w: 220,
+    h: 104,
+    kind: 'Objective',
+    icon: 'target',
+    title: 'Grow exports',
+    s: 'Proposed, no target date',
+    href: '#',
+  },
+  proj: {
+    x: 590,
+    y: 462,
+    w: 230,
+    h: 120,
+    kind: 'Project',
+    icon: 'folder',
+    title: 'Commerce',
+    s: 'Active, 15 active tasks',
+    meta: '$0.00 of $25.00',
+    href: 'work.html',
+  },
+  notif: {
+    frame: 'apps',
+    x: 590,
+    y: 76,
+    w: 230,
+    h: 140,
+    kind: 'Application',
+    icon: 'app',
+    title: 'Notifications Service',
+    status: ['fail', 'Production check failed'],
+    meta: '60f91d9bbaf7',
+    s: 'Needs you, 6 days',
+    href: 'overview.html',
+    cls: 'fail',
+  },
+  api: {
+    frame: 'apps',
+    x: 590,
+    y: 236,
+    w: 230,
+    h: 124,
+    kind: 'Application',
+    icon: 'app',
+    title: 'Commerce API',
+    status: ['wait', 'Waiting for approval'],
+    s: 'Orders API: 2 contract changes',
+    href: 'approvals.html',
+    cls: 'wait',
+  },
+  ayou: {
+    frame: 'appr',
+    x: 590,
+    y: 714,
+    w: 230,
+    h: 84,
+    kind: 'Waiting for you',
+    icon: 'stamp',
+    title: '0',
+    s: 'Nothing waits for you',
+    cls: 'empty',
+    inner: true,
+  },
+  aoth: {
+    frame: 'appr',
+    x: 590,
+    y: 812,
+    w: 230,
+    h: 116,
+    kind: 'Waiting for others',
+    icon: 'stamp',
+    title: '4',
+    status: ['wait', 'Waiting on a person'],
+    s: '2 work reviews, 2 contract changes',
+    cls: 'wait',
+    inner: true,
+  },
+  aexe: {
+    frame: 'appr',
+    x: 590,
+    y: 942,
+    w: 230,
+    h: 84,
+    kind: 'Executed',
+    icon: 'stamp',
+    title: '1',
+    s: 'Promote to production 60f91d9bbaf7',
+    inner: true,
+  },
+  alice: {
+    frame: 'team',
+    x: 905,
+    y: 76,
+    w: 230,
+    h: 76,
+    kind: 'Person',
+    icon: 'person',
+    title: 'Alice Alpha',
+    s: 'Owner, you',
+    href: '#',
+  },
+  dave: {
+    frame: 'team',
+    x: 905,
+    y: 168,
+    w: 230,
+    h: 76,
+    kind: 'Person',
+    icon: 'person',
+    title: 'Dave Alpha',
+    s: 'Member, may review work',
+    href: '#',
+  },
+  ada: {
+    frame: 'team',
+    x: 905,
+    y: 264,
+    w: 230,
+    h: 140,
+    kind: 'AI employee, Analyst',
+    icon: 'agent',
+    title: 'Ada',
+    status: ['idle', 'Idle'],
+    meta: 'ollama:qwen3:4b',
+    s: '5 runs, 3 succeeded',
+    href: 'agent.html',
+    cls: 'agent',
+  },
+  rex: {
+    frame: 'team',
+    x: 905,
+    y: 420,
+    w: 230,
+    h: 140,
+    kind: 'AI employee, Analyst',
+    icon: 'agent',
+    title: 'Rex',
+    status: ['fail', "Can't run"],
+    meta: 'ollama:llama3:8b',
+    s: 'Model not allowed, 0 runs',
+    href: 'team.html',
+    cls: 'agent fail',
+  },
+  evid: {
+    frame: 'team',
+    x: 905,
+    y: 576,
+    w: 230,
+    h: 140,
+    kind: 'AI employee, Engineer',
+    icon: 'agent',
+    title: 'Evidence demo',
+    status: ['fail', "Can't run"],
+    meta: 'test:scripted',
+    s: 'Model not allowed, 1 run',
+    href: 'team.html',
+    cls: 'agent fail',
+  },
   hire: { frame: 'team', x: 905, y: 736, w: 230, h: 56, ghost: 'Hire an AI employee', href: '#' },
-  summ: { frame: 'work', x: 1250, y: 84, w: 280, h: 120, kind: 'Task, version 4', icon: 'task', title: "Summarize this week's orders", status: ['wait', 'Waiting for review, 4 days'], s: 'Held by Ada', href: 'task.html', cls: 'wait' },
-  reco: { frame: 'work', x: 1250, y: 230, w: 280, h: 116, kind: 'Task, version 6', icon: 'task', title: 'Reconcile refund totals', status: ['wait', 'Waiting for review, 6 days'], href: '#', cls: 'wait' },
-  none: { frame: 'work', x: 1250, y: 400, w: 280, h: 84, kind: 'Ready 0, running 0', icon: 'empty', title: 'Nothing ready', s: 'Nobody is running a task', cls: 'empty', div: true },
-  exp: { frame: 'work', x: 1250, y: 540, w: 280, h: 120, kind: 'Task', icon: 'task', title: 'Export orders as CSV for finance', status: ['ok', 'Accepted'], s: 'by Alice Alpha, 29 Nov 03:37', href: '#' },
-  pub: { frame: 'work', x: 1610, y: 246, w: 280, h: 84, kind: 'Proposed', icon: 'task', title: 'Publish refund report', href: '#', cls: 'prop' },
-  rank: { frame: 'work', x: 1610, y: 400, w: 280, h: 96, kind: 'Proposed', icon: 'task', title: 'Rank three export markets by demand and tariff cost', href: '#', cls: 'prop' },
-  price: { frame: 'work', x: 1610, y: 540, w: 280, h: 96, kind: 'Proposed', icon: 'task', title: 'Set export price lists in local currencies (EUR, GBP)', href: '#', cls: 'prop' },
-  chk: { frame: 'work', x: 1610, y: 680, w: 280, h: 96, kind: 'Proposed', icon: 'task', title: 'Support local currency at checkout for the chosen market', href: '#', cls: 'prop' },
-  mig: { frame: 'work', x: 1610, y: 812, w: 280, h: 72, kind: 'Proposed, 2 copies', icon: 'copies', title: 'Migrate Notifications Service for Orders API 2.1.0', href: '#', cls: 'prop stack', small: true },
-  rem: { frame: 'work', x: 1610, y: 904, w: 280, h: 72, kind: 'Proposed, 7 copies', icon: 'copies', title: 'Remediate high incident in Notifications Service', href: '#', cls: 'prop stack', small: true },
-  run: { x: 1970, y: 84, w: 270, h: 140, kind: 'Run, 1 Dec 12:55', icon: 'run', title: "Ada's latest run", status: ['wait', 'Completed, waiting for review'], meta: '42 s, 7,006 tokens, $0.00', href: 'run.html', cls: 'wait' },
+  summ: {
+    frame: 'work',
+    x: 1250,
+    y: 84,
+    w: 280,
+    h: 120,
+    kind: 'Task, version 4',
+    icon: 'task',
+    title: "Summarize this week's orders",
+    status: ['wait', 'Waiting for review, 4 days'],
+    s: 'Held by Ada',
+    href: 'task.html',
+    cls: 'wait',
+  },
+  reco: {
+    frame: 'work',
+    x: 1250,
+    y: 230,
+    w: 280,
+    h: 116,
+    kind: 'Task, version 6',
+    icon: 'task',
+    title: 'Reconcile refund totals',
+    status: ['wait', 'Waiting for review, 6 days'],
+    href: '#',
+    cls: 'wait',
+  },
+  none: {
+    frame: 'work',
+    x: 1250,
+    y: 400,
+    w: 280,
+    h: 84,
+    kind: 'Ready 0, running 0',
+    icon: 'empty',
+    title: 'Nothing ready',
+    s: 'Nobody is running a task',
+    cls: 'empty',
+    div: true,
+  },
+  exp: {
+    frame: 'work',
+    x: 1250,
+    y: 540,
+    w: 280,
+    h: 120,
+    kind: 'Task',
+    icon: 'task',
+    title: 'Export orders as CSV for finance',
+    status: ['ok', 'Accepted'],
+    s: 'by Alice Alpha, 29 Nov 03:37',
+    href: '#',
+  },
+  pub: {
+    frame: 'work',
+    x: 1610,
+    y: 246,
+    w: 280,
+    h: 84,
+    kind: 'Proposed',
+    icon: 'task',
+    title: 'Publish refund report',
+    href: '#',
+    cls: 'prop',
+  },
+  rank: {
+    frame: 'work',
+    x: 1610,
+    y: 400,
+    w: 280,
+    h: 96,
+    kind: 'Proposed',
+    icon: 'task',
+    title: 'Rank three export markets by demand and tariff cost',
+    href: '#',
+    cls: 'prop',
+  },
+  price: {
+    frame: 'work',
+    x: 1610,
+    y: 540,
+    w: 280,
+    h: 96,
+    kind: 'Proposed',
+    icon: 'task',
+    title: 'Set export price lists in local currencies (EUR, GBP)',
+    href: '#',
+    cls: 'prop',
+  },
+  chk: {
+    frame: 'work',
+    x: 1610,
+    y: 680,
+    w: 280,
+    h: 96,
+    kind: 'Proposed',
+    icon: 'task',
+    title: 'Support local currency at checkout for the chosen market',
+    href: '#',
+    cls: 'prop',
+  },
+  mig: {
+    frame: 'work',
+    x: 1610,
+    y: 812,
+    w: 280,
+    h: 72,
+    kind: 'Proposed, 2 copies',
+    icon: 'copies',
+    title: 'Migrate Notifications Service for Orders API 2.1.0',
+    href: '#',
+    cls: 'prop stack',
+    small: true,
+  },
+  rem: {
+    frame: 'work',
+    x: 1610,
+    y: 904,
+    w: 280,
+    h: 72,
+    kind: 'Proposed, 7 copies',
+    icon: 'copies',
+    title: 'Remediate high incident in Notifications Service',
+    href: '#',
+    cls: 'prop stack',
+    small: true,
+  },
+  run: {
+    x: 1970,
+    y: 84,
+    w: 270,
+    h: 140,
+    kind: 'Run, 1 Dec 12:55',
+    icon: 'run',
+    title: "Ada's latest run",
+    status: ['wait', 'Completed, waiting for review'],
+    meta: '42 s, 7,006 tokens, $0.00',
+    href: 'run.html',
+    cls: 'wait',
+  },
 };
 const lanes = [
   { x: 1250, y: 58, t: 'In review 2' },
@@ -99,7 +416,8 @@ function anchor(r, side) {
 }
 function edgeSvg(e, hot) {
   const [a, as, b, bs, type, label, id] = e;
-  const p = anchor(rectOf(a), as), q = anchor(rectOf(b), bs);
+  const p = anchor(rectOf(a), as),
+    q = anchor(rectOf(b), bs);
   const waits = type === 'waits';
   const gap = waits ? 9 : 0; // room for the arrowhead
   const q2 = { x: q.x + q.dx * gap, y: q.y + q.dy * gap };
@@ -109,7 +427,8 @@ function edgeSvg(e, hot) {
   let out = `<path class="${cls}" data-edge="${id}" d="${path}"${waits ? ` marker-end="url(#${hot ? 'arrow-hot' : 'arrow'})"` : ''}/>`;
   if (label) {
     // bezier midpoint
-    const c1 = { x: p.x + p.dx * d, y: p.y + p.dy * d }, c2 = { x: q2.x + q.dx * d, y: q2.y + q.dy * d };
+    const c1 = { x: p.x + p.dx * d, y: p.y + p.dy * d },
+      c2 = { x: q2.x + q.dx * d, y: q2.y + q.dy * d };
     const mx = 0.125 * p.x + 0.375 * c1.x + 0.375 * c2.x + 0.125 * q2.x;
     const my = 0.125 * p.y + 0.375 * c1.y + 0.375 * c2.y + 0.125 * q2.y;
     const vertical = p.dx === 0 && q.dx === 0;
@@ -122,21 +441,120 @@ function edgeSvg(e, hot) {
 
 // ---------------- pages ----------------
 const pages = {
-  overview: { title: 'Acme: map', sel: 'acme', crumb: [], last: 'Acme', layers: 'open', hot: ['e1'], cam: { cx: 440, cy: 505, s: 0.94 }, pcam: { cx: 235, cy: 505, s: 0.8 }, focusName: 'Acme' },
-  team: { title: 'Team: Acme map', sel: 'F:team', crumb: [['Acme', 'overview.html'], ['Commerce', 'work.html']], last: 'Team', hot: ['e5', 'e6', 'e7'], cam: { cx: 1030, cy: 415, s: 0.94 }, pcam: { cx: 1020, cy: 300, s: 0.8 }, focusName: 'the team frame' },
-  agent: { title: 'Ada: Acme map', sel: 'ada', crumb: [['Acme', 'overview.html'], ['Commerce', 'work.html'], ['Team', 'team.html']], last: 'Ada', hot: ['e6'], cam: { cx: 1060, cy: 360, s: 1 }, pcam: { cx: 1020, cy: 334, s: 0.8 }, focusName: 'Ada' },
-  work: { title: 'Work: Acme map', sel: 'F:work', crumb: [['Acme', 'overview.html'], ['Commerce', 'work.html']], last: 'Work', hot: ['e6', 'e8', 'e9', 'e10', 'e11'], cam: { cx: 1600, cy: 445, s: 0.94 }, pcam: { cx: 1570, cy: 360, s: 0.8 }, focusName: 'the work frame' },
-  task: { title: "Summarize this week's orders: Acme map", sel: 'summ', crumb: [['Acme', 'overview.html'], ['Commerce', 'work.html'], ['Work', 'work.html']], last: "Summarize this week's orders", hot: ['e6', 'e7', 'e8'], cam: { cx: 1330, cy: 300, s: 1 }, pcam: { cx: 1390, cy: 180, s: 0.8 }, focusName: "Summarize this week's orders" },
-  run: { title: "Ada's latest run: Acme map", sel: 'run', crumb: [['Acme', 'overview.html'], ['Commerce', 'work.html'], ['Work', 'work.html']], last: 'Run 1 Dec 12:55', hot: ['e8'], cam: { cx: 1800, cy: 330, s: 1 }, pcam: { cx: 2040, cy: 180, s: 0.8 }, focusName: "Ada's latest run" },
-  approvals: { title: 'Approvals: Acme map', sel: 'F:appr', crumb: [['Acme', 'overview.html'], ['Commerce', 'work.html']], last: 'Approvals', hot: ['e4'], cam: { cx: 760, cy: 700, s: 1 }, pcam: { cx: 705, cy: 830, s: 0.8 }, focusName: 'approvals' },
+  overview: {
+    title: 'Acme: map',
+    sel: 'acme',
+    crumb: [],
+    last: 'Acme',
+    layers: 'open',
+    hot: ['e1'],
+    cam: { cx: 440, cy: 505, s: 0.94 },
+    pcam: { cx: 235, cy: 505, s: 0.8 },
+    focusName: 'Acme',
+  },
+  team: {
+    title: 'Team: Acme map',
+    sel: 'F:team',
+    crumb: [
+      ['Acme', 'overview.html'],
+      ['Commerce', 'work.html'],
+    ],
+    last: 'Team',
+    hot: ['e5', 'e6', 'e7'],
+    cam: { cx: 1030, cy: 415, s: 0.94 },
+    pcam: { cx: 1020, cy: 300, s: 0.8 },
+    focusName: 'the team frame',
+  },
+  agent: {
+    title: 'Ada: Acme map',
+    sel: 'ada',
+    crumb: [
+      ['Acme', 'overview.html'],
+      ['Commerce', 'work.html'],
+      ['Team', 'team.html'],
+    ],
+    last: 'Ada',
+    hot: ['e6'],
+    cam: { cx: 1060, cy: 360, s: 1 },
+    pcam: { cx: 1020, cy: 334, s: 0.8 },
+    focusName: 'Ada',
+  },
+  work: {
+    title: 'Work: Acme map',
+    sel: 'F:work',
+    crumb: [
+      ['Acme', 'overview.html'],
+      ['Commerce', 'work.html'],
+    ],
+    last: 'Work',
+    hot: ['e6', 'e8', 'e9', 'e10', 'e11'],
+    cam: { cx: 1600, cy: 445, s: 0.94 },
+    pcam: { cx: 1570, cy: 360, s: 0.8 },
+    focusName: 'the work frame',
+  },
+  task: {
+    title: "Summarize this week's orders: Acme map",
+    sel: 'summ',
+    crumb: [
+      ['Acme', 'overview.html'],
+      ['Commerce', 'work.html'],
+      ['Work', 'work.html'],
+    ],
+    last: "Summarize this week's orders",
+    hot: ['e6', 'e7', 'e8'],
+    cam: { cx: 1330, cy: 300, s: 1 },
+    pcam: { cx: 1390, cy: 180, s: 0.8 },
+    focusName: "Summarize this week's orders",
+  },
+  run: {
+    title: "Ada's latest run: Acme map",
+    sel: 'run',
+    crumb: [
+      ['Acme', 'overview.html'],
+      ['Commerce', 'work.html'],
+      ['Work', 'work.html'],
+    ],
+    last: 'Run 1 Dec 12:55',
+    hot: ['e8'],
+    cam: { cx: 1800, cy: 330, s: 1 },
+    pcam: { cx: 2040, cy: 180, s: 0.8 },
+    focusName: "Ada's latest run",
+  },
+  approvals: {
+    title: 'Approvals: Acme map',
+    sel: 'F:appr',
+    crumb: [
+      ['Acme', 'overview.html'],
+      ['Commerce', 'work.html'],
+    ],
+    last: 'Approvals',
+    hot: ['e4'],
+    cam: { cx: 760, cy: 700, s: 1 },
+    pcam: { cx: 705, cy: 830, s: 0.8 },
+    focusName: 'approvals',
+  },
 };
 
 function nodeHtml(id, n, page) {
   const sel = page.sel === id;
-  const cls = ['node', n.cls || '', n.inner ? 'inner' : '', n.ghost ? 'ghost' : '', n.small ? 'small' : '', sel ? 'is-sel' : ''].join(' ').replace(/\s+/g, ' ').trim();
+  const cls = [
+    'node',
+    n.cls || '',
+    n.inner ? 'inner' : '',
+    n.ghost ? 'ghost' : '',
+    n.small ? 'small' : '',
+    sel ? 'is-sel' : '',
+  ]
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   const style = `left:${n.x}px;top:${n.y}px;width:${n.w}px;height:${n.h}px`;
-  if (n.ghost) return `<a class="${cls}" id="n-${id}" href="${n.href}" style="${style}">${ic('plus')}${n.ghost}</a>`;
-  const parts = [`<span class="kind">${ic(n.icon)}${n.kind}</span>`, `<span class="t">${n.title}</span>`];
+  if (n.ghost)
+    return `<a class="${cls}" id="n-${id}" href="${n.href}" style="${style}">${ic('plus')}${n.ghost}</a>`;
+  const parts = [
+    `<span class="kind">${ic(n.icon)}${n.kind}</span>`,
+    `<span class="t">${n.title}</span>`,
+  ];
   if (n.status) parts.push(st(n.status[0], n.status[1]));
   if (n.meta) parts.push(`<span class="meta">${n.meta}</span>`);
   if (n.s) parts.push(`<span class="s">${n.s}</span>`);
@@ -163,21 +581,40 @@ function selRing(page) {
 function world(page) {
   const out = [];
   const hot = new Set(page.hot);
-  out.push(`<svg class="edges" width="${WORLD.w}" height="${WORLD.h}" viewBox="0 0 ${WORLD.w} ${WORLD.h}" aria-hidden="true"><defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path class="ah" d="M1 1L9 5L1 9z"/></marker><marker id="arrow-hot" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path class="ah hot" d="M1 1L9 5L1 9z"/></marker></defs>${edges.map((e) => edgeSvg(e, hot.has(e[6]))).join('')}</svg>`);
+  out.push(
+    `<svg class="edges" width="${WORLD.w}" height="${WORLD.h}" viewBox="0 0 ${WORLD.w} ${WORLD.h}" aria-hidden="true"><defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path class="ah" d="M1 1L9 5L1 9z"/></marker><marker id="arrow-hot" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path class="ah hot" d="M1 1L9 5L1 9z"/></marker></defs>${edges.map((e) => edgeSvg(e, hot.has(e[6]))).join('')}</svg>`,
+  );
   // DOM order = reading order: spine, then each frame with its nodes
-  const order = ['acme', 'obj', 'proj', ['apps', ['notif', 'api']], ['appr', ['ayou', 'aoth', 'aexe']], ['team', ['alice', 'dave', 'ada', 'rex', 'evid', 'hire']], ['work', ['summ', 'reco', 'pub', 'rank', 'price', 'chk', 'mig', 'rem', 'none', 'exp']], 'run'];
+  const order = [
+    'acme',
+    'obj',
+    'proj',
+    ['apps', ['notif', 'api']],
+    ['appr', ['ayou', 'aoth', 'aexe']],
+    ['team', ['alice', 'dave', 'ada', 'rex', 'evid', 'hire']],
+    ['work', ['summ', 'reco', 'pub', 'rank', 'price', 'chk', 'mig', 'rem', 'none', 'exp']],
+    'run',
+  ];
   for (const item of order) {
-    if (typeof item === 'string') { out.push(nodeHtml(item, nodes[item], page)); continue; }
+    if (typeof item === 'string') {
+      out.push(nodeHtml(item, nodes[item], page));
+      continue;
+    }
     const [fid, kids] = item;
     if (fid === 'appr') {
       // the whole approvals frame is one link
-      const f = frames.appr, sel = page.sel === 'F:appr';
-      out.push(`<a class="frame frame-link${sel ? ' is-sel' : ''}" id="f-appr" href="approvals.html" style="left:${f.x}px;top:${f.y}px;width:${f.w}px;height:${f.h}px" aria-label="Approvals frame: 0 waiting for you, 4 waiting for others, 1 executed"${sel ? ' aria-current="page"' : ''}><span class="frame-label">${ic('frame')}Approvals <span>0 for you</span></span></a>`);
+      const f = frames.appr,
+        sel = page.sel === 'F:appr';
+      out.push(
+        `<a class="frame frame-link${sel ? ' is-sel' : ''}" id="f-appr" href="approvals.html" style="left:${f.x}px;top:${f.y}px;width:${f.w}px;height:${f.h}px" aria-label="Approvals frame: 0 waiting for you, 4 waiting for others, 1 executed"${sel ? ' aria-current="page"' : ''}><span class="frame-label">${ic('frame')}Approvals <span>0 for you</span></span></a>`,
+      );
       for (const k of kids) out.push(nodeHtml(k, nodes[k], page));
       continue;
     }
     out.push(frameHtml(fid, frames[fid], page));
-    if (fid === 'work') for (const l of lanes.slice(0, 4)) out.push(`<p class="lane" style="left:${l.x}px;top:${l.y}px">${l.t}</p>`);
+    if (fid === 'work')
+      for (const l of lanes.slice(0, 4))
+        out.push(`<p class="lane" style="left:${l.x}px;top:${l.y}px">${l.t}</p>`);
     for (const k of kids) out.push(nodeHtml(k, nodes[k], page));
   }
   out.push(`<p class="lane" style="left:${lanes[4].x}px;top:${lanes[4].y}px">${lanes[4].t}</p>`);
@@ -186,20 +623,28 @@ function world(page) {
 }
 function minimap(page) {
   const rs = [];
-  for (const [id, f] of Object.entries(frames)) rs.push(`<rect class="mm-frame" x="${f.x}" y="${f.y}" width="${f.w}" height="${f.h}"/>`);
+  for (const [id, f] of Object.entries(frames))
+    rs.push(`<rect class="mm-frame" x="${f.x}" y="${f.y}" width="${f.w}" height="${f.h}"/>`);
   for (const [id, n] of Object.entries(nodes)) {
     const c = page.sel === id ? 'mm-sel' : (n.cls || '').includes('fail') ? 'mm-fail' : 'mm-node';
     rs.push(`<rect class="${c}" x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="10"/>`);
   }
-  if (page.sel.startsWith('F:')) { const f = frames[page.sel.slice(2)]; rs.push(`<rect class="mm-selframe" x="${f.x}" y="${f.y}" width="${f.w}" height="${f.h}"/>`); }
+  if (page.sel.startsWith('F:')) {
+    const f = frames[page.sel.slice(2)];
+    rs.push(`<rect class="mm-selframe" x="${f.x}" y="${f.y}" width="${f.w}" height="${f.h}"/>`);
+  }
   // view rectangle for the default 1440x900 layout (JS keeps it in sync)
-  const W = 1440 - 412 - (page.layers === 'open' ? 256 : 0), H = 900, ax = W / 2, ay = H / 2 + 34;
+  const W = 1440 - 412 - (page.layers === 'open' ? 256 : 0),
+    H = 900,
+    ax = W / 2,
+    ay = H / 2 + 34;
   const c = page.cam;
   const v = { x: c.cx - ax / c.s, y: c.cy - ay / c.s, w: W / c.s, h: H / c.s };
   return `<div class="float minimap" id="minimap"><svg viewBox="0 0 ${WORLD.w} ${WORLD.h}" role="img" aria-label="Minimap of the whole company map. The outlined box shows the part in view; click to move there.">${rs.join('')}<rect class="mm-view" id="mm-view" x="${v.x.toFixed(0)}" y="${v.y.toFixed(0)}" width="${v.w.toFixed(0)}" height="${v.h.toFixed(0)}" rx="12"/></svg><p>Viewing ${page.focusName}</p></div>`;
 }
 function layersTree(cur) {
-  const li = (href, icon, t, key) => `<a href="${href}"${cur === key ? ' aria-current="page"' : ''}>${ic(icon)}<span class="lt">${t}</span></a>`;
+  const li = (href, icon, t, key) =>
+    `<a href="${href}"${cur === key ? ' aria-current="page"' : ''}>${ic(icon)}<span class="lt">${t}</span></a>`;
   const stat = (icon, t) => `<span class="static">${ic(icon)}<span class="lt">${t}</span></span>`;
   return `<ul>
 <li>${li('overview.html', 'building', 'Acme', 'overview')}
@@ -214,7 +659,8 @@ function layersTree(cur) {
 }
 
 // ---------------- inspectors ----------------
-const btn = (t, href = '#', primary = false, icon) => `<a class="btn${primary ? ' primary' : ''}" href="${href}">${icon ? ic(icon) : ''}${t}</a>`;
+const btn = (t, href = '#', primary = false, icon) =>
+  `<a class="btn${primary ? ' primary' : ''}" href="${href}">${icon ? ic(icon) : ''}${t}</a>`;
 const timelineAda = `<ol class="timeline">
 <li><time>12:55:58</time><div class="ev"><b>Run queued and started</b><span>ollama:qwen3:4b, policy version 4</span></div></li>
 <li><time>12:56:34</time><div class="ev"><b>Model call 1 done</b><span>36.4 s, asked to use the tool task_details</span></div></li>
@@ -223,7 +669,9 @@ const timelineAda = `<ol class="timeline">
 <li class="end"><time>12:56:40</time><div class="ev"><b>Completed, unverified</b><span>Waiting for a person to review</span></div></li></ol>`;
 const ins = {
   overview: {
-    kind: ['building', 'Company'], h1: 'Acme', sub: 'Active. Objective Grow exports: proposed, no target date. Project Commerce: active.',
+    kind: ['building', 'Company'],
+    h1: 'Acme',
+    sub: 'Active. Objective Grow exports: proposed, no target date. Project Commerce: active.',
     body: `<section class="sec"><h2>Needs you <span class="count">1</span></h2>
 <div class="alert"><h3>Production check failed: Notifications Service</h3>
 <p>Revision <span class="mono">60f91d9bbaf7</span> is in production and its post-release check failed. Link a remediation task or request a rollback to an earlier release. No on-call person is set for this application, so it falls to admins and owners.</p>
@@ -255,7 +703,9 @@ const ins = {
 <p class="hint">Local models have no monetary cost.</p></section>`,
   },
   team: {
-    kind: ['frame', 'Frame'], h1: 'Team', sub: '3 AI employees, all hired 28 Nov. 1 can run; 2 can’t because their models are not allowed by the execution policy.',
+    kind: ['frame', 'Frame'],
+    h1: 'Team',
+    sub: '3 AI employees, all hired 28 Nov. 1 can run; 2 can’t because their models are not allowed by the execution policy.',
     actions: btn('Hire an AI employee', '#', true, 'plus'),
     body: `<section class="sec"><h2>AI employees <span class="count">3</span></h2>
 <div class="agent-block"><h3><a href="agent.html">Ada</a>${st('idle', 'Idle')}</h3>
@@ -277,7 +727,9 @@ const ins = {
 <p class="hint">A new AI employee appears in this frame, linked to Commerce.</p></section>`,
   },
   agent: {
-    kind: ['agent', 'AI employee'], h1: 'Ada', sub: 'Analyst on ollama:qwen3:4b, model allowed. Hired 28 Nov.',
+    kind: ['agent', 'AI employee'],
+    h1: 'Ada',
+    sub: 'Analyst on ollama:qwen3:4b, model allowed. Hired 28 Nov.',
     actions: btn('Give Ada a task', '#', true, 'plus') + btn('Open latest run', 'run.html'),
     body: `<section class="sec"><h2>Status now ${st('idle', 'Idle')}</h2>
 <p>Not working. Her last result, <a href="task.html">Summarize this week's orders</a>, has waited 4 days for review.</p></section>
@@ -296,7 +748,9 @@ const ins = {
 <section class="sec"><h2>Limits per run</h2><dl class="kv"><dt>Model steps</dt><dd class="mono">8</dd><dt>Tool calls</dt><dd class="mono">10</dd><dt>Tokens</dt><dd class="mono">60,000</dd><dt>Cost</dt><dd class="mono">$1.00</dd><dt>Time</dt><dd class="mono">600 s</dd></dl></section>`,
   },
   work: {
-    kind: ['frame', 'Frame'], h1: 'Work in Commerce', sub: '16 tasks: 15 active and 1 accepted. 10 cancelled tasks are not on the map.',
+    kind: ['frame', 'Frame'],
+    h1: 'Work in Commerce',
+    sub: '16 tasks: 15 active and 1 accepted. 10 cancelled tasks are not on the map.',
     actions: btn('Give Ada a task', '#', true, 'plus'),
     body: `<section class="sec"><div class="empty-note">${ic('empty')}<div><b>Nothing ready, nothing running.</b><span class="muted">No task is ready to start and no AI employee is working. Ada is the only teammate who can run.</span></div></div></section>
 <section class="sec"><h2>By state</h2><div class="bars" role="img" aria-label="Tasks by state: 13 proposed, 0 ready, 0 running, 2 in review, 1 accepted">
@@ -320,7 +774,9 @@ const ins = {
 <li><span class="l"><b>Rex, Evidence demo</b><span>Can't run, hold nothing</span></span><span class="r">0</span></li></ul></section>`,
   },
   task: {
-    kind: ['task', 'Task, version 4'], h1: "Summarize this week's orders", sub: 'Created by Alice Alpha. Done by Ada. In review for 4 days.',
+    kind: ['task', 'Task, version 4'],
+    h1: "Summarize this week's orders",
+    sub: 'Created by Alice Alpha. Done by Ada. In review for 4 days.',
     actions: `<button class="btn" type="button" disabled aria-describedby="why-locked">Accept work</button><button class="btn" type="button" disabled aria-describedby="why-locked">Request rework</button>`,
     after: `<p class="locked" id="why-locked">You created this task, so you can't review it. Dave Alpha reviews; these buttons are what he sees.</p>`,
     body: `<section class="sec"><h2>Status ${st('wait', 'Waiting for review')}</h2><p>Ada says this is done. It stays unverified until a person accepts it.</p></section>
@@ -335,7 +791,9 @@ const ins = {
 <p class="hint">Required when requesting rework. Ada sees it with the task.</p></section>`,
   },
   run: {
-    kind: ['run', 'Run'], h1: "Ada's latest run", sub: "Summarize this week's orders. Started 1 Dec 12:55:58, ended 12:56:40, 42 s.",
+    kind: ['run', 'Run'],
+    h1: "Ada's latest run",
+    sub: "Summarize this week's orders. Started 1 Dec 12:55:58, ended 12:56:40, 42 s.",
     actions: btn('Review the task', 'task.html', true) + btn('Open Ada', 'agent.html'),
     body: `<section class="sec"><h2>Outcome ${st('wait', 'Waiting for review')}</h2><p>Completed, unverified. A person must accept the work or request rework.</p></section>
 <section class="sec"><h2>Events <span class="count">7</span></h2><ol class="timeline">
@@ -352,7 +810,9 @@ const ins = {
 <section class="sec"><h2>Spend</h2><dl class="kv"><dt>This run</dt><dd class="mono">$0.00 of $1.00</dd></dl><div class="meter" role="img" aria-label="$0.00 of the $1.00 per-run limit"><i style="width:0"></i></div><p class="hint">Local models have no monetary cost.</p></section>`,
   },
   approvals: {
-    kind: ['stamp', 'Approvals'], h1: 'Approvals', sub: '0 waiting for you, 4 waiting for others, 1 executed.',
+    kind: ['stamp', 'Approvals'],
+    h1: 'Approvals',
+    sub: '0 waiting for you, 4 waiting for others, 1 executed.',
     body: `<section class="sec"><h2>Waiting for you <span class="count">0</span></h2><div class="empty-note">${ic('empty')}<div><b>Nothing waits for you.</b><span class="muted">The open requests all need someone else to decide.</span></div></div></section>
 <section class="sec"><h2>Waiting for others <span class="count">4</span></h2><ul class="rows">
 <li><a class="l" href="task.html"><b>Summarize this week's orders</b><span>Work review</span></a><span class="r">${st('wait', '4 days')}</span></li>
@@ -366,7 +826,10 @@ const ins = {
 
 function inspector(key) {
   const d = ins[key];
-  const close = key === 'overview' ? '' : `<a class="close" href="overview.html" aria-label="Close inspector and return to the Acme overview">${ic('x')}</a>`;
+  const close =
+    key === 'overview'
+      ? ''
+      : `<a class="close" href="overview.html" aria-label="Close inspector and return to the Acme overview">${ic('x')}</a>`;
   return `<aside class="inspector" id="inspector" aria-labelledby="ins-title">
   <div class="ins-head">
     <button class="handle" type="button" id="sheet-btn" aria-controls="inspector" aria-expanded="false"><span class="grip" aria-hidden="true"></span><span class="sr">Show the details full height</span></button>
@@ -384,7 +847,8 @@ ${d.body}
 function page(key) {
   const p = pages[key];
   const crumb = `<nav class="crumb" aria-label="Breadcrumb"><ol>${p.crumb.map(([t, h]) => `<li><a href="${h}">${t}</a></li>`).join('')}<li aria-current="page"><b>${p.last}</b></li></ol></nav>`;
-  const cam = p.cam, pc = p.pcam;
+  const cam = p.cam,
+    pc = p.pcam;
   return `<!DOCTYPE html>
 <html lang="en">
 <head>

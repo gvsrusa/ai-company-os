@@ -28,6 +28,7 @@ head.
 
    Runs that GitHub attributes to another `head_sha` are dropped. Every run keeps GitHub's
    check-run `id`.
+
 2. **A partial read is never green.** `summarizeCheckRead` returns the usual summary only for a
    complete read. A partial read returns `failure` when it saw a failed run. Otherwise it returns
    the new status `incomplete`. Migration 0057 enforces the same rule in the database:
@@ -48,16 +49,17 @@ head.
    - Fewer than 100 runs means the read was `complete`.
    - Exactly 100 runs may have hidden a second page. Those rows become `truncated`, and a stored
      success or neutral becomes `incomplete`.
+
 4. **The head is part of the evidence.**
    - A `ci_check` evidence summary contains `{status, headSha, completeness, observedRuns,
-     reportedTotal, runs}`. Its `content_sha256` covers all of it, so identical runs on two heads
+reportedTotal, runs}`. Its `content_sha256` covers all of it, so identical runs on two heads
      produce two evidence records. Re-reading the same head with the same result adds nothing.
    - Evidence is written only for `success` and `failure`. A partial read can produce failure
      evidence. It can never produce success evidence.
    - Each evidence record has one immutable `ci_check_observations` row. It holds the tenant,
      company, evidence id, pull request, head, status, coverage, the counts, the GitHub
      check-run ids and the digest. It is unique per `(tenant_id, pull_request_id,
-     content_sha256)`. A CHECK repeats the rule that success requires a complete read.
+content_sha256)`. A CHECK repeats the rule that success requires a complete read.
    - Composite `(tenant_id, company_id, …)` foreign keys point to `evidence_records` and
      `pull_requests`. ENABLE and FORCE RLS apply, with the same runtime policy as
      `evidence_records` (`auth.current_tenant_id()` AND `auth.is_active_member()`). The runtime

@@ -44,7 +44,7 @@
   start link carries `?repo=`, and the task page start form sends `RunStart.expectedRepositoryId`
   (the checklist's, else the repository the page rendered; `null` for none).
 - `POST /v1/tasks/:taskId/runs` locks the task row (as `createRun` does) and refuses with `412
-  precondition_failed` when the task's repository is no longer the expected one. Omitted, the
+precondition_failed` when the task's repository is no longer the expected one. Omitted, the
   start behaves as before. All other readiness checks still run in `createRun`.
 
 ### 3. "Use agreed successor" (`POST /v1/plan-drafts/:draftId/successor-remaps`)

@@ -13,8 +13,15 @@ const screens = ['overview', 'team', 'agent', 'work', 'task', 'run', 'approvals'
   let problems = 0;
   for (const s of screens) {
     const file = path.join(dir, `${s}.html`);
-    if (!fs.existsSync(file)) { console.log(`MISSING ${s}.html`); problems++; continue; }
-    for (const [w, h] of [[1440, 900], [390, 844]]) {
+    if (!fs.existsSync(file)) {
+      console.log(`MISSING ${s}.html`);
+      problems++;
+      continue;
+    }
+    for (const [w, h] of [
+      [1440, 900],
+      [390, 844],
+    ]) {
       const p = await b.newPage({ viewport: { width: w, height: h } });
       const errs = [];
       p.on('pageerror', (e) => errs.push(e.message));
@@ -23,10 +30,21 @@ const screens = ['overview', 'team', 'agent', 'work', 'task', 'run', 'approvals'
       const over = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       // Capture with the window as tall as the page, so bars fixed to the bottom sit at the bottom
       // of the image (a full-page capture draws them at the first viewport's edge instead).
-      const tall = await p.evaluate(() => Math.max(document.documentElement.scrollHeight, document.body.scrollHeight));
-      if (tall > h) { await p.setViewportSize({ width: w, height: Math.min(tall, 6000) }); await p.waitForTimeout(400); }
-      if (over > 0) { console.log(`OVERFLOW ${s} @${w}: ${over}px`); problems++; }
-      for (const e of errs) { console.log(`JS ERROR ${s} @${w}: ${e}`); problems++; }
+      const tall = await p.evaluate(() =>
+        Math.max(document.documentElement.scrollHeight, document.body.scrollHeight),
+      );
+      if (tall > h) {
+        await p.setViewportSize({ width: w, height: Math.min(tall, 6000) });
+        await p.waitForTimeout(400);
+      }
+      if (over > 0) {
+        console.log(`OVERFLOW ${s} @${w}: ${over}px`);
+        problems++;
+      }
+      for (const e of errs) {
+        console.log(`JS ERROR ${s} @${w}: ${e}`);
+        problems++;
+      }
       await p.screenshot({ path: path.join(dir, 'shots', `${s}-${w}.png`), fullPage: false });
       await p.close();
     }

@@ -18,12 +18,12 @@ A watermark would then mark that row reviewed without anyone having read it.
 ## Decision
 
 - **Store per entry, per reader.** Migration 0122 adds `change_reviews (tenant_id, company_id,
-  user_id, source_type, source_id, reviewed_at)`, primary key over all but the time, with
+user_id, source_type, source_id, reviewed_at)`, primary key over all but the time, with
   composite FKs to `companies (tenant_id, id)` and `memberships (tenant_id, user_id)`. The source
   is the entry's immutable `source: {type, id}` from the feed. `reviewed_at` is set by trigger;
   updates are refused (`immutable_row`). ENABLE + FORCE RLS: select and insert only for
   `tenant_id = auth.current_tenant_id()`, an active member, and `user_id =
-  auth.current_user_id()`, so nobody reads or writes another person's marks. `app_runtime` has
+auth.current_user_id()`, so nobody reads or writes another person's marks. `app_runtime` has
   SELECT and INSERT only. It is a new table; no existing row is read or changed.
 - **Reading has no side effects.** `GET …/changes` never writes. Every item carries
   `reviewedAt` (the caller's own mark, or null). `view=unreviewed` (default `all`) leaves out
@@ -41,7 +41,7 @@ A watermark would then mark that row reviewed without anyone having read it.
   or an edited payload is 400 `invalid_cursor`, and so is a token older than 24 hours. It then
   checks current read authorization: every project the entries name must still be one of this
   company's visible projects (404). It inserts one mark per entry with `ON CONFLICT DO
-  NOTHING` and returns `{marked, alreadyReviewed}`. Marking a page twice marks nothing new.
+NOTHING` and returns `{marked, alreadyReviewed}`. Marking a page twice marks nothing new.
   The server never marks a range or a time, only the entries it returned.
 - **Late commits.** A row that commits late with an earlier source time has no mark, so any
   later read whose window covers its time shows it as unreviewed (as the oldest entry). Marks

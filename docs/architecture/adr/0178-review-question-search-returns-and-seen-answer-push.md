@@ -65,7 +65,7 @@
 - In the sender, after every existing check and the live opt-in, right before the request, a
   `review_answer` delivery looks up the reviewer's own read mark for the exact tenant, question and
   reader (`reviewAnswerSeen`, under their RLS). A committed mark skips the delivery (`already
-  seen`), on every device and every later attempt, retries included. A delivery already handed to
+seen`), on every device and every later attempt, retries included. A delivery already handed to
   the push service keeps its recorded outcome.
 - The check is only in sending. `reviewAnswerAlert`, which also resolves "Open current action",
   is unchanged, so an alert already shown still opens its authorized discussion.

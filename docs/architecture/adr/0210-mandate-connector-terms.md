@@ -28,5 +28,5 @@ follow-up run (ADR-0208). Expiry-only renewal (ADR-0205) would carry that broade
 ## Consequences
 
 - Test: `tests/integration/run-mandate.api.test.ts`, the "connector granted after approval" case.
-- Connector *scope* (destination, path, method) is fixed per connection (ADR-0207). Any wider scope
+- Connector _scope_ (destination, path, method) is fixed per connection (ADR-0207). Any wider scope
   is therefore a new grant, and this check covers it.

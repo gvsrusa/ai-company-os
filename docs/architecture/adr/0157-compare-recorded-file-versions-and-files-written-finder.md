@@ -56,7 +56,7 @@
   the WHERE before ranking and the keyset `(tier, write time desc, run id desc, path)`. The signed
   cursor is bound to tenant, reader, text and scope.
 - Migration 0140: partial index `run_events (tenant_id, reverse(payload->>'path')
-  text_pattern_ops)` on successful write/edit events, so the suffix is a prefix range. Index only.
+text_pattern_ops)` on successful write/edit events, so the suffix is a prefix range. Index only.
 
 ### Web
 

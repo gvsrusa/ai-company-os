@@ -46,7 +46,7 @@
 - The tested-baseline confirmation shows the two direct-start choices as checkboxes: "Let the
   agent fix a failing final test once" and "Publish only if final tests pass"
   (`BASELINE_START_FIELDS`). They are submitted in the same idempotent `POST
-  /v1/tasks/:taskId/runs` as `baselineCheckId` (`baselineStartBody`). A refused start keeps the
+/v1/tasks/:taskId/runs` as `baselineCheckId` (`baselineStartBody`). A refused start keeps the
   ticked choices.
 - Every existing check is unchanged and comes first: the provider head, repository, execution
   environment, profile and runner image (ADR-0128), and workspace tools (ADR-0122/0169). The

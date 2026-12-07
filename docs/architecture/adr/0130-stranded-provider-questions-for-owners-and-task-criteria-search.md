@@ -37,6 +37,7 @@ promised behaviour, which lives in the acceptance criteria or the description.
   `questionRecipients` in `apps/api/src/operations/capability-questions.ts`. The handoff picker
   uses the same function. With no eligible recipient, the detail says so: "Nobody can receive it
   now: reinstate or invite a teammate…".
+
 - The link anchor is `question` (`#question-h`): the request's provider-question panel, where
   **Recover question** already lives. Recovering grants the owner no right to answer. Only the
   new holder answers.
@@ -62,6 +63,7 @@ promised behaviour, which lives in the acceptance criteria or the description.
   - `CapabilityQuestionAssigned`.
 
   A delivery is planned for active owners other than the holder.
+
 - A replay plans nothing new. A later, separate suspension has a new suspension id, so it is a
   new episode and alerts again.
 - A role change has no product path or event, so a role-loss alert is planned on the next event
@@ -83,6 +85,7 @@ promised behaviour, which lives in the acceptance criteria or the description.
   - then its description (`match: 'description'`).
 
   The new tiers rank after every title tier in the cross-kind merge (`MATCH_TIERS`).
+
 - Each task is returned once. The first matching criterion stands for it, and a title match wins
   over both.
 - An exact identifier still matches by id only.

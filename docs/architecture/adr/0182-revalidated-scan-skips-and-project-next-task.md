@@ -49,7 +49,7 @@
 
 - Migration 0165 adds `project_next_tasks`, one row per project. `task_id` is either a task of the
   same project or NULL. A composite FK onto the new key `tasks (tenant_id, company_id,
-  project_id, id)` enforces this, so a task of a sibling project or another tenant cannot be
+project_id, id)` enforces this, so a task of a sibling project or another tenant cannot be
   stored. The row also has `version` (compare-and-set), `updated_by` (written by the member as
   themselves), `updated_at`, and `cleared_state`. RLS is ENABLE and FORCE. Every active member
   can read the row. Owners, admins and members (`task.write`) can write it. Rows are never
@@ -79,7 +79,7 @@
 - An AFTER UPDATE OF state trigger on `tasks` clears the choice in the same transaction when its
   task becomes accepted or cancelled (`cleared_state`), whoever closed it. That includes the
   tracker sync's service principal. The trigger is a SECURITY DEFINER under `app.definer =
-  'project-next-task'` and sees only the current tenant's rows.
+'project-next-task'` and sees only the current tenant's rows.
 - Choosing or clearing records audit `project.next_task_chosen` / `project.next_task_cleared`
   and the outbox event `ProjectNextTaskChanged`. It starts, authorizes, reserves and dispatches
   nothing.
@@ -88,8 +88,8 @@
   - the runnable employee with "Open X's run preview", or the first blocker with its remedy and
     the preview link;
   - who chose it.
-  It also has Change (a dialog listing this page's active tasks) and Clear. An auditor sees the
-  section without the controls.
+    It also has Change (a dialog listing this page's active tasks) and Clear. An auditor sees the
+    section without the controls.
 
 ## Consequences
 

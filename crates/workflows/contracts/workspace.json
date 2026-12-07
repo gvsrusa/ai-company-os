@@ -9,9 +9,7 @@
           "const": "lost"
         }
       },
-      "required": [
-        "status"
-      ],
+      "required": ["status"],
       "additionalProperties": false
     },
     {
@@ -26,10 +24,7 @@
           "maxLength": 500
         }
       },
-      "required": [
-        "status",
-        "message"
-      ],
+      "required": ["status", "message"],
       "additionalProperties": false
     },
     {
@@ -65,10 +60,7 @@
           ]
         }
       },
-      "required": [
-        "status",
-        "files"
-      ],
+      "required": ["status", "files"],
       "additionalProperties": false
     },
     {
@@ -88,11 +80,7 @@
           "maxLength": 200000
         }
       },
-      "required": [
-        "status",
-        "path",
-        "content"
-      ],
+      "required": ["status", "path", "content"],
       "additionalProperties": false
     },
     {
@@ -152,16 +140,7 @@
           ]
         }
       },
-      "required": [
-        "status",
-        "path",
-        "content",
-        "start",
-        "end",
-        "size",
-        "complete",
-        "next"
-      ],
+      "required": ["status", "path", "content", "start", "end", "size", "complete", "next"],
       "additionalProperties": false
     },
     {
@@ -205,11 +184,7 @@
                 "maxLength": 2000
               }
             },
-            "required": [
-              "path",
-              "start",
-              "excerpt"
-            ],
+            "required": ["path", "start", "excerpt"],
             "additionalProperties": false
           }
         },
@@ -288,16 +263,10 @@
               },
               "type": {
                 "type": "string",
-                "enum": [
-                  "directory",
-                  "file"
-                ]
+                "enum": ["directory", "file"]
               }
             },
-            "required": [
-              "name",
-              "type"
-            ],
+            "required": ["name", "type"],
             "additionalProperties": false
           }
         },
@@ -313,12 +282,7 @@
           ]
         }
       },
-      "required": [
-        "status",
-        "path",
-        "entries",
-        "next"
-      ],
+      "required": ["status", "path", "entries", "next"],
       "additionalProperties": false
     },
     {
@@ -337,10 +301,7 @@
           "type": "boolean"
         }
       },
-      "required": [
-        "status",
-        "path"
-      ],
+      "required": ["status", "path"],
       "additionalProperties": false
     },
     {
@@ -360,11 +321,7 @@
           "pattern": "^sha256:[0-9a-f]{64}$"
         }
       },
-      "required": [
-        "status",
-        "path",
-        "previous"
-      ],
+      "required": ["status", "path", "previous"],
       "additionalProperties": false
     },
     {
@@ -388,12 +345,7 @@
           "pattern": "^sha256:[0-9a-f]{64}$"
         }
       },
-      "required": [
-        "status",
-        "path",
-        "content",
-        "sha256"
-      ],
+      "required": ["status", "path", "content", "sha256"],
       "additionalProperties": false
     },
     {
@@ -460,34 +412,20 @@
                         "maxLength": 300
                       }
                     },
-                    "required": [
-                      "kind",
-                      "version"
-                    ],
+                    "required": ["kind", "version"],
                     "additionalProperties": false
                   }
                 }
               },
-              "required": [
-                "components"
-              ],
+              "required": ["components"],
               "additionalProperties": false
             }
           },
-          "required": [
-            "exitCode",
-            "stdout",
-            "stderr",
-            "timedOut",
-            "durationMs"
-          ],
+          "required": ["exitCode", "stdout", "stderr", "timedOut", "durationMs"],
           "additionalProperties": false
         }
       },
-      "required": [
-        "status",
-        "sandbox"
-      ],
+      "required": ["status", "sandbox"],
       "additionalProperties": false
     },
     {
@@ -499,16 +437,10 @@
         },
         "runner": {
           "type": "string",
-          "enum": [
-            "node_test",
-            "python_unittest"
-          ]
+          "enum": ["node_test", "python_unittest"]
         }
       },
-      "required": [
-        "status",
-        "runner"
-      ],
+      "required": ["status", "runner"],
       "additionalProperties": false
     }
   ]

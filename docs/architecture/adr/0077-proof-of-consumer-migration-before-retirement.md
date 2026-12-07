@@ -33,7 +33,7 @@ to.
    - the migration task is not accepted (409);
    - the replacement is not another version of the same interface (400);
    - the replacement is obsolete, meaning deprecated or retired (409);
-   - the consumer has no active, non-inferred edge (a *pin*) on the replacement in that
+   - the consumer has no active, non-inferred edge (a _pin_) on the replacement in that
      environment (409; the consumer records that dependency first);
    - the tests did not pass (409).
 3. **Removed.** A consumer that stopped using the interface closes as `removed`. It needs:
@@ -45,9 +45,10 @@ to.
    If another pin remains, the API answers 409 and the consumer completes as migrated
    instead. `removed` is a distinct `consumer_migrations.status`. Like `migrated`, it is final
    and no longer counts as unmigrated for retirement.
+
 4. **What is recorded.** Each completion writes:
    - an immutable `evidence_records` row about the retired edge (`subject_type
-     dependency_edge`; `consumer_test` for migrated, `verification` for removed). Its summary
+dependency_edge`; `consumer_test` for migrated, `verification` for removed). Its summary
      carries the outcome, environment, consumer, version and replacement, and the
      platform's keys override any of the same name in the submitted summary;
    - an immutable `consumer_migration_completions` row (migration 0063) binding the
@@ -58,6 +59,7 @@ to.
    - the audit event `consumer_migration.migrated|removed` (`ConsumerMigrationCompleted`).
 
    `VersionDeprecation.migrations[].completion` returns the binding.
+
 5. **Enforced in the database too.** Migration 0063 checks the following on insert of a
    completion:
    - the completion names an open migration exactly;
@@ -71,6 +73,7 @@ to.
    `migrated` or `removed` only when a completion of the same outcome exists. Completions
    have ENABLE+FORCE RLS (current tenant and active member). `app_runtime` may only SELECT
    and INSERT them.
+
 6. **Concurrency.** A completion takes these locks, in this order:
    - the deprecated version `FOR SHARE`;
    - the replacement version and the pin `FOR SHARE`;
@@ -82,6 +85,7 @@ to.
    one migration serialize on the row lock. The second sees the new version (412) or the closed
    status (409). The whole transaction rolls back on any refusal, so no evidence row is left
    behind.
+
 7. **The exception path is unchanged.** `contract.retire_exception` still binds the exact
    list of unmigrated consumers. Its execution still marks the open migrations `exception`,
    and retirement still accepts an executed approval of that digest. A completion recorded

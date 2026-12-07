@@ -39,6 +39,7 @@ the platform cannot cut those credentials off.
    The broker then resolves the credential in the API process. It sends the request through the
    existing outbound transport: resolved-address checks, no redirects, a 256 KB cap and a timeout.
    It redacts the credential from the reply.
+
 3. **Receipts.** `credential_broker_receipts` (migration 0193) holds one immutable row per
    brokered call: performed, failed or denied. A row records the destination host, method, path,
    status, denial code, credential path, credential source, delegation, sponsor and sponsor kind,

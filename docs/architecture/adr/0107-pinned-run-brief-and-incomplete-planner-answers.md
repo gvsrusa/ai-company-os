@@ -29,7 +29,7 @@ cut short.
 ### 1. The brief is pinned with the run (migration 0093)
 
 - `agent_runs.brief_snapshot` (jsonb, nullable) holds `{ title, description, acceptanceCriteria,
-  trackerText, requirements: [{ id, key, version, statement }] }`. The requirements are the
+trackerText, requirements: [{ id, key, version, statement }] }`. The requirements are the
   **agreed** requirements directly linked to the task, in key order. A draft or superseded
   requirement is not part of the brief.
 - `agent_run_brief(task)` (plpgsql, `SECURITY INVOKER`, `STABLE`) builds that object from the

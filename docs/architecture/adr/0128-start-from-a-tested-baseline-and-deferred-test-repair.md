@@ -41,6 +41,7 @@
     `409 baseline_start_unavailable`; reviewed-PR continuation keeps its own base selection.
 
   Any refusal creates no run, no dispatch and no spend reservation.
+
 - **Pin.** Migration 0115 adds `agent_runs.baseline_check_id` (composite FK to the check) and
   `baseline_sha`. Neither role holds an UPDATE grant on them. A BEFORE INSERT trigger fills
   `baseline_sha` from the check itself, replacing any value supplied. It refuses a check that is
@@ -58,6 +59,7 @@
   `BaselineUnavailable` at preparation, before its first model call. A transient provider error
   is retried. A continuing rework is refused a pin at start, and the worker gives a continuation
   precedence over any pin.
+
 - **Not evidence.** A baseline pass describes the unmodified code only. The run's own
   pre-publication report decides draft or ready, and only that report is evidence. No evidence
   record refers to the check.

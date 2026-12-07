@@ -56,7 +56,7 @@ worker now depends on `@temporalio/client` 1.25.0 (the version already in the wo
 - `replayExecution(history)` runs `Worker.runReplayHistory` with the platform's `workflowsPath`
   in an isolated replay worker. It throws when today's workflow code would decide differently.
 - **Maintainer command.** `pnpm --filter @aicos/worker replay -- <workflowId> [--run-id]
-  [--limit-mib] [--out <file>]` uses `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE` and
+[--limit-mib] [--out <file>]` uses `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE` and
   `TEMPORAL_TLS*`. It exits 0 when the history is complete and replays identically, 1 on an
   explicit failure or divergence, and 2 on a usage error. `--out` writes the verified history,
   for example as a replay fixture.

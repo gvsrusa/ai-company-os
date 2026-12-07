@@ -27,11 +27,7 @@
               "maxLength": 200
             }
           },
-          "required": [
-            "id",
-            "provider",
-            "model"
-          ],
+          "required": ["id", "provider", "model"],
           "additionalProperties": false
         },
         "response": {
@@ -69,11 +65,7 @@
                     "maxLength": 500
                   }
                 },
-                "required": [
-                  "id",
-                  "name",
-                  "arguments"
-                ],
+                "required": ["id", "name", "arguments"],
                 "additionalProperties": false
               }
             },
@@ -100,13 +92,7 @@
               "pattern": "^[a-z][a-z0-9_]{0,39}$"
             }
           },
-          "required": [
-            "content",
-            "toolCalls",
-            "promptTokens",
-            "completionTokens",
-            "durationMs"
-          ],
+          "required": ["content", "toolCalls", "promptTokens", "completionTokens", "durationMs"],
           "additionalProperties": false
         },
         "latencyMs": {
@@ -115,12 +101,7 @@
           "maximum": 100000000
         }
       },
-      "required": [
-        "ok",
-        "adapter",
-        "response",
-        "latencyMs"
-      ],
+      "required": ["ok", "adapter", "response", "latencyMs"],
       "additionalProperties": false
     },
     {
@@ -143,12 +124,7 @@
           "maximum": 100000000
         }
       },
-      "required": [
-        "ok",
-        "transient",
-        "error",
-        "latencyMs"
-      ],
+      "required": ["ok", "transient", "error", "latencyMs"],
       "additionalProperties": false
     }
   ]

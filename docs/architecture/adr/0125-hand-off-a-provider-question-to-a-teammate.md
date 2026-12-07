@@ -98,6 +98,7 @@ package does not depend on authz). The same calculation serves:
 
   The database constrains the kind to `record_type = 'capability_request'` and that episode
   shape. A handoff event plans no approval push.
+
 - **Sending.** The sender checks the subscriber's own queue item through `WorkQueueService.item`
   on every attempt. The episode must still be that question in that assignment. A handoff or an
   answer during a retry's backoff therefore stops the old holder's delivery with no further HTTP

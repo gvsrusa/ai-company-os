@@ -80,20 +80,20 @@ activity host that serves the test-only `ScriptedModel` (one call per run, 250 m
 
 Rust worker + TS activity host start (until the ledger queue has a poller): 557 ms
 
-| run | POST→202 ms | client: POST→RUN_STARTED seen ms | client: POST→MODEL_REQUESTED seen ms | db: queued→RUN_STARTED ms | db: queued→MODEL_REQUESTED ms | state |
-|---|---|---|---|---|---|---|
-| cold | 129 | 317 | 363 | 296 | 338 | succeeded |
-| warm 0 | 38 | 81 | 103 | 49 | 76 | succeeded |
-| warm 1 | 37 | 59 | 104 | 49 | 80 | succeeded |
-| warm 2 | 46 | 92 | 117 | 58 | 87 | succeeded |
-| warm 3 | 32 | 55 | 76 | 41 | 65 | succeeded |
-| warm 4 | 40 | 65 | 87 | 50 | 78 | succeeded |
-| warm 5 | 47 | 90 | 111 | 61 | 85 | succeeded |
-| warm 6 | 25 | 47 | 93 | 37 | 66 | succeeded |
-| warm 7 | 44 | 66 | 110 | 53 | 82 | succeeded |
-| warm 8 | 31 | 52 | 73 | 39 | 65 | succeeded |
-| warm 9 | 29 | 50 | 72 | 39 | 60 | succeeded |
-| cold after restart | 31 | 119 | 232 | 91 | 221 | succeeded |
+| run                | POST→202 ms | client: POST→RUN_STARTED seen ms | client: POST→MODEL_REQUESTED seen ms | db: queued→RUN_STARTED ms | db: queued→MODEL_REQUESTED ms | state     |
+| ------------------ | ----------- | -------------------------------- | ------------------------------------ | ------------------------- | ----------------------------- | --------- |
+| cold               | 129         | 317                              | 363                                  | 296                       | 338                           | succeeded |
+| warm 0             | 38          | 81                               | 103                                  | 49                        | 76                            | succeeded |
+| warm 1             | 37          | 59                               | 104                                  | 49                        | 80                            | succeeded |
+| warm 2             | 46          | 92                               | 117                                  | 58                        | 87                            | succeeded |
+| warm 3             | 32          | 55                               | 76                                   | 41                        | 65                            | succeeded |
+| warm 4             | 40          | 65                               | 87                                   | 50                        | 78                            | succeeded |
+| warm 5             | 47          | 90                               | 111                                  | 61                        | 85                            | succeeded |
+| warm 6             | 25          | 47                               | 93                                   | 37                        | 66                            | succeeded |
+| warm 7             | 44          | 66                               | 110                                  | 53                        | 82                            | succeeded |
+| warm 8             | 31          | 52                               | 73                                   | 39                        | 65                            | succeeded |
+| warm 9             | 29          | 50                               | 72                                   | 39                        | 60                            | succeeded |
+| cold after restart | 31          | 119                              | 232                                  | 91                        | 221                           | succeeded |
 
 Warm (10 runs) db pickup s: 10: 0.049 / 0.061 / 0.061; db first model s: 10: 0.076 / 0.087 / 0.087 (n: p50 / p95 / max)
 
@@ -101,22 +101,23 @@ Warm (10 runs) db pickup s: 10: 0.049 / 0.061 / 0.061; db first model s: 10: 0.0
 
 B quiet baseline (20 runs, nothing else running): pickup s 20: 0.055 / 0.064 / 0.064; first model s 20: 0.084 / 0.092 / 0.097; states succeeded 20
 
-| N (A runs) | A submitted / submit errors | A submit wall s | A drained s | A states | A throughput runs/s (first queued → last ended) | A pickup s n: p50/p95/max | B pickup s n: p50/p95/max | B first model s | B states | model calls in flight max / mean (8 slots) | runs running max | queued max | model-queue backlog max |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 10 | 10 / 0 | 0.2 | 1.2 | succeeded 10 | 9.5 (1.1 s) | 10: 0.221 / 0.393 / 0.393 | 4: 0.062 / 0.327 / 0.327 | 4: 0.082 / 0.513 / 0.513 | succeeded 4 | 7 / 0.88 | 11 | 6 | 0 |
-| 100 | 100 / 0 | 1.4 | 8.0 | succeeded 100 | 12.7 (7.9 s) | 100: 2.908 / 6.452 / 6.677 | 10: 1.482 / 5.304 / 5.304 | 10: 1.720 / 5.603 / 5.603 | succeeded 10 | 7 / 2.73 | 25 | 97 | 0 |
-| 1000 | 1000 / 0 | 16.5 | 281.5 | succeeded 1000 | 3.6 (281.4 s) | 1000: 42.071 / 87.070 / 99.843 | 280: 0.058 / 68.107 / 99.442 | 280: 0.088 / 78.121 / 105.422 | succeeded 280 | 8 / 1.13 | 162 | 942 | 0 |
+| N (A runs) | A submitted / submit errors | A submit wall s | A drained s | A states       | A throughput runs/s (first queued → last ended) | A pickup s n: p50/p95/max      | B pickup s n: p50/p95/max    | B first model s               | B states      | model calls in flight max / mean (8 slots) | runs running max | queued max | model-queue backlog max |
+| ---------- | --------------------------- | --------------- | ----------- | -------------- | ----------------------------------------------- | ------------------------------ | ---------------------------- | ----------------------------- | ------------- | ------------------------------------------ | ---------------- | ---------- | ----------------------- |
+| 10         | 10 / 0                      | 0.2             | 1.2         | succeeded 10   | 9.5 (1.1 s)                                     | 10: 0.221 / 0.393 / 0.393      | 4: 0.062 / 0.327 / 0.327     | 4: 0.082 / 0.513 / 0.513      | succeeded 4   | 7 / 0.88                                   | 11               | 6          | 0                       |
+| 100        | 100 / 0                     | 1.4             | 8.0         | succeeded 100  | 12.7 (7.9 s)                                    | 100: 2.908 / 6.452 / 6.677     | 10: 1.482 / 5.304 / 5.304    | 10: 1.720 / 5.603 / 5.603     | succeeded 10  | 7 / 2.73                                   | 25               | 97         | 0                       |
+| 1000       | 1000 / 0                    | 16.5            | 281.5       | succeeded 1000 | 3.6 (281.4 s)                                   | 1000: 42.071 / 87.070 / 99.843 | 280: 0.058 / 68.107 / 99.442 | 280: 0.088 / 78.121 / 105.422 | succeeded 280 | 8 / 1.13                                   | 162              | 942        | 0                       |
+
 - N=10 CPU during the burst: api 0 cpu-s (2%); worker 0 cpu-s (8%); node 0 cpu-s (6%); temporal mean 15% / max 15% (1 samples); postgres mean 4% / max 4% (1 samples)
 - N=100 CPU during the burst: api 1 cpu-s (4%); worker 2 cpu-s (16%); node 1 cpu-s (8%); temporal mean 21% / max 45% (3 samples); postgres mean 7% / max 13% (3 samples)
 - N=1000 CPU during the burst: api 9 cpu-s (3%); worker 31 cpu-s (11%); node 14 cpu-s (5%); temporal mean 21% / max 86% (58 samples); postgres mean 9% / max 48% (58 samples)
 
 ### 3. Parked waits and simultaneous wake
 
-| M | handoff settle, workflow worker paused: passes / claimed / s | review children states | children all ended s after worker resumed | parked / active runs / woken | Temporal running workflows on run queue while parked | while parked 30 s: model in flight max, running max, queued max, model calls | wake settle (2 concurrent loops): passes / claimed / s | follow-ups states | all follow-ups RUN_STARTED s | all follow-ups ended s | follow-up pickup s n: p50/p95/max | B pickup during wake n: p50/p95/max | model in flight max / mean | extra concurrent passes claimed | exactly once |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 10 | 1 / 10 / 0.4 | succeeded 10 | 1.4 | 10 / 0 / 0 | 0 | 0, 0, 0, 0 | 4 / 10 / 0.5 | succeeded 10 | 0.6 | 1.3 | 10: 0.065 / 0.137 / 0.137 | 4: 0.049 / 0.084 / 0.084 | 4 / 0.81 | 0 + 0 | 10 handoffs for 10 parents, 10 children, 10 wakes, 20 implementing runs, mandates without exactly 2: 0, duplicated lifecycle events: 0 |
-| 100 | 1 / 100 / 2.6 | succeeded 100 | 6.9 | 100 / 0 / 0 | 0 | 0, 0, 0, 0 | 18 / 100 / 6.2 | succeeded 100 | 7.2 | 8.3 | 100: 0.567 / 3.731 / 4.517 | 11: 0.446 / 2.976 / 2.976 | 6 / 2.41 | 0 + 0 | 100 handoffs for 100 parents, 100 children, 100 wakes, 200 implementing runs, mandates without exactly 2: 0, duplicated lifecycle events: 0 |
-| 1000 | 50 / 1000 / 48.0 | succeeded 1000 | 287.9 | 1000 / 0 / 0 | 0 | 0, 0, 0, 0 | 52 / 1000 / 114.7 | succeeded 1000 | 290.3 | 291.3 | 1000: 0.303 / 4.795 / 186.607 | 290: 0.046 / 5.434 / 11.145 | 7 / 1.51 | 0 + 0 | 1000 handoffs for 1000 parents, 1000 children, 1000 wakes, 2000 implementing runs, mandates without exactly 2: 0, duplicated lifecycle events: 0 |
+| M    | handoff settle, workflow worker paused: passes / claimed / s | review children states | children all ended s after worker resumed | parked / active runs / woken | Temporal running workflows on run queue while parked | while parked 30 s: model in flight max, running max, queued max, model calls | wake settle (2 concurrent loops): passes / claimed / s | follow-ups states | all follow-ups RUN_STARTED s | all follow-ups ended s | follow-up pickup s n: p50/p95/max | B pickup during wake n: p50/p95/max | model in flight max / mean | extra concurrent passes claimed | exactly once                                                                                                                                     |
+| ---- | ------------------------------------------------------------ | ---------------------- | ----------------------------------------- | ---------------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------ | ----------------- | ---------------------------- | ---------------------- | --------------------------------- | ----------------------------------- | -------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 10   | 1 / 10 / 0.4                                                 | succeeded 10           | 1.4                                       | 10 / 0 / 0                   | 0                                                    | 0, 0, 0, 0                                                                   | 4 / 10 / 0.5                                           | succeeded 10      | 0.6                          | 1.3                    | 10: 0.065 / 0.137 / 0.137         | 4: 0.049 / 0.084 / 0.084            | 4 / 0.81                   | 0 + 0                           | 10 handoffs for 10 parents, 10 children, 10 wakes, 20 implementing runs, mandates without exactly 2: 0, duplicated lifecycle events: 0           |
+| 100  | 1 / 100 / 2.6                                                | succeeded 100          | 6.9                                       | 100 / 0 / 0                  | 0                                                    | 0, 0, 0, 0                                                                   | 18 / 100 / 6.2                                         | succeeded 100     | 7.2                          | 8.3                    | 100: 0.567 / 3.731 / 4.517        | 11: 0.446 / 2.976 / 2.976           | 6 / 2.41                   | 0 + 0                           | 100 handoffs for 100 parents, 100 children, 100 wakes, 200 implementing runs, mandates without exactly 2: 0, duplicated lifecycle events: 0      |
+| 1000 | 50 / 1000 / 48.0                                             | succeeded 1000         | 287.9                                     | 1000 / 0 / 0                 | 0                                                    | 0, 0, 0, 0                                                                   | 52 / 1000 / 114.7                                      | succeeded 1000    | 290.3                        | 291.3                  | 1000: 0.303 / 4.795 / 186.607     | 290: 0.046 / 5.434 / 11.145         | 7 / 1.51                   | 0 + 0                           | 1000 handoffs for 1000 parents, 1000 children, 1000 wakes, 2000 implementing runs, mandates without exactly 2: 0, duplicated lifecycle events: 0 |
 
 ### 4. Drill (killed settle pass, API + Rust worker SIGKILL and restart mid-burst)
 
@@ -192,30 +193,30 @@ B quiet baseline (20 runs, nothing else running): pickup s 20: 0.055 / 0.064 / 0
 
 ### 5. Idle cost (laptop numbers; 30 s window, CPU% = cputime delta / wall)
 
-| state | process | CPU % | RSS MB | model calls in window |
-|---|---|---|---|---|
-| idle, nothing parked | Rust API | 0.00 | 48 | 0 |
-| idle, nothing parked | Rust workflow worker | 0.00 | 47 | 0 |
-| idle, nothing parked | node harness + TS model-activity host | 0.67 | 199 | 0 |
-| idle, 10 objectives parked | Rust API | 0.00 | 56 | 0 |
-| idle, 10 objectives parked | Rust workflow worker | 0.00 | 49 | 0 |
-| idle, 10 objectives parked | node harness + TS model-activity host | 1.47 | 335 | 0 |
-| idle, 100 objectives parked | Rust API | 0.00 | 56 | 0 |
-| idle, 100 objectives parked | Rust workflow worker | 0.00 | 51 | 0 |
-| idle, 100 objectives parked | node harness + TS model-activity host | 1.40 | 335 | 0 |
-| idle, 1000 objectives parked | Rust API | 0.00 | 56 | 0 |
-| idle, 1000 objectives parked | Rust workflow worker | 0.03 | 71 | 0 |
-| idle, 1000 objectives parked | node harness + TS model-activity host | 1.67 | 210 | 0 |
+| state                        | process                               | CPU % | RSS MB | model calls in window |
+| ---------------------------- | ------------------------------------- | ----- | ------ | --------------------- |
+| idle, nothing parked         | Rust API                              | 0.00  | 48     | 0                     |
+| idle, nothing parked         | Rust workflow worker                  | 0.00  | 47     | 0                     |
+| idle, nothing parked         | node harness + TS model-activity host | 0.67  | 199    | 0                     |
+| idle, 10 objectives parked   | Rust API                              | 0.00  | 56     | 0                     |
+| idle, 10 objectives parked   | Rust workflow worker                  | 0.00  | 49     | 0                     |
+| idle, 10 objectives parked   | node harness + TS model-activity host | 1.47  | 335    | 0                     |
+| idle, 100 objectives parked  | Rust API                              | 0.00  | 56     | 0                     |
+| idle, 100 objectives parked  | Rust workflow worker                  | 0.00  | 51     | 0                     |
+| idle, 100 objectives parked  | node harness + TS model-activity host | 1.40  | 335    | 0                     |
+| idle, 1000 objectives parked | Rust API                              | 0.00  | 56     | 0                     |
+| idle, 1000 objectives parked | Rust workflow worker                  | 0.03  | 71     | 0                     |
+| idle, 1000 objectives parked | node harness + TS model-activity host | 1.67  | 210    | 0                     |
 
 ## Run 1 (14:00–14:18 UTC, same command, before the worker pause and CPU sampling were added)
 
 Bursts, verbatim (a repeat for variance):
 
-| N (A runs) | A submitted / submit errors | A submit wall s | A drained s | A states | A throughput runs/s (first queued → last ended) | A pickup s n: p50/p95/max | B pickup s n: p50/p95/max | B first model s | B states | model calls in flight max / mean (8 slots) | runs running max | queued max | model-queue backlog max |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 10 | 10 / 0 | 0.2 | 1.7 | succeeded 10 | 6.2 (1.6 s) | 10: 0.301 / 0.544 / 0.544 | 4: 0.093 / 0.379 / 0.379 | 4: 0.125 / 0.878 / 0.878 | succeeded 4 | 5 / 0.81 | 11 | 9 | 0 |
-| 100 | 100 / 0 | 2.7 | 12.2 | succeeded 100 | 8.3 (12.1 s) | 100: 5.546 / 9.725 / 10.438 | 15: 1.857 / 7.404 / 7.404 | 15: 3.313 / 8.615 / 8.615 | succeeded 15 | 6 / 1.87 | 22 | 100 | 0 |
-| 1000 | 1000 / 0 | 35.8 | 324.2 | succeeded 1000 | 3.1 (324.1 s) | 1000: 78.972 / 145.549 / 152.946 | 291: 1.310 / 111.447 / 150.635 | 291: 2.530 / 113.557 / 152.917 | succeeded 291 | 8 / 0.98 | 51 | 946 | 0 |
+| N (A runs) | A submitted / submit errors | A submit wall s | A drained s | A states       | A throughput runs/s (first queued → last ended) | A pickup s n: p50/p95/max        | B pickup s n: p50/p95/max      | B first model s                | B states      | model calls in flight max / mean (8 slots) | runs running max | queued max | model-queue backlog max |
+| ---------- | --------------------------- | --------------- | ----------- | -------------- | ----------------------------------------------- | -------------------------------- | ------------------------------ | ------------------------------ | ------------- | ------------------------------------------ | ---------------- | ---------- | ----------------------- |
+| 10         | 10 / 0                      | 0.2             | 1.7         | succeeded 10   | 6.2 (1.6 s)                                     | 10: 0.301 / 0.544 / 0.544        | 4: 0.093 / 0.379 / 0.379       | 4: 0.125 / 0.878 / 0.878       | succeeded 4   | 5 / 0.81                                   | 11               | 9          | 0                       |
+| 100        | 100 / 0                     | 2.7             | 12.2        | succeeded 100  | 8.3 (12.1 s)                                    | 100: 5.546 / 9.725 / 10.438      | 15: 1.857 / 7.404 / 7.404      | 15: 3.313 / 8.615 / 8.615      | succeeded 15  | 6 / 1.87                                   | 22               | 100        | 0                       |
+| 1000       | 1000 / 0                    | 35.8            | 324.2       | succeeded 1000 | 3.1 (324.1 s)                                   | 1000: 78.972 / 145.549 / 152.946 | 291: 1.310 / 111.447 / 150.635 | 291: 2.530 / 113.557 / 152.917 | succeeded 291 | 8 / 0.98                                   | 51               | 946        | 0                       |
 
 Run 1's parked rows for M = 100 and 1000 are **not valid** parked measurements: with the worker
 running during the handoff loop, 86 of 100 and 982 of 1000 parents had already been woken when the

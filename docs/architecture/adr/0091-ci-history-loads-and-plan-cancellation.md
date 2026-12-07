@@ -82,7 +82,7 @@
   on a cancelled draft. The worker inserts no tasks and makes no further call. The worker also
   re-reads the draft before each route and treats a fence refusal as "not sent".
 - `PlanDraft.cancellation` returns `{ cancelledAt, cancelledBy, afterCall, calls,
-  settledMicros, unresolvedMicros }` from the ledger. The plan section offers **Cancel
+settledMicros, unresolvedMicros }` from the ledger. The plan section offers **Cancel
   generation** with a confirmation. A cancelled draft shows one of two messages: "no model call
   had been authorized, nothing was spent", or "a call had been authorized; its charge is kept
   and its answer is discarded".

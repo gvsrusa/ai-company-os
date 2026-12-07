@@ -49,9 +49,9 @@
 
 - New work-queue kind `tracker_conflict`, for owners and admins (`tracker.resolve`), one item per
   **stored conflict**: `record { type: 'tracker_conflict', id: <conflict id>, title: <task
-  title> }`, the task's company and project, `waitingSince` = `detected_at`, actor "admins and
+title> }`, the task's company and project, `waitingSince` = `detected_at`, actor "admins and
   owners", and `tracker { conflictId, conflictVersion, linkId, taskId, issueNumber, issueUrl,
-  repository, reason }`. A later conflict on the same link is a new id and a new item with its
+repository, reason }`. A later conflict on the same link is a new id and a new item with its
   own waiting time.
 - The source joins `tracker_conflicts` (open) through its link and task under the caller's RLS;
   company and project filters are in the query, the one-record lookup (`WorkQueueService.item`)

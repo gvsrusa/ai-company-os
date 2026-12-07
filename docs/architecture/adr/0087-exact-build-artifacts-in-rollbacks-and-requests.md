@@ -15,7 +15,7 @@
    and naming the earlier deployment directly failed the request's, and the database's, "another
    revision" rule. The only artifact known to work could not be restored.
 2. **Forward requests credited the newest matching build.** A deployment request resolved
-   *application + revision + digest* to the most recently finished matching build. Two
+   _application + revision + digest_ to the most recently finished matching build. Two
    reproducible builds have identical bytes but different evidence (run, attempt, repository). A
    founder who meant the older build got a deployment, approval and trace that credited the newer
    one, and nothing in the UI let them choose.

@@ -701,12 +701,17 @@ describe('mandates and the reviewer handoff (ADR-0201)', () => {
     expect(await q('SELECT 1 FROM agent_runs WHERE mandate_id = $1', [m.id])).toEqual([]);
     // A renewal cannot carry it either: the covered connectors are part of the immutable terms.
     await expect(
-      db.su.query(`UPDATE run_mandates SET connector_tools = '{http:orders}' WHERE id = $1`, [m.id]),
+      db.su.query(`UPDATE run_mandates SET connector_tools = '{http:orders}' WHERE id = $1`, [
+        m.id,
+      ]),
     ).rejects.toThrow();
     // New consent names it, from the agent, not from the request.
     const preview = RunMandatePreview.parse(
-      (await alice.post(`/v1/tasks/${t}/mandates/preview`, terms({ agentId: worker }), h).expect(200))
-        .body,
+      (
+        await alice
+          .post(`/v1/tasks/${t}/mandates/preview`, terms({ agentId: worker }), h)
+          .expect(200)
+      ).body,
     );
     expect(preview.summary.lines.join(' ')).toMatch(/may use these connectors: http:orders/);
     const renewed = await approve(t, { agentId: worker });
