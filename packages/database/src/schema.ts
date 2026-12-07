@@ -2524,6 +2524,10 @@ export interface PlanDraftsTable {
   retry_of: ColumnType<string | null, string | null | undefined, never>;
   /** 0129 (ADR-0143): the planner's private worker pool, pinned at creation; never updated. */
   worker_pool_id: ColumnType<string | null, string | null | undefined, never>;
+  /** 0198 (ADR-0217): the Cowork prompt, pinned at creation with its preview basis; never updated. */
+  cowork_intent: ColumnType<string | null, string | null | undefined, never>;
+  /** 0198 (ADR-0217): the preview basis reviewed before drafting; never updated. */
+  preview_basis: ColumnType<unknown, string | null | undefined, never>;
   version: Generated<number>;
   created_by: string;
   updated_by: string;

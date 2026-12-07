@@ -30,16 +30,32 @@ fn input_body(req: &Request) -> Result<Value, Problem> {
     if let Some(v) = obj.get("requirementIds") {
         body["requirementIds"] = list_field("requirementIds", "requirementIds", v, &mut errors);
     }
+    // ADR-0217: a Cowork draft carries the founder's prompt and the preview basis reviewed.
+    if let Some(v) = obj.get("intent") {
+        body["intent"] = basis::intent(v, &mut errors);
+    }
+    if let Some(v) = obj.get("basis") {
+        if obj.contains_key("intent") {
+            body["basis"] = basis::input(v, &mut errors);
+        } else {
+            errors.push(issue(
+                "basis",
+                "a preview basis is sent only with a Cowork intent",
+            ));
+        }
+    }
     input::check_keys(
         obj,
-        &["projectId", "agentId", "requirementIds"],
+        &["projectId", "agentId", "requirementIds", "intent", "basis"],
         &mut errors,
     );
-    if errors.is_empty() {
-        Ok(body)
-    } else {
-        Err(input::invalid(errors))
+    if !errors.is_empty() {
+        return Err(input::invalid(errors));
     }
+    if body.get("intent").is_some() && body.get("basis").is_none() {
+        return Err(basis::required());
+    }
+    Ok(body)
 }
 
 async fn request(
@@ -87,6 +103,10 @@ async fn request(
                     .transpose()
                     .map_err(|_| Problem::Internal)?
                     .unwrap_or_default();
+                let pin = match (body["intent"]["prompt"].as_str(), body.get("basis")) {
+                    (Some(prompt), Some(reviewed)) => Pin::Reviewed { prompt, reviewed },
+                    _ => Pin::Legacy,
+                };
                 let draft = insert(
                     &mut ctx,
                     app,
@@ -97,6 +117,7 @@ async fn request(
                         agent: body["agentId"].as_str().ok_or(Problem::Internal)?,
                         requirements: &ids,
                         previous: None,
+                        pin,
                     },
                 )
                 .await?;
@@ -164,6 +185,12 @@ async fn replace(
         )));
     }
     let ids:Vec<String>=sqlx::query_scalar("SELECT requirement_id::text FROM plan_draft_requirements WHERE draft_id=$1::text::uuid ORDER BY position").bind(key).fetch_all(&mut *ctx.tx).await?;
+    // ADR-0217: generating again keeps the founder's prompt; authority is checked as it is now.
+    let prompt: Option<String> =
+        sqlx::query_scalar("SELECT cowork_intent FROM plan_drafts WHERE id=$1::text::uuid")
+            .bind(key)
+            .fetch_one(&mut *ctx.tx)
+            .await?;
     let objective = d.try_get("objective_id")?;
     let next = insert(
         ctx,
@@ -175,6 +202,9 @@ async fn replace(
             agent: d.try_get("agent_id")?,
             requirements: &ids,
             previous: Some(key),
+            pin: prompt
+                .as_deref()
+                .map_or(Pin::Legacy, |prompt| Pin::Retried { prompt }),
         },
     )
     .await?;
@@ -203,6 +233,20 @@ struct Selection<'a> {
     agent: &'a str,
     requirements: &'a [String],
     previous: Option<&'a str>,
+    pin: Pin<'a>,
+}
+
+/// ADR-0217: what a draft pins besides its objective and requirements.
+enum Pin<'a> {
+    /// The objective page: no prompt, no basis (the original semantics).
+    Legacy,
+    /// A Cowork draft: the prompt and the preview basis the person reviewed.
+    Reviewed {
+        prompt: &'a str,
+        reviewed: &'a Value,
+    },
+    /// Generated again from a failed Cowork draft: its prompt, against the basis true now.
+    Retried { prompt: &'a str },
 }
 
 async fn insert(
@@ -217,9 +261,28 @@ async fn insert(
         agent,
         requirements,
         previous,
+        pin,
     } = input;
     let snapshot =
         eligibility::for_create(&mut ctx.tx, app.pools.enabled, objective, project, agent).await?;
+    // ADR-0217: the reviewed basis must be the caller's, for this selection, and still true.
+    let (prompt, pinned) = match pin {
+        Pin::Legacy => (None, None),
+        Pin::Reviewed { prompt, reviewed } => {
+            let binding = basis::Binding {
+                tenant: &ctx.tenant,
+                user: &ctx.user,
+                objective,
+                project,
+                agent,
+            };
+            let fields = basis::verify(app, &binding, reviewed)?;
+            let current = basis::of(&snapshot)?;
+            basis::compare(&fields, &current)?;
+            (Some(prompt), Some(current.to_string()))
+        }
+        Pin::Retried { prompt } => (Some(prompt), Some(basis::of(&snapshot)?.to_string())),
+    };
     let o = &snapshot.objective;
     let a = &snapshot.agent;
     let company: &str = o.try_get("company_id")?;
@@ -253,12 +316,12 @@ async fn insert(
         }
     }
     let (draft,run):(String,String)=sqlx::query_as("INSERT INTO plan_drafts(tenant_id,company_id,objective_id,objective_version,objective_title,objective_description,
-        project_id,project_name,agent_id,agent_version,planner_name,planner_instructions,model_routes,limits,planning_run_id,execution_route,created_by,updated_by,retry_of,worker_pool_id)
-        VALUES($1::text::uuid,$2::text::uuid,$3::text::uuid,$4,$5,$6,$7::text::uuid,$8,$9::text::uuid,$10,$11,$12,$13,$14::text::jsonb,gen_random_uuid(),'ledger',$15::text::uuid,$15::text::uuid,$16::text::uuid,$17::text::uuid)
+        project_id,project_name,agent_id,agent_version,planner_name,planner_instructions,model_routes,limits,planning_run_id,execution_route,created_by,updated_by,retry_of,worker_pool_id,cowork_intent,preview_basis)
+        VALUES($1::text::uuid,$2::text::uuid,$3::text::uuid,$4,$5,$6,$7::text::uuid,$8,$9::text::uuid,$10,$11,$12,$13,$14::text::jsonb,gen_random_uuid(),'ledger',$15::text::uuid,$15::text::uuid,$16::text::uuid,$17::text::uuid,$18,$19::text::jsonb)
         RETURNING id::text,planning_run_id::text")
         .bind(&ctx.tenant).bind(company).bind(objective).bind(version).bind(o.try_get::<&str,_>("title")?).bind(o.try_get::<&str,_>("description")?)
         .bind(project).bind(&snapshot.project_name).bind(agent).bind(a.try_get::<i32,_>("version")?).bind(a.try_get::<&str,_>("name")?).bind(a.try_get::<&str,_>("instructions")?)
-        .bind(&snapshot.routes).bind(snapshot.limits.to_string()).bind(&ctx.user).bind(previous).bind(pool).fetch_one(&mut *ctx.tx).await?;
+        .bind(&snapshot.routes).bind(snapshot.limits.to_string()).bind(&ctx.user).bind(previous).bind(pool).bind(prompt).bind(pinned).fetch_one(&mut *ctx.tx).await?;
     if !requirements.is_empty() {
         sqlx::query("INSERT INTO plan_draft_requirements(tenant_id,company_id,draft_id,requirement_id,position,requirement_version,key,statement)
             SELECT r.tenant_id,r.company_id,$1::text::uuid,r.id,(ids.pos-1)::int,r.version,r.key,r.statement FROM unnest($2::text[]) WITH ORDINALITY ids(rid,pos) JOIN requirements r ON r.id=ids.rid::uuid")
@@ -268,7 +331,7 @@ async fn insert(
         VALUES($1::text::uuid,$2::text::uuid,$3::text::uuid,$4::text::uuid,$5,'ledger',$6::text::uuid)")
         .bind(&ctx.tenant).bind(company).bind(&draft).bind(&run).bind(format!("plan-draft-{run}")).bind(&ctx.user).execute(&mut *ctx.tx).await?;
     change::Change{tenant:&ctx.tenant,user:&ctx.user,id,key:&draft,kind:"plan_draft",version:1}.record(&mut ctx.tx,"plan_draft.created","PlanDraftCreated",
-        json!({"objectiveId":objective,"objectiveVersion":version,"projectId":project,"agentId":agent,"modelRoutes":snapshot.routes,"planningRunId":run,"requirementIds":requirements,"retryOf":previous,"workerPoolId":pool}),
+        json!({"objectiveId":objective,"objectiveVersion":version,"projectId":project,"agentId":agent,"modelRoutes":snapshot.routes,"planningRunId":run,"requirementIds":requirements,"retryOf":previous,"workerPoolId":pool,"coworkIntent":prompt.is_some()}),
         json!({"draftId":draft,"objectiveId":objective,"projectId":project})).await?;
     full(&mut ctx.tx, &draft).await
 }

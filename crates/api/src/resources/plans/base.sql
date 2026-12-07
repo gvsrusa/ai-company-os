@@ -24,6 +24,8 @@ SELECT json_build_object(
     'generatedAt',to_char(d.generated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
     'appliedAt',to_char(d.applied_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
     'appliedBy',d.applied_by,'retryOf',d.retry_of,
+    'coworkIntent',CASE WHEN d.cowork_intent IS NOT NULL THEN json_build_object('prompt',d.cowork_intent) END,
+    'previewBasis',d.preview_basis,
     'replacedBy',CASE WHEN $2::text IS NULL OR d.status='failed' THEN (SELECT n.id FROM plan_drafts n WHERE n.retry_of=d.id) END
 )::text AS body,
 CASE WHEN $2::text IS NULL THEN (SELECT count(*) FROM plan_draft_tasks WHERE draft_id=d.id) END AS task_count
