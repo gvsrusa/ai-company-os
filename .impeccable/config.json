@@ -1,0 +1,20 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "geist",
+        "createdAt": "2026-12-07T21:57:37.609Z",
+        "reason": "project design system: docs/design/DESIGN_SYSTEM.md and ADR-0213 mandate Geist/Geist Mono"
+      },
+      {
+        "rule": "overused-font",
+        "value": "geist mono",
+        "createdAt": "2026-12-07T21:57:37.627Z",
+        "reason": "project design system: docs/design/DESIGN_SYSTEM.md and ADR-0213 mandate Geist/Geist Mono"
+      }
+    ]
+  }
+}
