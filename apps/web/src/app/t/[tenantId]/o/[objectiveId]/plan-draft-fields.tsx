@@ -16,7 +16,7 @@ type Load =
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
 /** `for`: the project and planner the verdict describes. */
-type Verdict = { for: string } & (
+export type Verdict = { for: string } & (
   | { state: 'loading' }
   | { state: 'error'; message: string }
   | { state: 'ready'; preview: PlannerPreview }
@@ -25,8 +25,9 @@ type Verdict = { for: string } & (
 /**
  * ADR-0148: the read-only verdict for the selected project and planner, with its remedy. Only
  * what the platform can establish is said: a pool-local credential is reported as unverified.
+ * Also used by the Cowork composer (ADR-0217).
  */
-function PlannerVerdict({ id, verdict }: { id: string; verdict: Verdict }) {
+export function PlannerVerdict({ id, verdict }: { id: string; verdict: Verdict }) {
   if (verdict.state === 'loading')
     return (
       <p id={id} className="m-0 text-muted-foreground" role="status">

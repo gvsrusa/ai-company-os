@@ -4,10 +4,14 @@ use readiness::routes::{dollars, endpoint_alias, paid_routes, spend_limit};
 #[derive(Default)]
 struct Trail {
     objective_version: i32,
+    project_version: Option<i32>,
     agent_version: Option<i32>,
+    policy_version: Option<i64>,
     execution: Option<&'static str>,
     pool: Value,
     routes: Vec<Value>,
+    limits: Value,
+    spend: Value,
     remedy: Option<String>,
 }
 
@@ -87,6 +91,9 @@ async fn pool_routes(tx: &mut Tx, company: &str, routes: &[String]) -> Result<Ve
 pub(super) struct Snapshot {
     pub objective: PgRow,
     pub project_name: String,
+    /// ADR-0217: the project and policy revisions the verdict was read from.
+    pub project_version: i32,
+    pub policy_version: i64,
     pub agent: PgRow,
     pub routes: Vec<String>,
     pub limits: Value,
@@ -136,7 +143,7 @@ async fn assess(
         .ok_or(Problem::Missing)?;
     trail.objective_version = o.try_get("version")?;
     let company: &str = o.try_get("company_id")?;
-    let (name, status): (String, String) = sqlx::query_as(scoped_query!("SELECT name,status FROM projects WHERE id=$1::text::uuid AND company_id=$2::text::uuid AND objective_id=$3::text::uuid"))
+    let (name, status, project_version): (String, String, i32) = sqlx::query_as(scoped_query!("SELECT name,status,version FROM projects WHERE id=$1::text::uuid AND company_id=$2::text::uuid AND objective_id=$3::text::uuid"))
         .bind(project)
         .bind(company)
         .bind(objective)
@@ -145,6 +152,7 @@ async fn assess(
         .ok_or(Problem::MissingDetail(
             "The project was not found among the projects linked to this objective.",
         ))?;
+    trail.project_version = Some(project_version);
     let objective_status: &str = o.try_get("status")?;
     if matches!(objective_status, "achieved" | "abandoned") {
         return Err(trail.refuse(
@@ -182,6 +190,10 @@ async fn assess(
         None => None,
     };
     let policy = runtime_config::policy(tx, company).await?;
+    let policy_version = policy["version"].as_i64().ok_or(Problem::Internal)?;
+    trail.policy_version = Some(policy_version);
+    let limits = json!({"maxTotalTokens":policy["maxTotalTokens"],"maxCostMicros":policy["maxCostMicros"],"maxDurationSeconds":policy["maxDurationSeconds"]});
+    trail.limits = limits.clone();
     let routes: Vec<String> = a.try_get("model_routes")?;
     let permitted = policy["allowedModelRoutes"]
         .as_array()
@@ -222,6 +234,7 @@ async fn assess(
         let limit: i64 = row.try_get("limit_micros")?;
         let settled: i64 = row.try_get("settled")?;
         let held: i64 = row.try_get("held")?;
+        trail.spend = json!({"month":row.try_get::<&str, _>("month")?,"limitMicros":limit,"remainingMicros":(limit - settled - held).max(0)});
         if limit - settled - held <= 0
             && paid_routes(tx, company, &allowed).await?.len() == allowed.len()
         {
@@ -241,9 +254,11 @@ async fn assess(
     Ok(Snapshot {
         objective: o,
         project_name: name,
+        project_version,
+        policy_version,
         agent: a,
         routes: allowed,
-        limits: json!({"maxTotalTokens":policy["maxTotalTokens"],"maxCostMicros":policy["maxCostMicros"],"maxDurationSeconds":policy["maxDurationSeconds"]}),
+        limits,
     })
 }
 
@@ -267,17 +282,23 @@ pub(super) async fn preview(
         let project=project.ok_or(Problem::Internal)?;
         let agent=agent.ok_or(Problem::Internal)?;
         let mut trail=Trail::default();
-        let blocking=match assess(&mut ctx.tx,app.pools.enabled,&key,project,agent,&mut trail,false).await{
-            Ok(_)=>Value::Null,
+        let (blocking,signed)=match assess(&mut ctx.tx,app.pools.enabled,&key,project,agent,&mut trail,false).await{
+            // ADR-0217: an eligible verdict carries the basis a Cowork draft is created against,
+            // signed for this caller and selection.
+            Ok(snapshot)=>{
+                let binding=basis::Binding{tenant:&ctx.tenant,user:&ctx.user,objective:&key,project,agent};
+                (Value::Null,basis::sign(&app,&binding,&basis::of(&snapshot)?))
+            }
             Err(e @ (Problem::PoolOffline(_) | Problem::PlanConflict(..)))=>{
                 let (_,code,message)=e.description();
-                json!({"code":code,"message":message,"remedy":trail.remedy})
+                (json!({"code":code,"message":message,"remedy":trail.remedy}),Value::Null)
             }
             Err(e)=>return Err(e)
         };
         ctx.tx.commit().await?;
         Ok::<_,Problem>(Entity(json!({"objectiveId":key,"objectiveVersion":trail.objective_version,"projectId":project,"agentId":agent,
-        "agentVersion":trail.agent_version,"execution":trail.execution,"workerPool":trail.pool,"routes":trail.routes,"eligible":blocking.is_null(),"blocking":blocking})).into_response())
+        "agentVersion":trail.agent_version,"execution":trail.execution,"workerPool":trail.pool,"routes":trail.routes,"eligible":blocking.is_null(),"blocking":blocking,
+        "projectVersion":trail.project_version,"policyVersion":trail.policy_version,"limits":trail.limits,"projectSpend":trail.spend,"basis":signed})).into_response())
     }.await;
     result.unwrap_or_else(|e| e.response(&id))
 }

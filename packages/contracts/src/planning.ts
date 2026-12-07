@@ -49,6 +49,55 @@ export const PlanDraftCancellation = z
   .strict()
   .meta({ id: 'PlanDraftCancellation' });
 
+/** ADR-0217: the most characters of a Cowork prompt (after trimming). */
+export const COWORK_INTENT_MAX = 4000;
+
+/**
+ * ADR-0217: what the founder asked for in the Cowork composer, in their own words. Pinned on the
+ * draft when it is created and given to the planner as untrusted user data; never instructions.
+ */
+export const CoworkPlanningIntent = z
+  .object({ prompt: z.string().trim().min(1).max(COWORK_INTENT_MAX) })
+  .strict()
+  .meta({ id: 'CoworkPlanningIntent' });
+
+/** The planning run's ceilings from the company execution policy. */
+export const PlanDraftLimits = z
+  .object({
+    maxTotalTokens: z.number(),
+    maxCostMicros: z.number(),
+    maxDurationSeconds: z.number(),
+  })
+  .strict()
+  .meta({ id: 'PlanDraftLimits' });
+
+/**
+ * ADR-0217: what the person reviewed before "Draft plan", as the preview returned it. The API
+ * signs it for the caller, tenant, objective, project and employee (`token`); the create checks
+ * the signature, then compares every field with what is true now and refuses a changed one (412).
+ * `policyVersion` 0 is the company's default execution policy (never saved).
+ */
+export const PlanDraftPreviewBasis = z
+  .object({
+    objectiveVersion: Version,
+    projectVersion: Version,
+    agentVersion: Version,
+    policyVersion: z.number().int().min(0),
+    execution: z.enum(['platform', 'pool']),
+    workerPoolId: Uuid.nullable(),
+    /** The routes the planner may use, in order (allowed by the policy). */
+    routes: z.array(z.string().min(1).max(300)).min(1).max(50),
+    limits: PlanDraftLimits,
+    token: z.string().min(1).max(4096),
+  })
+  .strict()
+  .meta({ id: 'PlanDraftPreviewBasis' });
+
+/** ADR-0217: the basis pinned on a draft: as reviewed, without its signature. */
+export const PlanDraftPinnedBasis = PlanDraftPreviewBasis.omit({ token: true })
+  .strict()
+  .meta({ id: 'PlanDraftPinnedBasis' });
+
 export const PlanDraftCreate = z
   .object({
     /** Must be a project linked to the objective. */
@@ -60,8 +109,19 @@ export const PlanDraftCreate = z
      * snapshotted with the draft and given to the planner as data; tasks may map only to them.
      */
     requirementIds: RequirementIds.optional(),
+    /**
+     * ADR-0217: a Cowork draft. The prompt is pinned on the draft and given to the planner. It
+     * needs `basis`: without one the API answers 428, with a changed one 412.
+     */
+    intent: CoworkPlanningIntent.optional(),
+    /** ADR-0217: the preview basis reviewed for this selection; only with `intent`. */
+    basis: PlanDraftPreviewBasis.optional(),
   })
   .strict()
+  .refine((v) => v.basis === undefined || v.intent !== undefined, {
+    message: 'a preview basis is sent only with a Cowork intent',
+    path: ['basis'],
+  })
   .meta({ id: 'PlanDraftCreate' });
 
 /**
@@ -221,6 +281,13 @@ const PlanDraftBase = z.object({
   retryOf: Uuid.nullable(),
   /** ADR-0103: the draft that generates this failed one again, once someone did. */
   replacedBy: Uuid.nullable(),
+  /**
+   * ADR-0217: the Cowork prompt the planner was given, pinned at creation (a retry keeps it);
+   * null for a draft from the objective page or from before migration 0198.
+   */
+  coworkIntent: z.object({ prompt: z.string() }).strict().nullable().default(null),
+  /** ADR-0217: the preview basis reviewed before drafting (null with `coworkIntent`). */
+  previewBasis: PlanDraftPinnedBasis.nullable().default(null),
 });
 /**
  * ADR-0148: a person's confirmation that a ready plan, as it stood at `draftVersion`, serves the
@@ -325,6 +392,29 @@ export const PlanDraftPreview = z
       .object({ code: z.string(), message: z.string(), remedy: z.string().nullable() })
       .strict()
       .nullable(),
+    /** ADR-0217: the project version the verdict describes; null when it was not reached. */
+    projectVersion: Version.nullable().default(null),
+    /**
+     * ADR-0217: the execution policy revision (0: the default policy); null when not reached.
+     */
+    policyVersion: z.number().int().min(0).nullable().default(null),
+    /** ADR-0217: the planning run's ceilings; null when not reached. */
+    limits: PlanDraftLimits.nullable().default(null),
+    /**
+     * ADR-0217: the project's hard monthly spend limit and what is left of it now; null when the
+     * project has none (or it was not reached). The planning run is charged against it.
+     */
+    projectSpend: z
+      .object({
+        month: z.string(),
+        limitMicros: z.number().int(),
+        remainingMicros: z.number().int(),
+      })
+      .strict()
+      .nullable()
+      .default(null),
+    /** ADR-0217: what a Cowork draft sends back as reviewed; null unless eligible. */
+    basis: PlanDraftPreviewBasis.nullable().default(null),
   })
   .strict()
   .meta({ id: 'PlanDraftPreview' });
