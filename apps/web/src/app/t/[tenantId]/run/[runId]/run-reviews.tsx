@@ -166,7 +166,7 @@ export async function RunReviews({
                     kind: 'select',
                     name: 'agentId',
                     label: 'Reviewer',
-                    defaultValue: reviewers[0]!.id,
+                    defaultValue: reviewers[0]?.id ?? '',
                     options: reviewers.map((a) => ({
                       value: a.id,
                       label: `${a.name}, ${a.roleTitle}`,

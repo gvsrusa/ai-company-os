@@ -17,6 +17,7 @@ export default tseslint.config(
   {
     ignores: [
       'target/**',
+      '.claude/**',
       '**/dist/**',
       '**/.next/**',
       '**/node_modules/**',

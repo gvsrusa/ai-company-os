@@ -50,6 +50,7 @@ export async function AdmissionSection({ tenantId }: { tenantId: string }) {
       ) : (
         <ul className="m-0 list-none divide-y p-0">
           {rows.map(({ c, a }) => {
+            const stop = stops.get(c.id);
             const busy = a.inFlight.queuedRuns + a.inFlight.runningRuns;
             return (
               <li key={c.id} className="flex flex-wrap items-start gap-x-4 gap-y-2 px-4 py-3">
@@ -73,12 +74,12 @@ export async function AdmissionSection({ tenantId }: { tenantId: string }) {
                       <p className="m-0">Reason: “{a.reason}”</p>
                     </div>
                   )}
-                  {(a.paused || fleet?.stopped) && stops.get(c.id) && (
+                  {(a.paused || fleet?.stopped) && stop && (
                     <p className="m-0 mt-1 text-sm">
-                      Since the stop: {stops.get(c.id)!.stoppedAtNextEffect} stopped at their next
-                      step, {stops.get(c.id)!.unknownOutcomes} with an outcome still unknown
-                      {stops.get(c.id)!.nextLeaseExpiry
-                        ? `; the next private lease runs out ${when(stops.get(c.id)!.nextLeaseExpiry!)}`
+                      Since the stop: {stop.stoppedAtNextEffect} stopped at their next step,{' '}
+                      {stop.unknownOutcomes} with an outcome still unknown
+                      {stop.nextLeaseExpiry
+                        ? `; the next private lease runs out ${when(stop.nextLeaseExpiry)}`
                         : ''}
                       .
                     </p>

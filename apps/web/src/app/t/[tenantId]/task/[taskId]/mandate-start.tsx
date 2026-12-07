@@ -48,14 +48,14 @@ export function MandateStart({
                 name: 'agentId',
                 label: 'Works on the task',
                 options,
-                defaultValue: options[0]!.value,
+                defaultValue: options[0]?.value ?? '',
               },
               {
                 kind: 'select',
                 name: 'reviewerAgentId',
                 label: 'Reviews the change',
                 options,
-                defaultValue: options[1]!.value,
+                defaultValue: options[1]?.value ?? '',
               },
               {
                 kind: 'text',

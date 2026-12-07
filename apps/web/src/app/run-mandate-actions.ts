@@ -34,13 +34,14 @@ export async function startWithReviewerAction(
   if (!Number.isInteger(days) || days < 1 || days > 30) fieldErrors.days = 'Choose 1 to 30 days.';
   if (values.agentId === values.reviewerAgentId)
     fieldErrors.reviewerAgentId = 'Choose a different AI employee to review.';
-  if (Object.keys(fieldErrors).length) return { fieldErrors, values, nextKey: randomUUID() };
+  if (Object.keys(fieldErrors).length || !budget || share === undefined || share === null)
+    return { fieldErrors, values, nextKey: randomUUID() };
   const terms = {
     agentId: values.agentId,
     reviewerAgentId: values.reviewerAgentId,
     permittedOperations: ['implement', 'request_review'],
-    budgetMicros: budget!,
-    reviewShareMicros: share!,
+    budgetMicros: budget,
+    reviewShareMicros: share,
     expiresAt: new Date(Date.now() + days * 86_400_000).toISOString(),
   };
   const t = `/v1/tasks/${encodeURIComponent(taskId)}`;
