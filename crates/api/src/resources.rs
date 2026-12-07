@@ -14,6 +14,7 @@ mod collation;
 pub mod company_admission;
 pub mod connections;
 pub mod contract_evidence;
+pub mod cowork;
 pub mod credential_broker;
 pub mod design_systems;
 pub mod dispatch;

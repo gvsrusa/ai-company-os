@@ -76,6 +76,7 @@ import {
   RunFilesWritten,
 } from './run-files.js';
 import { ChangeReviewCreate, ChangeReviewResult, ChangesPage, ChangesQuery } from './changes.js';
+import { CoworkWorkPage, CoworkWorkQuery } from './cowork-work.js';
 import {
   RunAbandonmentReview,
   RunAbandonment,
@@ -830,6 +831,7 @@ export const API_ROUTES = [
   ['get', '/v1/companies/:companyId/runnable-blockers'],
   ['get', '/v1/projects/:projectId/timeline'],
   ['get', '/v1/companies/:companyId/changes'],
+  ['get', '/v1/companies/:companyId/cowork/work'],
   // ADR-0204: the company's runs that executed one runtime component (for an operator's retirement).
   ['get', '/v1/companies/:companyId/runtime-exposure'],
   ['post', '/v1/companies/:companyId/changes/reviews'],
@@ -1463,6 +1465,9 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/companies/{companyId}/changes': {
         get: tenantGet({ companyId: Uuid }, ChangesPage, ChangesQuery),
+      },
+      '/v1/companies/{companyId}/cowork/work': {
+        get: tenantGet({ companyId: Uuid }, CoworkWorkPage, CoworkWorkQuery),
       },
       '/v1/companies/{companyId}/runtime-exposure': {
         get: tenantGet({ companyId: Uuid }, RuntimeExposure, RuntimeExposureQuery),

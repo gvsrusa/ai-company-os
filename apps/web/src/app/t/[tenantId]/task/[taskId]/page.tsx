@@ -1791,7 +1791,7 @@ export default async function TaskRecord({
                   ) : (
                     <ol className="m-0 list-decimal pl-5">
                       {d.transitions.map((x) => (
-                        <li key={x.id}>
+                        <li key={x.id} id={`transition-${x.id}`}>
                           <span className="tabular-nums">{when(x.createdAt)}</span>:{' '}
                           {label(x.fromState.replace('_', ' '))} to {x.toState.replace('_', ' ')} by{' '}
                           {x.actorType === 'agent' ? 'an agent run' : 'a person'}, “{x.reason}”
