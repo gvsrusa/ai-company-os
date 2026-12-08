@@ -292,7 +292,9 @@ export default async function TeamMail({
                       {before ? 'No earlier messages.' : 'No messages for this assignment yet.'}
                     </p>
                   ) : (
-                    <ul className="inbox m-0 list-none p-0">
+                    // Not `.inbox`: inside a pane split that hides every row but the open one (the
+                    // Panes home list); a mailbox shows all of its messages.
+                    <ul className="m-0 list-none p-0">
                       {box.mailbox.messages.map((m) => (
                         <Message
                           key={m.id}

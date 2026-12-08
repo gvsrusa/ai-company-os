@@ -148,13 +148,25 @@ test('Team mail: write from one assignment, read and acknowledge in the recipien
       h: { ...h, 'If-Match': `"${v}"` },
     });
   }
+  // Mail is delivered only to an assignment an employee holds (an unheld one records the
+  // message as undelivered), so Ada holds both, as tests/support/team-mail.ts arranges.
+  const holder = new pg.Client({ connectionString: pgUrl('postgres', dbName) });
+  await holder.connect();
+  try {
+    await holder.query(`UPDATE tasks SET assignee_agent_id = $2 WHERE id = ANY($1::uuid[])`, [
+      [tasks.schema, tasks.api],
+      ada,
+    ]);
+  } finally {
+    await holder.end();
+  }
 
   await signIn(page);
   await page.goto(`/t/${tenant}/o/${objective}/team?draft=${draft}`);
   await page.getByRole('link', { name: 'Mail', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Your mailboxes' })).toBeVisible();
 
-  const compose = page.locator('#team-mail-compose');
+  const compose = page.getByRole('region', { name: 'Write to an assignment' });
   await compose.getByLabel('From').selectOption('schema');
   await compose.getByLabel('To').selectOption('api');
   await compose.getByLabel('Message').fill('The orders schema is ready; build on it.');
