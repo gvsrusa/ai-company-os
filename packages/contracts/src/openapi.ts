@@ -84,6 +84,12 @@ import {
   CriterionEvidencePngQuery,
   CriterionEvidenceQuery,
 } from './criterion-evidence.js';
+import {
+  ArtifactDerivative,
+  ArtifactDerivativePage,
+  ArtifactDerivativePageQuery,
+  ArtifactDerivativeQuery,
+} from './artifact-derivatives.js';
 import { EmployeeMcpGrantUpdate, EmployeeMcpGrantView } from './employee-mcp-grants.js';
 import {
   AssistantDuplicate,
@@ -951,6 +957,11 @@ export const API_ROUTES = [
   // Cowork 22a: one criterion's evidence, verified, beside review (reuses ADR-0214).
   ['get', '/v1/tasks/:taskId/criterion-evidence'],
   ['get', '/v1/tasks/:taskId/criterion-evidence/png'],
+  // Cowork 22b (ADR-0233): criterion-bound derivatives of the exact reviewed source.
+  ['get', '/v1/tasks/:taskId/artifact-derivatives'],
+  ['post', '/v1/tasks/:taskId/artifact-derivatives'],
+  ['get', '/v1/tasks/:taskId/artifact-derivatives/pages/:page'],
+  ['get', '/v1/tasks/:taskId/artifact-derivatives/pages/:page/image'],
   ['get', '/v1/artifacts/:artifactId'],
   ['post', '/v1/projects/:projectId/design-briefs'],
   ['get', '/v1/projects/:projectId/design-briefs'],
@@ -3764,6 +3775,46 @@ export function buildOpenApi(): OpenApiDocument {
           responses: {
             '200': {
               description: 'Verified PNG bytes of the evidence (no-store)',
+              content: { 'image/png': { schema: { type: 'string', format: 'binary' } } },
+            },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/tasks/{taskId}/artifact-derivatives': {
+        get: tenantGet({ taskId: Uuid }, ArtifactDerivative, ArtifactDerivativeQuery),
+        post: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid }),
+            header: tenantHeader,
+            query: ArtifactDerivativeQuery,
+          },
+          responses: {
+            '200': {
+              description: 'The derivative, rendered now or found (no-store)',
+              ...json(ArtifactDerivative),
+            },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/tasks/{taskId}/artifact-derivatives/pages/{page}': {
+        get: tenantGet(
+          { taskId: Uuid, page: z.coerce.number().int().min(0).max(199) },
+          ArtifactDerivativePage,
+          ArtifactDerivativePageQuery,
+        ),
+      },
+      '/v1/tasks/{taskId}/artifact-derivatives/pages/{page}/image': {
+        get: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid, page: z.coerce.number().int().min(0).max(199) }),
+            header: tenantHeader,
+            query: ArtifactDerivativePageQuery,
+          },
+          responses: {
+            '200': {
+              description: 'Validated PNG bytes of an image page (no-store)',
               content: { 'image/png': { schema: { type: 'string', format: 'binary' } } },
             },
             ...errors,

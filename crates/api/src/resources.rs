@@ -1,6 +1,7 @@
 pub mod admission;
 pub mod agent_runs;
 pub mod approvals;
+pub mod artifact_derivatives;
 pub mod artifacts;
 pub mod assets;
 pub mod assistant_settings;

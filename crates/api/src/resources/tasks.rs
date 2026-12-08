@@ -1,4 +1,4 @@
-mod criterion_evidence;
+pub(in crate::resources) mod criterion_evidence;
 mod detail;
 mod transition;
 pub(super) use detail::run_view;
