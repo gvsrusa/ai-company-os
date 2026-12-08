@@ -206,6 +206,9 @@ export default async function CoworkSessionPage({
                     Draft a skill from these messages
                   </Link>
                 )}
+                <Link href={`${base}/routines?session=${encodeURIComponent(sessionId)}`}>
+                  Routines of this conversation
+                </Link>
               </>
             }
           />
