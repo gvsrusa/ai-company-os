@@ -191,15 +191,20 @@ test('save, reload, reset and undo on the keyboard, with no server write', async
   await expect(page.getByRole('status')).toContainText('Restored your previous settings.');
   expect(await htmlAttr(page, 'data-appearance-mode')).toBe('dark');
 
-  // A tab holding an older revision re-reads instead of overwriting.
+  // A tab holding unsaved choices from an older revision re-reads instead of overwriting. (With
+  // nothing unsaved, the editor simply follows the other tab's save.)
+  await page.getByRole('radio', { name: /^System/ }).check();
   const other = await context.newPage();
   await other.goto(page.url());
   await other.getByRole('radio', { name: /^Light/ }).check();
   await other.getByRole('button', { name: 'Save preferences' }).click();
   await expect(other.getByRole('status')).toContainText('Saved on this device.');
-  await page.getByRole('radio', { name: /^System/ }).check();
+  await expect(page.getByRole('radio', { name: /^System/ })).toBeChecked();
   await page.getByRole('button', { name: 'Save preferences' }).click();
-  await expect(page.getByRole('alert')).toContainText('changed in another tab');
+  // Scoped to the editor: Next.js keeps its own route announcer (also role="alert") on every page.
+  await expect(
+    page.getByRole('form', { name: 'Appearance on this device' }).getByRole('alert'),
+  ).toContainText('changed in another tab');
   await expect(page.getByRole('radio', { name: /^Light/ })).toBeChecked();
   await other.close();
 
@@ -226,16 +231,43 @@ test('legible at 375/768/1440, 200% zoom, forced colours and a coarse pointer', 
       width,
     );
   }
-  await page.emulateMedia({ forcedColors: 'active', contrast: 'more' });
+  const serious = async (disableRules: string[] = []) =>
+    (
+      await new AxeBuilder({ page })
+        .withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'])
+        .disableRules(disableRules)
+        .analyze()
+    ).violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
+  // The dark preview on a light page, with Increase Contrast: axe measures the real colours.
+  await page.emulateMedia({ contrast: 'more' });
   await page.getByRole('radio', { name: /^Dark/ }).check();
   await expect(page.getByRole('radio', { name: /^Dark/ })).toBeChecked();
   await expect(page.getByRole('button', { name: 'Save preferences' })).toBeEnabled();
-  const audit = await new AxeBuilder({ page })
-    .withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'])
-    .analyze();
-  expect(audit.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical')).toEqual(
-    [],
-  );
+  expect(await serious()).toEqual([]);
+  // Forced colours: the browser paints system colours. axe's color-contrast reads
+  // -webkit-text-fill-color, which Chromium leaves at the author value under forced colours, so
+  // it would compare the dark preview's #ededee with the forced Canvas. Measure what is painted.
+  await page.emulateMedia({ forcedColors: 'active', contrast: 'more' });
+  expect(await serious(['color-contrast'])).toEqual([]);
+  const painted = await page.evaluate(() => {
+    const rgb = (c: string) => (c.match(/\d+(\.\d+)?/g) ?? []).slice(0, 3).map(Number);
+    const lum = (c: string) => {
+      const [r = 0, g = 0, b = 0] = rgb(c).map((v) => {
+        const s = v / 255;
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const bg = getComputedStyle(document.querySelector('.appearance-preview')!).backgroundColor;
+    return [...document.querySelectorAll('.appearance-preview :is(span, dt, dd, p, h3, li)')]
+      .filter((e) => e.textContent?.trim())
+      .map((e) => {
+        const [hi, lo] = [lum(getComputedStyle(e).color), lum(bg)].sort((a, b) => b - a);
+        return (hi! + 0.05) / (lo! + 0.05);
+      });
+  });
+  expect(painted.length).toBeGreaterThan(0);
+  expect(Math.min(...painted)).toBeGreaterThanOrEqual(4.5);
   await context.close();
 
   const touch = await browser.newContext({

@@ -1,4 +1,5 @@
-import { atApp } from './origins.js';
+import { apiOrigin as API, atApp } from './origins.js';
+import { OIDC } from '../support/env.js';
 import { expect, test, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
@@ -125,27 +126,75 @@ test('Cowork: first use, draft a plan from intent, review, apply, then launch se
   await composer.getByRole('button', { name: 'Draft plan' }).click();
   await expect(page).toHaveURL(/\/o\/[0-9a-f-]{36}\?draft=[0-9a-f-]{36}$/);
 
-  // Review → apply: drafting proposes tasks only; nothing runs.
-  await expect(page.getByRole('button', { name: 'Apply plan' })).toBeVisible({ timeout: 300_000 });
+  // Review → apply: drafting proposes tasks only; nothing runs. The objective page does not poll
+  // while the planner works; it says so and offers "reload to see the result", which is what a
+  // person does here.
+  await expect(async () => {
+    await page.reload();
+    await expect(page.getByRole('button', { name: 'Apply plan' })).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 300_000, intervals: [3_000] });
   await page.getByRole('button', { name: 'Apply plan' }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Create tasks' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Create tasks' }).click();
 
   // A separately authorized launch is what can start work.
   await expect(page.getByRole('button', { name: 'Authorize execution' })).toBeVisible();
   await page.screenshot({ path: `${shots}/applied.png`, fullPage: true });
 });
 
+async function token(username: string) {
+  const res = await fetch(OIDC.tokenUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'password',
+      client_id: OIDC.testClientId,
+      username,
+      password: OIDC.password,
+      scope: 'openid',
+    }),
+  });
+  expect(res.ok).toBe(true);
+  return ((await res.json()) as { access_token: string }).access_token;
+}
+
 test('Cowork: an auditor sees the read-only state, not the composer', async ({ browser }) => {
+  // Carol is an auditor of an organization Alice creates here, so the case never depends on
+  // whatever other runs left in the database.
+  const alice = await token('alice@alpha.test');
+  const call = async (path: string, body: unknown, bearer = alice, tenant?: string) => {
+    const res = await fetch(`${API}${path}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${bearer}`,
+        'content-type': 'application/json',
+        ...(tenant ? { 'X-Tenant-Id': tenant } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+    expect(res.ok, `${path} → ${res.status}`).toBe(true);
+    const text = await res.text();
+    return (text ? JSON.parse(text) : {}) as { id: string; code: string };
+  };
+  const tenant = (await call('/v1/tenants', { slug: `cowork-aud-${run}`, name: `Aud ${run}` })).id;
+  const company = (
+    await call(`/v1/tenants/${tenant}/companies`, { slug: 'acme', name: 'Acme' }, alice, tenant)
+  ).id;
+  const invite = await call(
+    `/v1/tenants/${tenant}/invitations`,
+    { role: 'auditor' },
+    alice,
+    tenant,
+  );
+  await call('/v1/invitations/redeem', { code: invite.code }, await token('carol@alpha.test'));
+
   const page = await browser.newPage();
   await page.goto('/');
   await page.fill('#username', 'carol@alpha.test');
-  await page.fill('#password', 'dev-only-Password1!');
+  await page.fill('#password', OIDC.password);
   await page.click('#kc-login');
   await expect(page).toHaveURL(atApp);
-  const company = page.locator('a[href*="/c/"]').first();
-  test.skip((await company.count()) === 0, 'carol belongs to no organization with a company here');
-  await company.click();
-  await page.goto(`${page.url().replace(/\/$/, '')}/cowork`);
+  await page.goto(`/t/${tenant}/c/${company}/cowork`);
   await expect(page.getByText(/Read-only: you can follow this company’s work/)).toBeVisible();
   await expect(page.getByRole('button', { name: 'Draft plan' })).toHaveCount(0);
+  await page.close();
 });

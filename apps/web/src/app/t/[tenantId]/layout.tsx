@@ -32,7 +32,9 @@ export default async function TenantLayout({
     <RailProvider>
       <AppearanceInitializer personKey={personKey} />
       <div className="workbench" data-rail-collapsed={collapsed || undefined}>
-        <div className="rail" id="workspace-navigation">
+        {/* The rail is the shell's banner: organization identity, navigation and the signed-in
+            person sit in a landmark, so no page content is outside one (axe "region"). */}
+        <header className="rail" id="workspace-navigation">
           <RailNav
             tenantId={tenantId}
             tenantName={tenant.name}
@@ -41,7 +43,7 @@ export default async function TenantLayout({
             waiting={approvals.items.filter((a) => a.canDecide).length}
             companies={companies.items}
           />
-        </div>
+        </header>
         <main id="main" className="main" tabIndex={-1}>
           <WorkspaceBar key={tenantId} tenantId={tenantId} collapsed={collapsed} />
           <div className="main-inner">{children}</div>
