@@ -6,6 +6,7 @@ import {
   AgentList,
   Company,
   ExecutionPolicy,
+  ModelCapabilityList,
   ModelEndpointList,
   ModelRouteVerificationList,
   WorkerPoolList,
@@ -34,6 +35,8 @@ import { disableRouteAction } from './actions';
 import { RouteOrder } from './route-order';
 import { Outcome, VerifyRoute } from './verify-route';
 import { AddEndpoint, EditEndpoint } from './endpoint-forms';
+import { QualificationSection } from './qualification-section';
+import { summary } from './qualification';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
 export const metadata: Metadata = { title: 'Models and providers' };
@@ -89,21 +92,28 @@ export default async function ModelsPage({
   const asked = (await searchParams).route;
   const T = { tenantId };
   const c = encodeURIComponent(companyId);
-  const [tenant, company, agentList, policy, endpointList, pools, receiptRead] = await Promise.all([
-    loadTenant(tenantId),
-    api(Company, `/v1/companies/${c}`, T).then(must),
-    api(AgentList, `/v1/companies/${c}/agents`, T).then(must),
-    api(ExecutionPolicy, `/v1/companies/${c}/execution-policy`, T).then(must),
-    api(ModelEndpointList, `/v1/companies/${c}/model-endpoints`, T).then(must),
-    api(WorkerPoolList, `/v1/companies/${c}/worker-pools`, T).then((r) =>
-      r.ok ? r.data.items : null,
-    ),
-    api(ModelRouteVerificationList, `/v1/companies/${c}/model-route-verifications`, T).then((r) =>
-      r.ok
-        ? ({ kind: 'ok', items: r.data.items } as const)
-        : ({ kind: r.status === 403 ? 'hidden' : 'error' } as const),
-    ),
-  ]);
+  const [tenant, company, agentList, policy, endpointList, pools, receiptRead, capabilityRead] =
+    await Promise.all([
+      loadTenant(tenantId),
+      api(Company, `/v1/companies/${c}`, T).then(must),
+      api(AgentList, `/v1/companies/${c}/agents`, T).then(must),
+      api(ExecutionPolicy, `/v1/companies/${c}/execution-policy`, T).then(must),
+      api(ModelEndpointList, `/v1/companies/${c}/model-endpoints`, T).then(must),
+      api(WorkerPoolList, `/v1/companies/${c}/worker-pools`, T).then((r) =>
+        r.ok ? r.data.items : null,
+      ),
+      api(ModelRouteVerificationList, `/v1/companies/${c}/model-route-verifications`, T).then(
+        (r) =>
+          r.ok
+            ? ({ kind: 'ok', items: r.data.items } as const)
+            : ({ kind: r.status === 403 ? 'hidden' : 'error' } as const),
+      ),
+      // Cowork 08 (ADR-0225): capability declarations and per-operation qualification.
+      api(ModelCapabilityList, `/v1/companies/${c}/model-capabilities`, T).then((r) =>
+        r.ok ? r.data : null,
+      ),
+    ]);
+  const capability = (route: string) => capabilityRead?.items.find((i) => i.route === route);
   const manage = canManageCompanies(tenant.role);
   const agents = agentList.items.filter((a) => a.status !== 'retired');
   const endpoints = endpointList.items;
@@ -158,7 +168,7 @@ export default async function ModelsPage({
   );
   const routeLine = (route: string) => {
     const n = users(route).length;
-    return `${priceText(price(provider(route, endpoints)))}; ${n === 0 ? 'no employee uses it' : `${n} employee${n === 1 ? '' : 's'}`}`;
+    return `${priceText(price(provider(route, endpoints)))}; ${n === 0 ? 'no employee uses it' : `${n} employee${n === 1 ? '' : 's'}`}; ${capabilityRead ? summary(capability(route)) : 'capabilities not shown'}`;
   };
 
   if (!selected)
@@ -225,6 +235,12 @@ export default async function ModelsPage({
             )}
           </div>
         </section>
+        {capabilityRead && capabilityRead.trackedFamilies.length > 0 && (
+          <p className="notice" role="note">
+            Not yet qualified, tracked separately (no adapter in this build):{' '}
+            {capabilityRead.trackedFamilies.map((f) => f.label).join('; ')}.
+          </p>
+        )}
         <Section id="endpoints-h" title="Endpoints" count={endpoints.length}>
           {endpoints.length === 0 ? (
             <p className="m-0 py-3 text-muted-foreground">
@@ -403,6 +419,14 @@ export default async function ModelsPage({
               </div>
             )}
           </div>
+
+          <QualificationSection
+            tenantId={tenantId}
+            companyId={companyId}
+            capability={capability(route)}
+            manage={manage}
+            state={capabilityRead ? 'ok' : 'error'}
+          />
 
           <Section id="users-h" title="Employees using this route" count={routeUsers.length}>
             {routeUsers.length === 0 ? (

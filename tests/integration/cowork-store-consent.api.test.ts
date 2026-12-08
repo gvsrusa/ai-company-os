@@ -50,6 +50,14 @@ const acks = async (id: string) =>
     )
   ).rows;
 
+const marker = async (id: string) =>
+  (
+    await db.su.query<{ store: boolean; marker: string | null }>(
+      `SELECT store_completions AS store, retention_ack_base_url AS marker FROM model_endpoints WHERE id = $1`,
+      [id],
+    )
+  ).rows[0];
+
 /** Turns storage on the way a pre-07a write did: as the owner, with no acknowledgement. */
 const legacyOn = (id: string) =>
   asRuntime(db.runtimeUrl, { userId: aliceId, tenantId: h['X-Tenant-Id'] }, async (c) => {
@@ -168,41 +176,45 @@ describe('retention consent for stored completions', () => {
     expect(rows.every((r) => r.actor === aliceId && r.a!.actorId === aliceId)).toBe(true);
   });
 
-  it('asks for a review of storage turned on before acknowledgements were recorded', async () => {
+  it('refuses storage turned on without the consent marker (0206); the API writes and clears it', async () => {
     const e = ModelEndpoint.parse((await create('legacy').expect(201)).body);
-    // A row enabled before 07a: on, with no acknowledgement in the change audit.
-    await legacyOn(e.id);
-    const now = ModelEndpoint.parse(
-      (await alice.get(`/v1/model-endpoints/${e.id}`, h).expect(200)).body,
-    );
+    // A pre-07a style write (owner, no acknowledgement) is refused by the database itself.
+    await expect(legacyOn(e.id)).rejects.toMatchObject({ code: '23514' });
+    // A marker for another destination does not count either.
+    await expect(
+      asRuntime(db.runtimeUrl, { userId: aliceId, tenantId: h['X-Tenant-Id'] }, (c) =>
+        c.query(
+          `UPDATE model_endpoints SET store_completions = true, retention_ack_base_url = $2 WHERE id = $1`,
+          [e.id, URL_B],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '23514' });
+    expect(await marker(e.id)).toEqual({ store: false, marker: null });
     const path = `/v1/model-endpoints/${e.id}`;
-    const refused = await alice
-      .patch(path, { pricePer1kPromptMicros: 1 }, ifm(now.version))
-      .expect(400);
-    expect(refused.body.errors).toEqual([
-      expect.objectContaining({ path: 'retentionAcknowledgement' }),
-    ]);
-    // A review on its own is accepted and recorded.
-    const reviewed = ModelEndpoint.parse(
+    const on = ModelEndpoint.parse(
       (
         await alice
-          .patch(path, { retentionAcknowledgement: ack(URL_A, now.version) }, ifm(now.version))
+          .patch(path, { storeCompletions: true, retentionAcknowledgement: ack(URL_A, 1) }, ifm(1))
           .expect(200)
       ).body,
     );
-    expect(reviewed).toMatchObject({ storeCompletions: true, version: now.version + 1 });
-    await alice.patch(path, { pricePer1kPromptMicros: 1 }, ifm(reviewed.version)).expect(200);
-    const rows = (await acks(e.id)).filter((r) => r.a);
-    expect(rows.map((r) => r.a!.reason)).toEqual(['review']);
-    // Turning it off instead of reviewing is always possible.
-    const other = ModelEndpoint.parse((await create('legacy-off').expect(201)).body);
-    await legacyOn(other.id);
-    const o = ModelEndpoint.parse(
-      (await alice.get(`/v1/model-endpoints/${other.id}`, h).expect(200)).body,
+    expect(await marker(e.id)).toEqual({ store: true, marker: URL_A });
+    const moved = ModelEndpoint.parse(
+      (
+        await alice
+          .patch(
+            path,
+            { baseUrl: URL_B, retentionAcknowledgement: ack(URL_B, on.version) },
+            ifm(on.version),
+          )
+          .expect(200)
+      ).body,
     );
-    await alice
-      .patch(`/v1/model-endpoints/${other.id}`, { storeCompletions: false }, ifm(o.version))
-      .expect(200);
+    expect(await marker(e.id)).toEqual({ store: true, marker: URL_B });
+    await alice.patch(path, { storeCompletions: false }, ifm(moved.version)).expect(200);
+    expect(await marker(e.id)).toEqual({ store: false, marker: null });
+    const rows = (await acks(e.id)).filter((r) => r.a);
+    expect(rows.map((r) => r.a!.reason)).toEqual(['enable', 'destination']);
   });
 
   it('replays a lost create response without a second write or acknowledgement', async () => {

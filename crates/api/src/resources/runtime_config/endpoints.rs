@@ -176,22 +176,6 @@ fn acknowledgement_unused() -> Problem {
     )])
 }
 
-/// Whether the change audit holds a retention acknowledgement for this endpoint and destination.
-/// Rows turned on before acknowledgements were recorded have none and need a review. Every path
-/// that turns storage on, or moves it to another destination, records one, so a match on the
-/// current destination is attributable consent.
-async fn attributable(tx: &mut Tx, key: &str, base_url: &str) -> Result<bool, Problem> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM audit_events WHERE resource_type='model_endpoint' AND resource_id=$1::text::uuid
-           AND action IN ('model_endpoint.created','model_endpoint.updated')
-           AND event_metadata->'retentionAcknowledgement'->>'baseUrl'=$2)",
-    )
-    .bind(key)
-    .bind(base_url)
-    .fetch_one(&mut **tx)
-    .await?)
-}
-
 fn input_data(req: &Request, create: bool) -> Result<Value, Problem> {
     let obj = input::object(req)?;
     let mut errors = Vec::new();
@@ -358,11 +342,12 @@ async fn insert(app: &App, id: &RequestId, key: &str, req: Request) -> Result<Re
         }
         (false, None) => {}
     }
-    let key:String=sqlx::query_scalar("INSERT INTO model_endpoints(tenant_id,company_id,alias,base_url,credential_ref,price_per_1k_prompt_micros,price_per_1k_completion_micros,store_completions,created_by)
-        VALUES($1::text::uuid,$2::text::uuid,$3,$4,$5,$6,$7,$8,$9::text::uuid) RETURNING id::text")
+    // The consent marker (0206) is the acknowledged destination, written with the receipt below.
+    let key:String=sqlx::query_scalar("INSERT INTO model_endpoints(tenant_id,company_id,alias,base_url,credential_ref,price_per_1k_prompt_micros,price_per_1k_completion_micros,store_completions,created_by,retention_ack_base_url)
+        VALUES($1::text::uuid,$2::text::uuid,$3,$4,$5,$6,$7,$8,$9::text::uuid,$10) RETURNING id::text")
         .bind(&ctx.tenant).bind(&company).bind(data["alias"].as_str()).bind(data["baseUrl"].as_str()).bind(data["credentialRef"].as_str())
         .bind(data["pricePer1kPromptMicros"].as_i64()).bind(data["pricePer1kCompletionMicros"].as_i64()).bind(data["storeCompletions"].as_bool())
-        .bind(&ctx.user).fetch_one(&mut *ctx.tx).await.map_err(db_error)?;
+        .bind(&ctx.user).bind(data[ACK]["baseUrl"].as_str()).fetch_one(&mut *ctx.tx).await.map_err(db_error)?;
     let dto = one(&mut ctx.tx, ENDPOINT, &key).await?;
     let payload = json!({"endpointId":key,"companyId":company,"alias":data["alias"]});
     change::Change {
@@ -400,8 +385,8 @@ async fn edit(app: &App, id: &RequestId, key: &str, req: Request) -> Result<Resp
     let key = uuid_param("endpointId", key)?;
     let expected = write::expected(req.headers())?;
     let mut data = input_data(&req, false)?;
-    let (company, version, prior_url, prior_store): (String, i32, String, bool) = sqlx::query_as(
-        "SELECT company_id::text,version,base_url,store_completions FROM model_endpoints WHERE id=$1::text::uuid FOR UPDATE",
+    let (company, version, prior_url, prior_store, marker): (String, i32, String, bool, Option<String>) = sqlx::query_as(
+        "SELECT company_id::text,version,base_url,store_completions,retention_ack_base_url FROM model_endpoints WHERE id=$1::text::uuid FOR UPDATE",
     )
     .bind(&key)
     .fetch_optional(&mut *ctx.tx)
@@ -427,7 +412,9 @@ async fn edit(app: &App, id: &RequestId, key: &str, req: Request) -> Result<Resp
             Some("enable")
         } else if url != prior_url {
             Some("destination")
-        } else if !attributable(&mut ctx.tx, &key, &prior_url).await? {
+        } else if marker.as_deref() != Some(prior_url.as_str()) {
+            // The marker (0206) records the acknowledged destination; the constraint keeps a
+            // storing row consistent with it, so this is defence in depth.
             Some("review")
         } else {
             None
@@ -456,7 +443,9 @@ async fn edit(app: &App, id: &RequestId, key: &str, req: Request) -> Result<Resp
     }
     let version:i32=sqlx::query_scalar("UPDATE model_endpoints SET base_url=coalesce(p->>'baseUrl',base_url),credential_ref=CASE WHEN p ? 'credentialRef' THEN p->>'credentialRef' ELSE credential_ref END,
         price_per_1k_prompt_micros=coalesce((p->>'pricePer1kPromptMicros')::int,price_per_1k_prompt_micros), price_per_1k_completion_micros=coalesce((p->>'pricePer1kCompletionMicros')::int,price_per_1k_completion_micros),
-        store_completions=coalesce((p->>'storeCompletions')::boolean,store_completions) FROM (VALUES($2::text::jsonb)) patch(p) WHERE id=$1::text::uuid RETURNING version")
+        store_completions=coalesce((p->>'storeCompletions')::boolean,store_completions),
+        retention_ack_base_url=CASE WHEN NOT coalesce((p->>'storeCompletions')::boolean,store_completions) THEN NULL
+          WHEN p ? 'retentionAcknowledgement' THEN p->'retentionAcknowledgement'->>'baseUrl' ELSE retention_ack_base_url END FROM (VALUES($2::text::jsonb)) patch(p) WHERE id=$1::text::uuid RETURNING version")
         .bind(&key).bind(data.to_string()).fetch_one(&mut *ctx.tx).await.map_err(db_error)?;
     let changed: Vec<_> = COLUMNS
         .iter()

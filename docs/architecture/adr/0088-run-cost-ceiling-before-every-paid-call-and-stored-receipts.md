@@ -180,3 +180,33 @@ The rule now lives in `crates/api/src/resources/runtime_config/endpoints.rs`:
 - **Tests.** `tests/integration/cowork-store-consent.api.test.ts`,
   `tests/security/cowork-store-consent.api.test.ts`; `stored-completion-receipts` now sends the
   acknowledgement when it enables storage.
+
+## Addendum (2026-12-07): recorded retention consent on the endpoint row (Cowork 08, migration 0206)
+
+Closes the "open: the runtime gate" item above. Decided under the founder's delegation
+(`docs/design/cowork/BATCH3.md`, "Decision 2026-12-07: legacy storing endpoints").
+
+- **Marker.** `model_endpoints.retention_ack_base_url` (nullable, at most 500 characters) records the
+  base URL an owner or admin acknowledged. `CHECK model_endpoints_retention_ack (NOT
+store_completions OR (retention_ack_base_url IS NOT NULL AND retention_ack_base_url =
+base_url))` makes storage impossible without consent for the current destination, so moving
+  the base URL of a storing endpoint without a new acknowledgement fails (`23514`). Workers keep
+  reading only `store_completions` with their existing grants; no worker change.
+- **Written with the audit.** The API (`runtime_config/endpoints.rs`) sets the marker from the
+  validated acknowledgement in the same statement and transaction that records the
+  `model_endpoint.created|updated` audit with `retentionAcknowledgement`; turning storage off
+  clears it; an edit that keeps storing keeps the existing marker. The earlier audit-scan
+  `attributable()` check is replaced by the marker comparison.
+- **Guard.** `model_endpoint_store_guard` now also refuses marker changes by anyone but an active
+  owner/admin acting as themselves; `app_runtime` gets `UPDATE (retention_ack_base_url)`.
+- **Backfill (0206, one transaction).** Storage is kept, with the marker set and the version
+  unchanged, only on storing rows whose `model_endpoint.created|updated` audit holds an
+  acknowledgement matching the tenant, company, endpoint and current base URL. Every other storing
+  row is turned off (a new version) and keeps serving calls without retention until an owner or
+  admin opts in again. The guard and RLS FORCE are suspended only inside the migration and
+  restored before commit.
+- **Tests.** `tests/migrations/cowork-model-capabilities.test.ts` (backfill outcomes, the
+  constraint, restored guard and FORCE, and the worker path: an unacknowledged legacy endpoint
+  read as the run worker reads it sends no `store: true` through `apps/worker` while an
+  acknowledged one does); `tests/integration/cowork-store-consent.api.test.ts` (marker written and
+  cleared by the API, `23514` without it).
