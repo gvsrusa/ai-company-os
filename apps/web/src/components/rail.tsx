@@ -3,7 +3,15 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Activity, Building2, CircleCheck, House, Map as MapIcon, SunMoon } from 'lucide-react';
+import {
+  Activity,
+  Building2,
+  CircleCheck,
+  House,
+  LifeBuoy,
+  Map as MapIcon,
+  SunMoon,
+} from 'lucide-react';
 import { MORE_SECTIONS, SECTIONS } from './sections';
 
 /**
@@ -134,6 +142,8 @@ export function RailNav({
       path.startsWith(`${base}/c/${c.id}/`) ||
       place?.companyId === c.id,
   );
+  /** Cowork 27: support reports are filed from the current (or first) company. */
+  const reportIn = inCompany ?? companies[0];
   const where = inCompany
     ? place?.companyId === inCompany.id
       ? `${inCompany.name} › ${place.label}`
@@ -291,6 +301,17 @@ export function RailNav({
                 Appearance
               </Link>
             </li>
+            {reportIn && (
+              <li>
+                <Link
+                  href={`${base}/c/${reportIn.id}/feedback`}
+                  aria-current={page(`${base}/c/${reportIn.id}/feedback`)}
+                >
+                  <LifeBuoy aria-hidden="true" />
+                  Report a problem
+                </Link>
+              </li>
+            )}
           </ul>
         </nav>
         <div className="rail-user">
