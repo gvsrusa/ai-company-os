@@ -9,6 +9,7 @@ import { label, when } from '@/components/chrome';
 import { FocusOnHash } from '@/components/keep-in-view';
 import { FileComparisonView } from '@/components/run-file-compare';
 import { ArtifactDerivativePanel } from '@/components/artifact-derivative';
+import { ArtifactEditor } from '@/components/artifact-editor';
 import { api } from '@/server/api';
 
 type Projection = z.infer<typeof CriterionEvidence>;
@@ -205,6 +206,32 @@ export async function CriterionEvidenceReader({
                     at.set('dpage', String(page));
                     return `${here}?${at}#${READER_ID}`;
                   }}
+                />
+              )}
+            {/* Cowork 22c: edit text evidence as a successor revision; each choice is a file. */}
+            {p.evidence &&
+              (p.source.kind === 'artifact' || p.source.kind === 'run_file') &&
+              DERIVABLE.has(p.preview.disposition) && (
+                <ArtifactEditor
+                  tenantId={tenantId}
+                  taskId={taskId}
+                  initial={p.evidence.evidenceId}
+                  files={(choices.some((c) => c.id === p.evidence?.evidenceId)
+                    ? choices
+                    : [
+                        ...choices,
+                        {
+                          id: p.evidence.evidenceId,
+                          evidenceType: p.evidence.evidenceType,
+                          origin: p.evidence.origin,
+                          observedAt: p.evidence.observedAt,
+                        },
+                      ]
+                  ).map((e) => {
+                    const sel = new URLSearchParams(q);
+                    sel.set('evidenceId', e.id);
+                    return { id: e.id, label: choiceLabel(e), selection: Object.fromEntries(sel) };
+                  })}
                 />
               )}
           </>

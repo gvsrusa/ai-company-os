@@ -1,11 +1,12 @@
 # ADR-0233: Artifact derivatives and successor access
 
 - **Status:** Accepted (22b: source-revision contract, criterion-bound derivatives, inert profile
-  for text, Markdown, code, diff, CSV, HTML and PNG; converter formats not qualified; 22c extends
-  this ADR for successor edits)
+  for text, Markdown, code, diff, CSV, HTML and PNG; converter formats not qualified; 22c addendum
+  below: successor edits of text, code, Markdown and HTML, migration 0219)
 - **Date:** 2026-12-08
-- **Owner:** database (0218), api (`artifact_derivatives`), contracts
-  (`artifact-derivatives.ts`), web (criterion evidence reader › Safe view)
+- **Owner:** database (0218, 0219), api (`artifact_derivatives`, `artifact_edits`), contracts
+  (`artifact-derivatives.ts`, `artifact-edits.ts`), web (criterion evidence reader › Safe view,
+  Edit as successor)
 - **Builds on:** ADR-0214 (review in place) and the 22a criterion-evidence reader, ADR-0204
   (renderer build identity and retirement)
 - **Source:** docs/design/cowork/BATCH4.md §22b, DECISIONS.md Batch 4 reservations (0218 / 0233;
@@ -96,3 +97,51 @@ that were reviewed" must be a stable contract, not a detail of the renderer.
   independently.
 - Status and page reads write `last_used_at` (and may dispose expired rows), so they run in a
   read-write transaction even for auditors; that is retention bookkeeping, not a user mutation.
+
+## Addendum (22c, 2026-12-08): successor edits
+
+Migration 0219, api `artifact_edits`, contracts `artifact-edits.ts`, web criterion reader › **Edit
+as successor**. Source: docs/design/cowork/BATCH4.md §22c.
+
+1. **Document identity.** An edit document is keyed by its editing destination (the criterion's
+   task, in its project and company) and the exact `ArtifactSourceRevision` (kind, artifact,
+   run-file sequence, source digest). The source is revision 0: it is read through
+   `source::read_bytes` (re-read, re-hashed) and never copied, so the same file name from two
+   revisions is two documents, and a newer run-file write is a separate, selectable source.
+2. **Routes, all criterion-bound.** `GET /v1/tasks/{taskId}/artifact-edits` (open: state, editable
+   kind, head, history), `GET …/revisions/{n}` (text of one revision, bytes re-hashed against the
+   stored digest), `GET …/compare?base=&head=` (bounded line diff, the run-file comparison shape)
+   and `POST …/revisions` (save). Every request carries the 22a selection and re-runs
+   `source::authorize`; there is no route addressed by digest or document ID.
+3. **Independent authorization.** Source read is the 22a/22b rule (`project.read`, the artifact's
+   export restriction and `run.read`). Destination write is `task.write`, checked separately; a
+   reader who may not write (an auditor) opens the document `read_only`. The save body names
+   `destinationTaskId`, which must equal the criterion's task (`artifact_edit_destination_mismatch`
+   otherwise); it is checked, never used as authority.
+4. **Editable kinds.** Text (`text/plain`, and CSV edited as text), code (by extension, including
+   diffs and patches), Markdown and HTML, each UTF-8 without NUL and at most 256 KiB
+   (`oversized` beyond). PNG, converter formats and anything else are `unsupported` /
+   `not_text`. HTML is edited and returned as source text inside JSON (`no-store`,
+   `default-src 'none'; sandbox`); nothing renders or fetches it. Office/PDF editing is not offered
+   and does not depend on converter qualification.
+5. **Save transaction.** `If-Match: "<head>"` (428 without, `"0"` for the source) and an
+   `Idempotency-Key` are required. In one transaction: destination check, per-caller key lock,
+   source re-authorization and re-hash, `sourceSha256` equal to the opened source, the receipt
+   check (same key and request digest replays the saved revision with `replayed: true`; same key,
+   other bytes is `idempotency_key_reuse`), then the document row is created if absent and locked
+   (`FOR UPDATE`), its head compared with If-Match and swapped while the successor (parent = the
+   checked head, base and successor digests, author, time, key and request digest) is inserted.
+   A stale save is 412 `artifact_edit_head_changed` with the current head (and ETag) and the
+   draft's digest; nothing is written and the client keeps the draft for comparison and an
+   explicit decision. Text equal to the head is `artifact_edit_unchanged`.
+6. **What a save never does.** It writes no artifact, run event, evidence, publication,
+   citation, acceptance or receipt, and never changes the reviewed bytes; a recorded criterion
+   keeps resolving to its original digest until a reviewer separately cites other work. Private-root
+   publication of a successor, if ever requested, goes through a separate 10 review.
+7. **Custody and retention.** Successor bytes live in `artifact_edit_revisions` in the primary
+   PostgreSQL (the approved private boundary), insert-only for `app_runtime`; documents allow only
+   the head columns to change. Both tables have ENABLE+FORCE RLS on the current tenant and active
+   membership and composite tenant/company/project/task FKs. Deleting the source artifact cascades
+   to its documents and revisions; every historical read is subject to the reader's current
+   access to the source. Durable workbench tabs, split view, snapshots and dirty-close recovery
+   belong to 22d; the editor keeps unsaved buffers only in the open page.

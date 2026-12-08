@@ -377,6 +377,12 @@ export const ERROR_CODES = {
   browser_control_required: 409,
   /** ADR-0227 (13b): the session reached its navigation limit. */
   browser_navigation_limit: 409,
+  /** ADR-0233 (22c): the evidence cannot be edited now (stale, not text, too large, missing). */
+  artifact_edit_unavailable: 409,
+  /** ADR-0233 (22c): a successor is saved only to the task whose criterion cites the evidence. */
+  artifact_edit_destination_mismatch: 409,
+  /** ADR-0233 (22c): the text equals the head it would follow; nothing was saved. */
+  artifact_edit_unchanged: 409,
   conflict: 409,
   /** ADR-0168: the review a form was opened in is no longer the one the task is in (it ended,
    * or a later review began, even with the same reviewer); nothing was recorded. Listed before
@@ -388,6 +394,9 @@ export const ERROR_CODES = {
   /** ADR-0231: what the routine would run changed since the preview being approved. Listed
    * before precondition_failed. */
   routine_preview_stale: 412,
+  /** ADR-0233 (22c): someone saved a successor since the head the person edited; nothing was
+   * saved. Listed before precondition_failed (see above). */
+  artifact_edit_head_changed: 412,
   precondition_failed: 412,
   payload_too_large: 413,
   idempotency_key_reuse: 422,
