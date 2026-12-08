@@ -618,7 +618,9 @@ async fn receipt(
         let mut ctx = scope(&app, &headers, None, "task.review").await?;
         let task = uuid_param("taskId", &key)?;
         let job = uuid_param("jobId", &job)?;
-        if decks::flow::is_deck(&mut ctx, &task, &job).await? {
+        // A deck receipt (it carries `observation`) for a job this caller cannot see is a 404, not a body error.
+        let deck_body = obj.as_ref().is_ok_and(|o| o.contains_key("observation"));
+        if deck_body || decks::flow::is_deck(&mut ctx, &task, &job).await? {
             return decks::flow::receipt(ctx, &task, &job, obj?).await;
         }
         let b: ReceiptIn = serde_json::from_value(Value::Object(obj?)).map_err(|e| {

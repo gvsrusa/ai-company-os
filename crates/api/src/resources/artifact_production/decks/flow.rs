@@ -955,6 +955,15 @@ pub(in crate::resources) async fn receipt(
     .fetch_optional(&mut *ctx.tx)
     .await?;
     let Some((company, output, sha, spec)) = found else {
+        let exists = sqlx::query("SELECT 1 FROM artifact_production_jobs WHERE tenant_id=$1::text::uuid AND id=$2::text::uuid AND task_id=$3::text::uuid")
+            .bind(&ctx.tenant)
+            .bind(job)
+            .bind(task)
+            .fetch_optional(&mut *ctx.tx)
+            .await?;
+        if exists.is_none() {
+            return Err(Problem::Missing);
+        }
         return Err(Problem::CodedConflict(
             "artifact_production_inactive",
             "No deck was produced by this job, so there is nothing for a reader to open.".into(),
