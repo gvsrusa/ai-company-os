@@ -384,6 +384,19 @@ async fn put(app: &App, company: &str, req: Request) -> Result<Response, Problem
         }
     })?;
     let defaults = stored(&mut ctx.tx, &company, agent, &ctx.user, project, false).await?;
+    // ADR-0240: a request naming a reviewed proposal must write exactly its change.
+    crate::resources::assistant_proposals::applied_defaults(
+        &mut ctx.tx,
+        req.headers(),
+        &ctx.user,
+        &company,
+        agent,
+        project,
+        &current,
+        &body,
+        &defaults,
+    )
+    .await?;
     let body = resolved(&mut ctx.tx, &company, agent, project, &employee, defaults).await?;
     ctx.tx.commit().await?;
     Ok(Entity(body).into_response())

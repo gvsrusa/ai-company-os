@@ -135,6 +135,14 @@ import {
   ResolvedPickerDefaults,
 } from './assistant-defaults.js';
 import {
+  AssistantProposal,
+  AssistantProposalCreate,
+  AssistantProposalReject,
+  AssistantProposalRefresh,
+  RoleplayCardPreview,
+  RoleplayCardPreviewCreate,
+} from './assistant-proposals.js';
+import {
   McpConfigIntakeOptIn,
   McpConfigIntakeOptInResult,
   McpConfigReceipt,
@@ -1041,6 +1049,12 @@ export const API_ROUTES = [
   ['post', '/v1/agents/:agentId/duplicates'],
   ['get', '/v1/companies/:companyId/assistant-defaults'],
   ['put', '/v1/companies/:companyId/assistant-defaults'],
+  // Cowork 05c (ADR-0240): contextual assistant proposals and roleplay card previews.
+  ['post', '/v1/companies/:companyId/assistant-proposals'],
+  ['get', '/v1/companies/:companyId/assistant-proposals/:proposalId'],
+  ['post', '/v1/companies/:companyId/assistant-proposals/:proposalId/reject'],
+  ['post', '/v1/companies/:companyId/assistant-proposals/:proposalId/refresh'],
+  ['post', '/v1/companies/:companyId/roleplay-card-previews'],
   // Cowork 06 (ADR-0223): versioned skills, their installation, assignment, exclusion and receipts.
   ['get', '/v1/companies/:companyId/skills'],
   ['get', '/v1/companies/:companyId/skills/:key'],
@@ -4480,6 +4494,31 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/companies/{companyId}/assistant-settings': {
         get: tenantGet({ companyId: Uuid }, AssistantSettingsList),
+      },
+      // Cowork 05c (ADR-0240): contextual proposals, applied only by each editor's writer.
+      '/v1/companies/{companyId}/assistant-proposals': {
+        post: tenantCreate({ companyId: Uuid }, AssistantProposalCreate, AssistantProposal),
+      },
+      '/v1/companies/{companyId}/assistant-proposals/{proposalId}': {
+        get: tenantGet({ companyId: Uuid, proposalId: Uuid }, AssistantProposal),
+      },
+      '/v1/companies/{companyId}/assistant-proposals/{proposalId}/reject': {
+        post: tenantPost(
+          { companyId: Uuid, proposalId: Uuid },
+          AssistantProposalReject,
+          AssistantProposal,
+        ),
+      },
+      '/v1/companies/{companyId}/assistant-proposals/{proposalId}/refresh': {
+        post: tenantPost(
+          { companyId: Uuid, proposalId: Uuid },
+          AssistantProposalRefresh,
+          AssistantProposal,
+          '201',
+        ),
+      },
+      '/v1/companies/{companyId}/roleplay-card-previews': {
+        post: tenantCreate({ companyId: Uuid }, RoleplayCardPreviewCreate, RoleplayCardPreview),
       },
       '/v1/companies/{companyId}/assistant-order': {
         put: op({

@@ -211,6 +211,18 @@ async fn patch(app: &App, id: &RequestId, agent: &str, req: Request) -> Result<R
     .execute(&mut *ctx.tx)
     .await?;
     let dto = one(&mut ctx.tx, &company, &agent).await?;
+    // ADR-0240: a request naming a reviewed proposal must write exactly its change.
+    crate::resources::assistant_proposals::applied_settings(
+        &mut ctx.tx,
+        req.headers(),
+        &ctx.user,
+        &company,
+        &agent,
+        revision,
+        &body,
+        &dto["revision"],
+    )
+    .await?;
     Change {
         tenant: &ctx.tenant,
         user: &ctx.user,
