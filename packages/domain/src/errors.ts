@@ -464,6 +464,20 @@ export const ERROR_CODES = {
   artifact_workbench_snapshot_mismatch: 409,
   /** ADR-0237 (14c): a pinned file is no longer qualified for the session's project. */
   session_turn_pin_unavailable: 409,
+  /** ADR-0242 (14d): the queued draft was sent, or its delivery is not settled yet. */
+  session_draft_not_editable: 409,
+  /** ADR-0242 (14d): the person's queue for the session holds its maximum of unsent drafts. */
+  session_draft_queue_full: 409,
+  /** ADR-0242 (14d): the named turn's backend has not declared the interjection protocol. */
+  session_interjection_unsupported: 409,
+  /** ADR-0242 (14d): the named turn has ended; the draft is retargeted explicitly. */
+  session_interjection_target_completed: 409,
+  /** ADR-0242 (14d): a backend acknowledged another payload than the one sent. */
+  session_interjection_digest_mismatch: 409,
+  /** ADR-0242 (14d): a backend acknowledged an interjection it never fetched. */
+  session_interjection_unfetched: 409,
+  /** ADR-0242 (14d): the interjection is already settled otherwise. */
+  session_interjection_decided: 409,
   /** ADR-0238 (23a): an input, employee, skill or task cannot be produced from now; nothing ran. */
   artifact_production_unavailable: 409,
   /** ADR-0238 (23a): the route the inputs or employee require has no qualified producer. */
@@ -492,6 +506,9 @@ export const ERROR_CODES = {
   /** ADR-0237 (14c): what the turn's command would do changed since its review. Listed before
    * precondition_failed. */
   session_turn_preview_stale: 412,
+  /** ADR-0242 (14d): the named turn is not the session's turn as the client saw it. Listed
+   * before precondition_failed. */
+  session_interjection_target_stale: 412,
   /** ADR-0238 (23a): what would be produced changed since the preview was reviewed. Listed
    * before precondition_failed. */
   artifact_production_preview_stale: 412,

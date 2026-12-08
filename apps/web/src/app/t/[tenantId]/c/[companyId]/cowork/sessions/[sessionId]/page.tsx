@@ -5,6 +5,7 @@ import { notFound, unstable_rethrow } from 'next/navigation';
 import {
   Company,
   CoworkSessionDetail,
+  DraftQueue,
   MemberList,
   Project,
   SESSION_TITLE_MAX,
@@ -37,6 +38,7 @@ import { SessionComposer, type ReferenceOption } from '../session-composer';
 import { TurnCard } from '../turn-card';
 import { TurnComposer } from '../turn-composer';
 import { SessionTools } from '../session-tools';
+import { DraftQueuePane } from '../draft-queue/draft-queue';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
 export const metadata: Metadata = { title: 'Cowork session' };
@@ -77,7 +79,7 @@ export default async function CoworkSessionPage({
   // A session of another company opened under this company's URL is not found here.
   if (session.companyId !== companyId) notFound();
   const p$ = `/v1/projects/${encodeURIComponent(session.project.id)}`;
-  const [history, project, tasks, turnAids, turns] = await Promise.all([
+  const [history, project, tasks, turnAids, turns, queue] = await Promise.all([
     // Cowork 14b: a search hit opens the window around its message, even far back in history.
     message && !older
       ? attempt(
@@ -103,6 +105,8 @@ export default async function CoworkSessionPage({
     // Cowork 14c: if turns cannot be read, only their section says so.
     api(TurnActions, `${s$}/turn-actions`, t),
     api(SessionTurnList, `${s$}/turns`, t),
+    // Cowork 14d: the caller's own draft queue; if it cannot be read, only its section says so.
+    api(DraftQueue, `${s$}/draft-queue`, t),
   ]);
   const cowork = `/t/${tenantId}/c/${companyId}/cowork`;
   const base = `${cowork}/sessions`;
@@ -334,6 +338,24 @@ export default async function CoworkSessionPage({
                 {turnAids.status === 403
                   ? 'Your role cannot start work from this session.'
                   : 'What you can run here could not be read. Reload to try again.'}
+              </p>
+            )}
+          </Section>
+          {/* Cowork 14d (ADR-0242): the caller's own queued drafts and interjections. */}
+          <Section id="draft-queue" title="Your queued drafts">
+            {queue.ok ? (
+              <DraftQueuePane
+                key={`${me.id}:${session.id}`}
+                tenantId={tenantId}
+                companyId={companyId}
+                sessionId={session.id}
+                initial={queue.data}
+                aids={turnAids.ok ? turnAids.data : null}
+                canWrite={canWrite}
+              />
+            ) : (
+              <p className="notice m-0" role="status">
+                Your queued drafts could not be read. Nothing changed; reload to try again.
               </p>
             )}
           </Section>

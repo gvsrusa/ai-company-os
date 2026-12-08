@@ -326,6 +326,18 @@ import {
   SessionMcpSelectionUpdate,
   SessionMcpSelectionView,
 } from './session-mcp-selection.js';
+import {
+  DraftQueue,
+  DraftQueueCreate,
+  DraftQueueOrder,
+  DraftQueueSubmit,
+  DraftQueueUpdate,
+  InterjectionCreate,
+  QueuedDraftResult,
+  RunInterjectionAcknowledge,
+  RunInterjectionAcknowledgement,
+  RunInterjectionList,
+} from './session-draft-queue.js';
 import { TeamBoard, TeamBoardQuery } from './team-board.js';
 import {
   BrowserSession,
@@ -1431,6 +1443,17 @@ export const API_ROUTES = [
   ['put', '/v1/cowork-sessions/:sessionId/mcp-selection/:agentId'],
   ['get', '/v1/cowork-sessions/:sessionId/mcp-cleanup'],
   ['post', '/v1/cowork-sessions/:sessionId/mcp-cleanup'],
+  // Cowork 14d (ADR-0242): personal draft queue, queued sends and targeted interjection.
+  ['get', '/v1/cowork-sessions/:sessionId/draft-queue'],
+  ['post', '/v1/cowork-sessions/:sessionId/draft-queue'],
+  ['delete', '/v1/cowork-sessions/:sessionId/draft-queue'],
+  ['put', '/v1/cowork-sessions/:sessionId/draft-queue/order'],
+  ['patch', '/v1/cowork-sessions/:sessionId/draft-queue/:draftId'],
+  ['delete', '/v1/cowork-sessions/:sessionId/draft-queue/:draftId'],
+  ['post', '/v1/cowork-sessions/:sessionId/draft-queue/:draftId/submit'],
+  ['post', '/v1/cowork-sessions/:sessionId/turns/:turnId/interjections'],
+  ['get', '/v1/agent-runs/:runId/interjections'],
+  ['post', '/v1/agent-runs/:runId/interjections/:interjectionId/acknowledgement'],
   // ADR-0204: the company's runs that executed one runtime component (for an operator's retirement).
   ['get', '/v1/companies/:companyId/runtime-exposure'],
   ['post', '/v1/companies/:companyId/changes/reviews'],
@@ -3751,6 +3774,145 @@ export function buildOpenApi(): OpenApiDocument {
             ...errors,
           },
         }),
+      },
+      // Cowork 14d (ADR-0242): personal draft queue, queued sends and targeted interjection.
+      '/v1/cowork-sessions/{sessionId}/draft-queue': {
+        get: tenantGet({ sessionId: Uuid }, DraftQueue),
+        post: op({
+          requestParams: { path: z.object({ sessionId: Uuid }), header: tenantHeader },
+          requestBody: json(DraftQueueCreate),
+          responses: {
+            '201': { description: 'Queued', headers: etag, ...json(QueuedDraftResult) },
+            '200': {
+              description: 'The draft this client send ID created',
+              ...json(QueuedDraftResult),
+            },
+            ...errors,
+            '409': problem(
+              'The queue is full, or the named turn ended or takes no interjections; nothing was added',
+            ),
+            '412': problem('The queue or the named turn changed; nothing was added'),
+            '422': problem('The client send ID was used for another draft'),
+          },
+        }),
+        delete: op({
+          requestParams: {
+            path: z.object({ sessionId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          responses: {
+            '200': { description: 'Unsent drafts removed', headers: etag, ...json(DraftQueue) },
+            ...errors,
+            '412': problem('The queue changed; nothing was removed'),
+          },
+        }),
+      },
+      '/v1/cowork-sessions/{sessionId}/draft-queue/order': {
+        put: op({
+          requestParams: { path: z.object({ sessionId: Uuid }), header: tenantHeader },
+          requestBody: json(DraftQueueOrder),
+          responses: {
+            '200': { description: 'Reordered', headers: etag, ...json(DraftQueue) },
+            ...errors,
+            '412': problem('The queue changed in another tab; its order did not change'),
+          },
+        }),
+      },
+      '/v1/cowork-sessions/{sessionId}/draft-queue/{draftId}': {
+        patch: op({
+          requestParams: {
+            path: z.object({ sessionId: Uuid, draftId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(DraftQueueUpdate),
+          responses: {
+            '200': { description: 'Edited and queued', headers: etag, ...json(QueuedDraftResult) },
+            ...errors,
+            '409': problem('Already sent or not settled (`session_draft_not_editable`)'),
+            '412': problem('The draft or the named turn changed'),
+            '428': problem('If-Match required'),
+          },
+        }),
+        delete: op({
+          requestParams: {
+            path: z.object({ sessionId: Uuid, draftId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          responses: {
+            '204': { description: 'Removed' },
+            ...errors,
+            '409': problem('In flight or not settled (`session_draft_not_editable`)'),
+            '412': problem('The draft changed'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/cowork-sessions/{sessionId}/draft-queue/{draftId}/submit': {
+        post: op({
+          requestParams: {
+            path: z.object({ sessionId: Uuid, draftId: Uuid }),
+            header: tenantHeader,
+          },
+          requestBody: json(DraftQueueSubmit),
+          responses: {
+            '201': { description: 'Claimed; its receipt committed', ...json(QueuedDraftResult) },
+            '200': {
+              description: 'Already claimed (the same receipt)',
+              ...json(QueuedDraftResult),
+            },
+            ...errors,
+            '409': problem('The start was refused, or the turn ended or takes no interjections'),
+            '412': problem(
+              'The draft, the session or the reviewed effect changed; nothing was sent',
+            ),
+            '422': problem('The send ID was used for another message or request'),
+          },
+        }),
+      },
+      '/v1/cowork-sessions/{sessionId}/turns/{turnId}/interjections': {
+        post: op({
+          requestParams: {
+            path: z.object({ sessionId: Uuid, turnId: Uuid }),
+            header: tenantHeader,
+          },
+          requestBody: json(InterjectionCreate),
+          responses: {
+            '201': { description: 'Submitted to this turn', ...json(QueuedDraftResult) },
+            '200': {
+              description: 'The interjection this send ID created',
+              ...json(QueuedDraftResult),
+            },
+            ...errors,
+            '409': problem('The turn ended or takes no interjections; nothing was sent'),
+            '412': problem("The turn is not this session's turn as you saw it"),
+            '422': problem('The client send ID was used for another draft'),
+          },
+        }),
+      },
+      '/v1/agent-runs/{runId}/interjections': {
+        get: {
+          // The turn's backend: the run's signed envelope.
+          security: [{ bearer: [] }],
+          requestParams: { path: z.object({ runId: Uuid }) },
+          responses: {
+            '200': { description: "Submitted to this run's turn", ...json(RunInterjectionList) },
+            '401': problem('No valid run envelope for this run'),
+          },
+        },
+      },
+      '/v1/agent-runs/{runId}/interjections/{interjectionId}/acknowledgement': {
+        post: {
+          security: [{ bearer: [] }],
+          requestParams: { path: z.object({ runId: Uuid, interjectionId: Uuid }) },
+          requestBody: json(RunInterjectionAcknowledge),
+          responses: {
+            '200': { description: 'Settled', ...json(RunInterjectionAcknowledgement) },
+            '400': problem('Validation failed'),
+            '401': problem('No valid run envelope for this run'),
+            '404': errors['404'],
+            '409': problem('Another digest, never fetched, or already settled otherwise'),
+          },
+        },
       },
       '/v1/companies/{companyId}/runtime-exposure': {
         get: tenantGet({ companyId: Uuid }, RuntimeExposure, RuntimeExposureQuery),

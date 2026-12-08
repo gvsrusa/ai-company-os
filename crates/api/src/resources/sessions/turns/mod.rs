@@ -18,7 +18,7 @@
 //!
 //! Frozen for 07d: [`TurnIdentity`] (session, turn, run and effective-tool revision) and the
 //! stream cursor scope [`cursor_scope`].
-mod compose;
+pub(super) mod compose;
 mod read;
 
 use super::records::{self, iso, parse};
