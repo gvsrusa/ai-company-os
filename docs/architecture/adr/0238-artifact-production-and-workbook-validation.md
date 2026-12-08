@@ -152,3 +152,42 @@ part 2 (ADR-0245) already admits format `docx`, output roles `document`/`form`, 
   LibreOffice qualification was not run for this slice.
 - Word outputs are served only through the job's download route (and the BFF), never the raw
   artifact route.
+
+## Addendum: editable presentation decks (Cowork 23d, 2026-12-08)
+
+No new migration: 0239 part 2 (ADR-0245) already admits format `pptx`, output role `deck`,
+artifact kind `deck`, output `ordinal`/`output_key`/`losses` and receipt
+`operation`/`observation`/`losses`.
+
+- **Request.** A deck request is the 23a request with a `deck` member (profile `presentation`,
+  `pitch`, `morph` or `morph_3d`; ordered slides with title, bullets, named shapes, an optional
+  native chart or pinned image, a requested Morph transition and a source input). Previewed,
+  digest-bound and confirmed under an Idempotency-Key exactly as a workbook; the job's `spec` holds
+  the deck and its attempts run under the shared lease and fence (`decks/flow.rs`).
+- **Producer** (`decks/producer.rs`) writes PresentationML with the already-pinned `zip` crate at a
+  fixed timestamp, so identical inputs give identical bytes. Text is editable text boxes; shapes
+  are named `!!<key>` (the PowerPoint Morph pairing convention); charts are native chart parts with
+  an embedded workbook written by the already-pinned `rust_xlsxwriter`; each input's digest is
+  recorded in `docProps/custom.xml`.
+- **Validator** (`decks/validator.rs`) is independent of the producer: its own bounded archive
+  reading (refusing macros, binary/ActiveX parts and external relationships) and the validator-side
+  XML scanner of 23a. It checks package, slide order, slide text, editable objects, charts (values
+  from the embedded workbook), media, source links, pitch section order and transitions against
+  values expected from the request and pinned input bytes only.
+- **Features are qualified one by one** and shown so before anything runs:
+  - `editable_deck`, `pitch_order`: qualified (validator plus an `edit_reopen` reader receipt).
+  - `morph`: `structure_only`. The transition is written as `p159:morph` inside
+    `mc:AlternateContent` with a fade fallback and validated structurally. Its playback is
+    recorded only by an `open_render` receipt naming the reader that played it; until then it is
+    "not run". A receipt that reopens the deck with the Morph flattened fails.
+  - `model3d`: unsupported. No 3D media type can be pinned as an artifact and no 3D-capable reader
+    exists here, so a `morph_3d` profile or a slide `model3d` is refused before queueing (409
+    `artifact_production_route_unqualified`).
+- **Independently accepted** requires a passed `edit_reopen` receipt for the delivered digest and,
+  when Morph was requested, a passed `open_render` receipt too. Any loss the reader states fails
+  the receipt. `scripts/independent-deck-reader.py` (Python standard library only) is a
+  standards-based reader, not PowerPoint: it cannot play Morph. PowerPoint, Keynote and
+  LibreOffice qualification was not run for this slice.
+- Decks are served only through the job's download route (and the BFF), never the raw artifact
+  route. Receipt dispatch: a deck receipt is recognised by its observation (`slideOrder` or
+  `presentationMode`) ahead of the Word and image receipt hooks.

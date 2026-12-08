@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DeckProduction } from './deck-production.js';
 import { Timestamp, Uuid } from './common.js';
 import { ConversionProduction } from './conversion-production.js';
 import {
@@ -460,6 +461,7 @@ export const ProductionJob = z.union([
   ArtifactProduction,
   ImageProduction,
   WordProduction,
+  DeckProduction,
   ConversionProduction,
 ]);
 export const ProductionJobList = z.object({ items: z.array(ProductionJob) }).strict();

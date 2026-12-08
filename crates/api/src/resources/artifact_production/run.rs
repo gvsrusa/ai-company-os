@@ -27,6 +27,9 @@ pub(super) struct Leased {
 /// Run the next attempt of `job` if it is waiting for a worker; false when it is not.
 pub(super) async fn attempt(app: &App, headers: &HeaderMap, task: &str, job: &str) -> Result<bool, Problem> {
     if super::word::run::owns(app, headers, task, job).await? { return super::word::run::attempt(app, headers, task, job).await; }
+    if let Some(ran) = super::decks::flow::attempt_if_deck(app, headers, task, job).await? {
+        return Ok(ran);
+    }
     let Some(l) = lease(app, headers, task, job).await? else {
         return Ok(false);
     };
@@ -55,7 +58,7 @@ pub(super) async fn attempt(app: &App, headers: &HeaderMap, task: &str, job: &st
     Ok(true)
 }
 
-async fn lease(app: &App, headers: &HeaderMap, task: &str, job: &str) -> Result<Option<Leased>, Problem> {
+pub(super) async fn lease(app: &App, headers: &HeaderMap, task: &str, job: &str) -> Result<Option<Leased>, Problem> {
     let mut ctx = scope(app, headers, None, "task.write").await?;
     let row: Option<(String, String, i32, bool, String, String, i32)> = sqlx::query_as(
         "SELECT company_id::text,state,attempt,coalesce(state='leased' AND lease_expires_at<now(),false),spec::text,limits::text,

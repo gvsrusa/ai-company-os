@@ -54,6 +54,7 @@ export * from './artifact-production.js';
 export * from './image-production.js';
 export * from './conversion-production.js';
 export * from './word-production.js';
+export * from './deck-production.js';
 export * from './artifact-edits.js';
 export * from './artifact-workbench.js';
 export * from './file-start.js';

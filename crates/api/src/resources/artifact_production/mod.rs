@@ -9,6 +9,7 @@
 //! separately; a validated workbook is offered through the existing evidence review as task
 //! evidence. Reads of a job and its bytes go through the task, never the raw artifact route.
 pub(in crate::resources) mod conversion;
+pub(in crate::resources) mod decks;
 pub(in crate::resources) mod image;
 pub(in crate::resources) mod request;
 pub(in crate::resources) mod run;
@@ -77,6 +78,9 @@ pub(super) async fn job_dto(ctx: &mut TenantScope, task: &str, job: &str) -> Res
     }
     if let Some(dto) = conversion::job_dto(ctx, task, job).await? {
         return Ok(dto);
+    }
+    if let Some(deck) = decks::flow::dto(ctx, task, job).await? {
+        return Ok(deck);
     }
     let row = sqlx::query(concat!(
         "SELECT j.id::text,j.task_id::text,j.task_version,j.criterion_position,j.criterion,j.format,
@@ -270,7 +274,11 @@ async fn preview(
         }
         let mut ctx = scope(&app, &headers, None, "task.write").await?;
         let task = uuid_param("taskId", &key)?;
-        let r = parse_body(&obj?, false)?;
+        let obj = obj?;
+        if obj.contains_key("deck") {
+            return decks::flow::preview(ctx, &task, &obj).await;
+        }
+        let r = parse_body(&obj, false)?;
         let p = plan(&mut ctx, &task, &r).await?;
         ctx.tx.commit().await?;
         let mut dto = p.preview;
@@ -320,8 +328,12 @@ async fn confirm(
         }
         let mut ctx = scope(&app, &headers, None, "task.write").await?;
         let task = uuid_param("taskId", &key)?;
+        let obj = obj?;
+        if obj.contains_key("deck") {
+            return decks::flow::confirm(&app, &headers, ctx, &task, &obj).await;
+        }
         let idem = idempotency_key(&headers)?;
-        let r = parse_body(&obj?, true)?;
+        let r = parse_body(&obj, true)?;
         let canonical = serde_json::to_string(&r).map_err(|_| Problem::Internal)?;
         let request_sha = digest(format!("{task}\n{canonical}").as_bytes());
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('artifact_production:' || $1 || ':' || $2, 0))")
@@ -519,7 +531,7 @@ async fn download(
         let mut ctx = scope(&app, &headers, None, "project.read").await?;
         let task = uuid_param("taskId", &key)?;
         let job = uuid_param("jobId", &job)?;
-        if !matches!(role.as_str(), "workbook" | "csv") {
+        if !matches!(role.as_str(), "workbook" | "csv" | "deck") {
             return Err(Problem::Missing);
         }
         let row: Option<(String, String, Vec<u8>)> = sqlx::query_as(
@@ -560,6 +572,8 @@ async fn download(
         let short = &job[..8];
         let (ty, name) = if mime == XLSX_MIME {
             (XLSX_MIME, format!("workbook-{short}.xlsx"))
+        } else if mime == decks::PPTX_MIME {
+            (decks::PPTX_MIME, format!("deck-{short}.pptx"))
         } else {
             (CSV_MIME, format!("workbook-{short}-summary.csv"))
         };
@@ -621,14 +635,19 @@ async fn receipt(
             Err(e) => return e.response(&id),
         }
     }
-    if word::handlers::claims_receipt(&obj) { return word::handlers::receipt(app, &id, key, job, headers, obj).await; }
-    if image::receipt_requested(&obj) {
+    // A deck receipt (23d) shares Word's body shape; its observation names slides or presentation mode.
+    let deck_body = decks::flow::claims_receipt(&obj);
+    if !deck_body && word::handlers::claims_receipt(&obj) { return word::handlers::receipt(app, &id, key, job, headers, obj).await; }
+    if !deck_body && image::receipt_requested(&obj) {
         return image::receipt(app, id, key, job, headers, obj).await;
     }
     let result = async {
         let mut ctx = scope(&app, &headers, None, "task.review").await?;
         let task = uuid_param("taskId", &key)?;
         let job = uuid_param("jobId", &job)?;
+        if deck_body || decks::flow::is_deck(&mut ctx, &task, &job).await? {
+            return decks::flow::receipt(ctx, &task, &job, obj?).await;
+        }
         let b: ReceiptIn = serde_json::from_value(Value::Object(obj?)).map_err(|e| {
             Problem::InvalidInput("Request validation failed", json!([crate::tenants::issue("(body)", &e.to_string())]))
         })?;

@@ -15,6 +15,7 @@ import { ArtifactProductionPanel } from '@/components/artifact-production';
 import { ImageProductionPanel } from '@/components/production/image/image-production-panel';
 import { ConversionPanel } from '@/components/production/conversion/conversion-panel';
 import { WordProductionPanel } from '@/components/production/word/word-production';
+import { DeckProductionPanel } from '@/components/production/decks/deck-production-panel';
 import { api } from '@/server/api';
 
 type Projection = z.infer<typeof CriterionEvidence>;
@@ -317,6 +318,21 @@ export async function CriterionEvidenceReader({
                   taskVersion={address.taskVersion}
                   evidenceId={p.evidence.evidenceId}
                   text={p.preview.text ?? ''}
+                />
+              )}
+            {/* Cowork 23d: an editable deck drawn from this evidence (an image can be placed). */}
+            {p.evidence &&
+              address.kind === 'live' &&
+              (p.source.kind === 'artifact' || p.source.kind === 'run_file') &&
+              (p.preview.disposition === 'text' || p.preview.disposition === 'png') && (
+                <DeckProductionPanel
+                  tenantId={tenantId}
+                  taskId={taskId}
+                  position={position}
+                  criterion={criterion}
+                  taskVersion={address.taskVersion}
+                  evidenceId={p.evidence.evidenceId}
+                  image={p.preview.disposition === 'png'}
                 />
               )}
             {/* Cowork 23e: Markdown (text) or PDF evidence converted by a qualified profile. */}

@@ -106,6 +106,12 @@ import {
   ArtifactProductionRequest,
 } from './artifact-production.js';
 import {
+  DeckProductionConfirm,
+  DeckProductionPreview,
+  DeckProductionRequest,
+  DeckReaderReceiptCreate,
+} from './deck-production.js';
+import {
   ImageProductionConfirm,
   ImageProductionOperations,
   ImageProductionPreview,
@@ -7390,12 +7396,14 @@ export function buildOpenApi(): OpenApiDocument {
             ArtifactProductionRequest,
             ImageProductionRequest,
             WordProductionRequest,
+            DeckProductionRequest,
             ConversionProductionRequest,
           ]),
           z.union([
             ArtifactProductionPreview,
             ImageProductionPreview,
             WordProductionPreview,
+            DeckProductionPreview,
             ConversionProductionPreview,
           ]),
         ),
@@ -7417,6 +7425,7 @@ export function buildOpenApi(): OpenApiDocument {
                   ArtifactProductionConfirm,
                   ImageProductionConfirm,
                   WordProductionConfirm,
+                  DeckProductionConfirm,
                   ConversionProductionConfirm,
                 ]),
               },
@@ -7466,7 +7475,7 @@ export function buildOpenApi(): OpenApiDocument {
             path: z.object({
               taskId: Uuid,
               jobId: Uuid,
-              role: z.enum(['workbook', 'csv', 'document', 'form', 'pdf', 'markdown']),
+              role: z.enum(['workbook', 'csv', 'document', 'form', 'deck', 'pdf', 'markdown']),
             }),
             header: tenantHeader,
           },
@@ -7479,6 +7488,9 @@ export function buildOpenApi(): OpenApiDocument {
                 },
                 'text/csv': { schema: { type: 'string' } },
                 'application/vnd.openxmlformats-officedocument.wordprocessingml.document': {
+                  schema: { type: 'string', format: 'binary' },
+                },
+                'application/vnd.openxmlformats-officedocument.presentationml.presentation': {
                   schema: { type: 'string', format: 'binary' },
                 },
                 'application/pdf': { schema: { type: 'string', format: 'binary' } },
@@ -7496,6 +7508,7 @@ export function buildOpenApi(): OpenApiDocument {
             ArtifactProductionReaderReceiptCreate,
             ImageReaderReceiptCreate,
             WordReaderReceiptCreate,
+            DeckReaderReceiptCreate,
             ConversionReaderReceiptCreate,
           ]),
           ProductionJob,

@@ -8,12 +8,14 @@ const MAX_BYTES = 5_242_880;
 const TYPES = {
   workbook: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   csv: 'text/csv; charset=utf-8',
+  deck: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   pdf: 'application/pdf',
   markdown: 'text/markdown; charset=utf-8',
 } as const;
-const FILENAMES = {
+const NAMES = {
   workbook: 'workbook.xlsx',
   csv: 'summary.csv',
+  deck: 'deck.pptx',
   pdf: 'converted.pdf',
   markdown: 'converted.md',
 } as const;
@@ -24,10 +26,10 @@ const HEADERS = {
 };
 
 /**
- * Cowork 23a (ADR-0238): a produced workbook or CSV, through the BFF, always as an attachment. The
+ * Cowork 23a/23d (ADR-0238): a produced workbook, CSV, deck, PDF or Markdown file, through the BFF, always as an attachment. The
  * API rechecks the job, the caller's access to every input and the stored digest; the BFF checks
- * the type, the bound and the digest the API stated (ETag) again. Workbook outputs are never served by
- * the raw artifact route.
+ * the type, the bound and the digest the API stated (ETag) again. These outputs are never served by the
+ * raw artifact route.
  */
 export async function GET(
   _req: Request,
@@ -58,14 +60,15 @@ export async function GET(
   const actual = `sha256:${createHash('sha256').update(body).digest('hex')}`;
   if (body.length === 0 || body.length > MAX_BYTES || (stated && stated !== actual))
     return notFound();
-  if (role === 'workbook' && !(body[0] === 0x50 && body[1] === 0x4b)) return notFound();
+  if ((role === 'workbook' || role === 'deck') && !(body[0] === 0x50 && body[1] === 0x4b))
+    return notFound();
   if (role === 'pdf' && Buffer.from(body.subarray(0, 5)).toString('latin1') !== '%PDF-')
     return notFound();
   return new NextResponse(body, {
     headers: {
       ...HEADERS,
       'Content-Type': TYPES[role as keyof typeof TYPES],
-      'Content-Disposition': `attachment; filename="${FILENAMES[role as keyof typeof TYPES]}"`,
+      'Content-Disposition': `attachment; filename="${NAMES[role as keyof typeof TYPES]}"`,
     },
   });
 }

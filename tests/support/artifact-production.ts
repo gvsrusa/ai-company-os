@@ -104,7 +104,7 @@ export function download(
   who: ApiClient,
   task: string,
   job: string,
-  role: 'workbook' | 'csv',
+  role: 'workbook' | 'csv' | 'deck',
 ) {
   return who
     .get(`${base(task)}/${job}/outputs/${role}`, w.h)
