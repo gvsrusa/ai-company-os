@@ -35,7 +35,7 @@ async fn now(tx: &mut Tx) -> Result<DateTime<Utc>, Problem> {
         .await?)
 }
 
-fn owner_required() -> Problem {
+pub(in crate::resources::routines) fn owner_required() -> Problem {
     refused(
         StatusCode::FORBIDDEN,
         "routine_owner_required",
@@ -47,7 +47,7 @@ fn conflict(detail: &str) -> Problem {
     Problem::CodedConflict("routine_authority_conflict", detail.to_owned(), None)
 }
 
-fn blocked(p: &Value) -> Problem {
+pub(in crate::resources::routines) fn blocked(p: &Value) -> Problem {
     let why: Vec<&str> = p["blockers"]
         .as_array()
         .into_iter()
@@ -112,7 +112,7 @@ async fn approved(
 }
 
 /// Insert one approved revision written by the caller.
-async fn insert_revision(
+pub(in crate::resources::routines) async fn insert_revision(
     ctx: &mut TenantScope,
     company: &str,
     routine: &str,
@@ -376,7 +376,7 @@ fn version_check(headers: &HeaderMap, c: &Current) -> Result<(), Problem> {
     Ok(())
 }
 
-fn forbidden() -> Problem {
+pub(in crate::resources::routines) fn forbidden() -> Problem {
     refused(
         StatusCode::FORBIDDEN,
         "routine_cancel_forbidden",

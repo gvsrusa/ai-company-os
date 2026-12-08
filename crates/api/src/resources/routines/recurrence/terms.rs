@@ -17,13 +17,13 @@ use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 use serde_json::{Map, Value, json};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum When {
+pub(in crate::resources::routines) enum When {
     Cron(String),
     Interval { seconds: i64, anchor: NaiveDateTime },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Context {
+pub(in crate::resources::routines) enum Context {
     Fresh,
     Continuing {
         session: String,
@@ -33,7 +33,7 @@ pub(super) enum Context {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Terms {
+pub(in crate::resources::routines) struct Terms {
     pub project: String,
     pub agent: String,
     pub title: String,
@@ -77,7 +77,10 @@ fn micros(obj: &Map<String, Value>, k: &str, max: i64, errors: &mut Vec<Value>) 
 }
 
 /// The terms as submitted (`extra` names further keys the caller accepts, e.g. the basis).
-pub(super) fn parse(obj: &Map<String, Value>, extra: &[&str]) -> Result<Terms, Vec<Value>> {
+pub(in crate::resources::routines) fn parse(
+    obj: &Map<String, Value>,
+    extra: &[&str],
+) -> Result<Terms, Vec<Value>> {
     let mut errors = Vec::new();
     let uuid = |k: &str, errors: &mut Vec<Value>| match obj.get(k).and_then(Value::as_str) {
         Some(s) if valid_dto_uuid(s) => s.to_ascii_lowercase(),
@@ -261,7 +264,7 @@ pub(super) fn parse(obj: &Map<String, Value>, extra: &[&str]) -> Result<Terms, V
 
 impl Terms {
     /// The terms as the API shows and stores them (normalized).
-    pub(super) fn json(&self) -> Value {
+    pub(in crate::resources::routines) fn json(&self) -> Value {
         json!({
             "projectId": self.project, "agentId": self.agent, "title": self.title,
             "instruction": self.instruction, "schedule": self.when_json(), "timeZone": self.zone,
@@ -348,7 +351,7 @@ async fn known_zone(tx: &mut Tx, zone: &str) -> Result<(), Problem> {
 }
 
 /// The current revision of the conversation `user` may still read in the project, or None.
-pub(super) async fn session_revision(
+pub(in crate::resources::routines) async fn session_revision(
     tx: &mut Tx,
     session: &str,
     project: &str,
@@ -364,7 +367,7 @@ pub(super) async fn session_revision(
     .await?)
 }
 
-pub(super) struct Preview {
+pub(in crate::resources::routines) struct Preview {
     pub dto: Value,
     pub schedule: Schedule,
     pub blocked: bool,
@@ -373,7 +376,7 @@ pub(super) struct Preview {
 /// What would run, as the sponsor sees it before approving: every term, the upcoming instants in
 /// local time and UTC, how the zone's DST changes treat them before the end, the context, the
 /// caps against the company's authorization, and blockers. Nothing is written.
-pub(super) async fn preview(
+pub(in crate::resources::routines) async fn preview(
     tx: &mut Tx,
     company: &str,
     user: &str,
@@ -521,7 +524,7 @@ pub(super) async fn preview(
 }
 
 /// `sha256:` of the canonical JSON of everything the preview shows.
-pub(super) fn digest(preview: &Value) -> String {
+pub(in crate::resources::routines) fn digest(preview: &Value) -> String {
     let canonical = aicos_js_json::stringify::canonical(&json!(["recurring-routine v1", preview]));
     format!(
         "sha256:{}",
@@ -533,7 +536,7 @@ pub(super) fn digest(preview: &Value) -> String {
 }
 
 /// The refusal for an approval whose preview no longer matches.
-pub(super) fn stale() -> Problem {
+pub(in crate::resources::routines) fn stale() -> Problem {
     refused(
         StatusCode::PRECONDITION_FAILED,
         "routine_preview_stale",

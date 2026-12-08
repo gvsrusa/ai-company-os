@@ -57,6 +57,9 @@ export const ERROR_CODES = {
   /** ADR-0231: only the sponsor, an owner or an admin cancels a routine. Listed before
    * forbidden. */
   routine_cancel_forbidden: 403,
+  /** ADR-0231 addendum 2 (19c): only the sponsor, an owner or an admin runs a routine now. Listed
+   * before forbidden. */
+  routine_run_now_forbidden: 403,
   /** ADR-0227 (13b): the address is outside the browser session's approved destinations, or is
    * not a public http(s) address. Nothing was sent. Listed before forbidden. */
   browser_destination_denied: 403,
@@ -649,6 +652,9 @@ export const ERROR_CODES = {
   /** ADR-0231: what the routine would run changed since the preview being approved. Listed
    * before precondition_failed. */
   routine_preview_stale: 412,
+  /** ADR-0231 addendum 2 (19c): the routine's terms revision changed since it was shown. Listed
+   * before precondition_failed. */
+  routine_terms_changed: 412,
   /** ADR-0233 (22c): someone saved a successor since the head the person edited; nothing was
    * saved. Listed before precondition_failed (see above). */
   artifact_edit_head_changed: 412,

@@ -1,7 +1,7 @@
 # ADR-0231: Recurring authority and spend
 
-- **Status:** Accepted (19a: one-shot routines with fresh context; recurrence (19b), presets and
-  Run now (19c), continuing or pinned context not yet offered)
+- **Status:** Accepted (19a: one-shot routines with fresh context; addendum: recurrence (19b);
+  addendum 2: presets, routines from history and Run now (19c))
 - **Date:** 2026-12-08
 - **Owner:** database (0216), api (`routines/oneshot`), contracts (`oneshot-routines.ts`), web
   (company › More sections › Routines)
@@ -131,3 +131,71 @@ the disposition ("what happened when it was due"), and the two must not be blend
   recorded revision is its boundary. Private file context still waits for qualified 09 delivery.
 - Revisions name the conversation by id without a foreign key, so session purge is not blocked.
 - 19c (presets and Run now) consumes the revision and the occurrence ledger.
+
+## Addendum 2 (Cowork 19c): presets, routines from history, Run now and the ledger
+
+- **Date:** 2026-12-08
+- **Owner:** database (0242), api (`routines/presets`), contracts (`routine-presets.ts`), web
+  (conversation › Routines)
+- **Builds on:** this ADR's 19b addendum, ADR-0223 (06c's selection and redaction contract),
+  session history (14b)
+- **Source:** docs/design/cowork/BATCH6.md §19c, DECISIONS.md Batch 6 reservations (0242 / extend 0231)
+
+### Context
+
+A person wants several routines on one conversation, a quick way to write common schedules, a way
+to turn what was said in the conversation into a routine's instruction, and a way to run one
+approved routine once now — without the manual run changing the schedule or escaping the caps
+the scheduler enforces.
+
+### Decision
+
+1. **Presets are product content that yields a cron expression.** Catalog revision 1 offers
+   `hourly` (minute), `daily` and `weekdays` (time), `weekly` (weekday, time) and `custom`
+   (expression). The expression is what 19b previews, approves and stores; a different catalog
+   revision is refused. "Manual only" is not offered: 19b's schedule requires at least one instant
+   before the end of authority, and every recurring routine can be run now.
+2. **Routines of a conversation.** `POST S/routine-drafts/preview` turns a preset and,
+   optionally, selected messages with redactions (resolved under the caller's own access, as 06c)
+   into 19b terms for the conversation's project; continuing context reads that conversation. The
+   preview is 19b's plus the conversation, preset and message references (with excerpts), and its
+   basis covers all of it. `POST S/routine-drafts` re-runs it as the approver and requires that
+   basis (`routine_preview_stale`). With no instruction, the redacted passages seed it. Revision,
+   pause, resume and cancel stay 19b's routes.
+3. **Provenance is written once.** `routines` records the conversation id (no foreign key, as
+   continuing context), source kind, preset id, revision and parameters, and for history the
+   ordered message references (id, sequence, content digest, redactions — never text) with the
+   digest of the reviewed source. A guard refuses any change. A restrictive insert policy admits a
+   conversation id only when `auth.routine_session_revision` says the creator can read it in the
+   routine's project. A conversation may hold many routines, each independently revisioned.
+4. **Run now is one manual occurrence decided like a scheduled one.** The requester (sponsor,
+   owner or admin; `routine_run_now_forbidden` otherwise; an owner for paid terms) names the terms
+   revision they saw (`routine_terms_changed` if it moved) and an Idempotency-Key. The tenant's
+   service principal then, under the routine row lock the scheduler takes, rechecks the requester
+   and applies the scheduler's checks in order — fleet stop (refused, nothing recorded), sponsor
+   still active and an owner for paid caps, continuing conversation still readable by the sponsor,
+   cumulative cap left — and either starts the task and run through the scheduler's start path
+   (`fired`) or records `denied` with why. The occurrence is inserted already decided with
+   `origin = 'manual'`, the requester, the key and the request digest; it is never `scheduled`,
+   so the one waiting occurrence, the lease and the cursor are untouched and the next trigger does
+   not move. `(routine, request_key)` is unique: the same key and body replays the occurrence
+   (200), another body is `idempotency_key_reuse`. Admission applies `routine_spend_bound` to the
+   manual run like any other, so manual and scheduled work share one cap ledger and the company's
+   $1 per occurrence and $10 per rolling 24 h still apply.
+5. **Origins.** Each ledger entry is `scheduled`, `catch_up` (a scheduled occurrence fired late as
+   its window's one catch-up) or `manual`. 0216's `(routine, revision, due_at)` uniqueness is
+   unchanged: a manual occurrence is due at the clock time of its request, and its request key
+   is unique per routine as well.
+   `GET /v1/recurring-routines/{id}/occurrences` pages the ledger (newest first, cursor = an
+   occurrence of that routine, else `invalid_cursor`); `GET S/routines` lists the conversation's
+   routines with provenance, remaining cumulative bound and what the viewer may do.
+
+### Consequences
+
+- A lost Run now response is recovered by retrying with the same key; an undelivered dispatch
+  after commit is recovered by the dispatch job, as for scheduled runs.
+- Two concurrent Run now requests, or one racing a scheduled tick, serialize on the routine row;
+  each fires only after the same checks, and admission bounds paid spend by what the cumulative cap
+  has left, so the cap is not exceeded.
+- The worker still records the continuing-context boundary without loading those messages (19b);
+  history-derived routines carry the reviewed excerpt only in the instruction the person approved.

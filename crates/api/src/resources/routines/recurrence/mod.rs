@@ -16,17 +16,18 @@
 //! - `POST …/cancel` (If-Match): end the authority (or reject a draft).
 //! - `POST /v1/agent-runs/{run_id}/routine-proposals` (run envelope): an agent proposes a draft.
 //! - `decide`: the shared `fire-routines` pass hands each recurring occurrence here.
-mod cron;
+pub(in crate::resources::routines) mod cron;
 mod fire;
 mod propose;
 mod read;
-mod schedule;
-mod terms;
-mod write;
-pub(in crate::resources::routines) use fire::decide;
+pub(in crate::resources::routines) mod schedule;
+pub(in crate::resources::routines) mod terms;
+pub(in crate::resources::routines) mod write;
+pub(in crate::resources::routines) use fire::{decide, refusal};
 
 /// One revision's terms and approval (uuids as text), by routine and revision number.
-const REVISION: &str = "SELECT instruction, schedule_kind, cron, interval_seconds, anchor_local,
+pub(in crate::resources::routines) const REVISION: &str =
+    "SELECT instruction, schedule_kind, cron, interval_seconds, anchor_local,
        anchor_at, anchor_offset_seconds, time_zone, fold, ends_at, missed_trigger, context_kind,
        context_session_id::text AS context_session_id, context_boundary, context_pinned_revision,
        occurrence_cap_micros, cumulative_cap_micros, created_by::text AS created_by,
@@ -152,7 +153,7 @@ const ROUTINES: &str = concat!(
  ORDER BY r.created_at DESC, r.id DESC LIMIT $3"
 );
 
-async fn rows(
+pub(in crate::resources::routines) async fn rows(
     tx: &mut Tx,
     company: &str,
     routine: Option<&str>,
@@ -221,7 +222,7 @@ fn terms_json(r: &sqlx::postgres::PgRow) -> Result<Value, Problem> {
     }))
 }
 
-fn summary(r: &sqlx::postgres::PgRow) -> Result<Value, Problem> {
+pub(in crate::resources::routines) fn summary(r: &sqlx::postgres::PgRow) -> Result<Value, Problem> {
     let sponsor = match r.try_get::<Option<String>, _>("sponsor_id")? {
         None => Value::Null,
         Some(id) => json!({"userId": id, "role": r.try_get::<Option<String>,_>("sponsor_role")?,
@@ -264,7 +265,11 @@ fn summary(r: &sqlx::postgres::PgRow) -> Result<Value, Problem> {
 }
 
 /// Who manages an approved schedule: its current sponsor, an owner or an admin.
-pub(super) fn may_manage(role: &str, user: &str, sponsor: Option<&str>) -> bool {
+pub(in crate::resources::routines) fn may_manage(
+    role: &str,
+    user: &str,
+    sponsor: Option<&str>,
+) -> bool {
     matches!(role, "owner" | "admin") || (role == "member" && sponsor == Some(user))
 }
 
@@ -289,7 +294,7 @@ pub(super) fn viewer(
 
 /// The schedule record: terms in force, sponsor, authority, the cursor and the next instants,
 /// cumulative spend, the occurrence ledger with task/run/admission links, revisions and history.
-pub(super) async fn view(
+pub(in crate::resources::routines) async fn view(
     tx: &mut Tx,
     company: &str,
     routine: &str,
@@ -501,7 +506,10 @@ pub(super) async fn view(
 }
 
 /// The routine's company, for a recurring routine the caller can see (404 otherwise).
-pub(super) async fn company_of(tx: &mut Tx, routine: &str) -> Result<String, Problem> {
+pub(in crate::resources::routines) async fn company_of(
+    tx: &mut Tx,
+    routine: &str,
+) -> Result<String, Problem> {
     sqlx::query_scalar(
         "SELECT company_id::text FROM routines WHERE id=$1::text::uuid AND kind='recurring'",
     )
@@ -512,7 +520,7 @@ pub(super) async fn company_of(tx: &mut Tx, routine: &str) -> Result<String, Pro
 }
 
 /// Record one authority event or skipped interval of a schedule.
-pub(super) struct Event<'a> {
+pub(in crate::resources::routines) struct Event<'a> {
     pub company: &'a str,
     pub routine: &'a str,
     pub revision: i32,
@@ -524,7 +532,7 @@ pub(super) struct Event<'a> {
 }
 
 impl Event<'_> {
-    pub(super) async fn record(
+    pub(in crate::resources::routines) async fn record(
         &self,
         tx: &mut Tx,
         tenant: &str,
@@ -561,7 +569,7 @@ impl Event<'_> {
 /// and before `ends`, for `revision`. Returns its due instant, or None when the schedule names
 /// no further instant before the end.
 #[allow(clippy::too_many_arguments)]
-async fn materialize(
+pub(in crate::resources::routines) async fn materialize(
     tx: &mut Tx,
     tenant: &str,
     company: &str,
