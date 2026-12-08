@@ -518,6 +518,7 @@ async fn main() -> Result<()> {
         .merge(resources::folder_intake::router())
         .merge(resources::artifact_derivatives::router())
         .merge(resources::routines::router())
+        .merge(resources::channels::bindings::router())
         .merge(resources::notifications::router())
         .merge(resources::subscriptions::router())
         .merge(resources::connections::router())

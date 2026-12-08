@@ -271,6 +271,25 @@ import {
 } from './session-history.js';
 import { TeamBoard, TeamBoardQuery } from './team-board.js';
 import {
+  ChannelBindingDisconnect,
+  ChannelBindingDisconnected,
+  ChannelChallenge,
+  ChannelChallengeConfirm,
+  ChannelChallengeCreate,
+  ChannelChallengeCreated,
+  ChannelDeliveryList,
+  ChannelDeliveryPass,
+  ChannelDraft,
+  ChannelHandoff,
+  ChannelHandoffCreate,
+  ChannelHandoffRedeem,
+  ChannelHandoffRedeemed,
+  ChannelBinding,
+  TelegramBotConfigure,
+  TelegramChannelSetup,
+  TelegramWebhookAck,
+} from './channel-bindings.js';
+import {
   TeamMailMailbox,
   TeamMailMailboxQuery,
   TeamMailMessage,
@@ -1358,6 +1377,19 @@ export const API_ROUTES = [
   ['post', '/v1/companies/:companyId/routines'],
   ['get', '/v1/routines/:routineId'],
   ['post', '/v1/routines/:routineId/cancel'],
+  // ADR-0232 (Cowork 20): Telegram chat bindings, chat drafts and the web sign-in handoff.
+  ['get', '/v1/companies/:companyId/channels/telegram'],
+  ['put', '/v1/companies/:companyId/channels/telegram'],
+  ['post', '/v1/companies/:companyId/channels/telegram/challenges'],
+  ['post', '/v1/companies/:companyId/channels/telegram/deliveries/retry'],
+  ['post', '/v1/companies/:companyId/channels/handoffs'],
+  ['get', '/v1/channel-challenges/:challengeId'],
+  ['post', '/v1/channel-challenges/:challengeId/confirm'],
+  ['post', '/v1/channel-bindings/:bindingId/disconnect'],
+  ['get', '/v1/channel-bindings/:bindingId/deliveries'],
+  ['get', '/v1/channel-drafts/:draftId'],
+  ['post', '/v1/channel-handoffs/redeem'],
+  ['post', '/webhooks/telegram/:endpointId'],
   ['post', '/v1/plan-drafts/:draftId/objective-confirmations'],
   ['post', '/v1/plan-drafts/:draftId/review-answers'],
 ] as const;
@@ -1436,6 +1468,159 @@ const tenantIfMatch = (
 const op = (o: ZodOpenApiOperationObject) => ({ security: [{ bearer: [] }], ...o });
 
 /** ADR-0226: the file-batch routes (installation transport and people's endpoints). */
+/** ADR-0232 (Cowork 20): Telegram chat bindings, chat drafts and the web sign-in handoff. */
+function channelBindingPaths() {
+  const company = z.object({ companyId: Uuid });
+  const challenge = z.object({ challengeId: Uuid });
+  const binding = z.object({ bindingId: Uuid });
+  return {
+    '/v1/companies/{companyId}/channels/telegram': {
+      get: op({
+        requestParams: { path: company, header: tenantHeader },
+        responses: {
+          '200': {
+            description: 'Bot, open challenge and visible bindings',
+            ...json(TelegramChannelSetup),
+          },
+          ...errors,
+        },
+      }),
+      put: op({
+        requestParams: { path: company, header: tenantHeader },
+        requestBody: json(TelegramBotConfigure),
+        responses: {
+          '200': {
+            description: 'Saved; verified only when the adapter read the bot identity',
+            ...json(TelegramChannelSetup),
+          },
+          ...errors,
+          '409': problem('Another bot while chats are bound (`channel_bot_in_use`)'),
+          '412': problem('The bot changed since it was read'),
+        },
+      }),
+    },
+    '/v1/companies/{companyId}/channels/telegram/challenges': {
+      post: op({
+        requestParams: { path: company, header: tenantHeader },
+        requestBody: json(ChannelChallengeCreate),
+        responses: {
+          '201': {
+            description: 'Challenge with its one-time code',
+            ...json(ChannelChallengeCreated),
+          },
+          ...errors,
+          '409': problem(
+            'No verified bot (`channel_bot_unverified`) or already bound (`channel_binding_exists`)',
+          ),
+        },
+      }),
+    },
+    '/v1/companies/{companyId}/channels/telegram/deliveries/retry': {
+      post: op({
+        requestParams: { path: company, header: tenantHeader },
+        responses: {
+          '200': { description: 'One delivery pass', ...json(ChannelDeliveryPass) },
+          ...errors,
+        },
+      }),
+    },
+    '/v1/companies/{companyId}/channels/handoffs': {
+      post: op({
+        requestParams: { path: company, header: tenantHeader },
+        requestBody: json(ChannelHandoffCreate),
+        responses: {
+          '201': {
+            description: 'A new handoff; the previous one is superseded',
+            ...json(ChannelHandoff),
+          },
+          ...errors,
+        },
+      }),
+    },
+    '/v1/channel-challenges/{challengeId}': {
+      get: op({
+        requestParams: { path: challenge, header: tenantHeader },
+        responses: {
+          '200': { description: 'Your challenge', ...json(ChannelChallenge) },
+          ...errors,
+        },
+      }),
+    },
+    '/v1/channel-challenges/{challengeId}/confirm': {
+      post: op({
+        requestParams: { path: challenge, header: tenantHeader },
+        requestBody: json(ChannelChallengeConfirm),
+        responses: {
+          '201': { description: 'Bound', ...json(ChannelBinding) },
+          ...errors,
+          '409': problem(
+            'Not claimed, expired or used (`channel_challenge_closed`), another chat (`channel_identity_mismatch`) or already bound (`channel_binding_exists`)',
+          ),
+        },
+      }),
+    },
+    '/v1/channel-bindings/{bindingId}/disconnect': {
+      post: op({
+        requestParams: { path: binding, header: tenantHeader },
+        requestBody: json(ChannelBindingDisconnect),
+        responses: {
+          '200': {
+            description: 'Disconnected; queued sends fenced',
+            ...json(ChannelBindingDisconnected),
+          },
+          ...errors,
+          '409': problem('Already disconnected (`channel_binding_disconnected`)'),
+          '412': problem('The binding changed since it was read'),
+        },
+      }),
+    },
+    '/v1/channel-bindings/{bindingId}/deliveries': {
+      get: op({
+        requestParams: { path: binding, header: tenantHeader },
+        responses: {
+          '200': { description: 'Delivery attempts (no text)', ...json(ChannelDeliveryList) },
+          ...errors,
+        },
+      }),
+    },
+    '/v1/channel-drafts/{draftId}': {
+      get: op({
+        requestParams: { path: z.object({ draftId: Uuid }), header: tenantHeader },
+        responses: { '200': { description: 'Your chat draft', ...json(ChannelDraft) }, ...errors },
+      }),
+    },
+    '/v1/channel-handoffs/redeem': {
+      post: op({
+        requestParams: { header: tenantHeader },
+        requestBody: json(ChannelHandoffRedeem),
+        responses: {
+          '200': { description: 'Redeemed: where to continue', ...json(ChannelHandoffRedeemed) },
+          ...errors,
+          '409': problem('Expired, used or replaced (`channel_handoff_expired`)'),
+        },
+      }),
+    },
+    '/webhooks/telegram/{endpointId}': {
+      post: {
+        security: [],
+        description:
+          "Telegram Bot API webhook. X-Telegram-Bot-Api-Secret-Token must equal the bot's webhook secret; each update id is processed once per bot; messages older than five minutes are ignored. The live adapter is not yet qualified.",
+        requestParams: {
+          path: z.object({ endpointId: Uuid }),
+          header: z.object({ 'x-telegram-bot-api-secret-token': z.string() }),
+        },
+        requestBody: json(z.object({ update_id: z.number().int() }).loose()),
+        responses: {
+          '200': { description: 'Processed, ignored or duplicate', ...json(TelegramWebhookAck) },
+          '400': problem('Not a Telegram update'),
+          '401': problem('Unknown endpoint, unverified bot or wrong secret'),
+          '429': problem('Too many deliveries from this client IP'),
+        },
+      },
+    },
+  };
+}
+
 /** ADR-0231: one-shot routines (preview, approve, read, cancel). */
 function oneShotRoutinePaths() {
   const company = z.object({ companyId: Uuid });
@@ -3669,6 +3854,7 @@ export function buildOpenApi(): OpenApiDocument {
       ...teamMailPaths(),
       ...folderIntakePaths(),
       ...oneShotRoutinePaths(),
+      ...channelBindingPaths(),
       '/v1/companies/{companyId}/execution-policy': {
         get: tenantGet({ companyId: Uuid }, ExecutionPolicy),
         put: op({

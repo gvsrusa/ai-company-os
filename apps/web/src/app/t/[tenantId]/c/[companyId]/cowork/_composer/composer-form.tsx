@@ -37,6 +37,8 @@ export function ComposerForm({
   planners,
   initialAgentId,
   idempotencyKey,
+  initialPrompt,
+  initialProjectId,
 }: {
   tenantId: string;
   companyId: string;
@@ -44,6 +46,8 @@ export function ComposerForm({
   planners: ComposerPlanner[];
   initialAgentId: string;
   idempotencyKey: string;
+  initialPrompt?: string | undefined;
+  initialProjectId?: string | undefined;
 }) {
   const id = useId();
   // The submission's idempotency key is carried in the state: a refusal rotates it, a request
@@ -57,7 +61,9 @@ export function ComposerForm({
   );
   const focusRef = useFocusInvalid(state);
   const v = state.values ?? {};
-  const [projectId, setProjectId] = useState(v.projectId || projects[0]?.id || '');
+  const [projectId, setProjectId] = useState(
+    v.projectId || projects.find((p) => p.id === initialProjectId)?.id || projects[0]?.id || '',
+  );
   const [agentId, setAgentId] = useState(v.agentId || initialAgentId);
   const project = projects.find((p) => p.id === projectId);
   const objective = project?.objective?.open ? project.objective : null;
@@ -130,7 +136,7 @@ export function ComposerForm({
         multiline
         required
         maxLength={COWORK_INTENT_MAX}
-        defaultValue={v.prompt}
+        defaultValue={v.prompt ?? initialPrompt}
         error={state.fieldErrors?.prompt}
       />
       <div className="grid gap-3 sm:grid-cols-2">

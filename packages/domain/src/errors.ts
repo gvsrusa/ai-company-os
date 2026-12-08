@@ -352,6 +352,20 @@ export const ERROR_CODES = {
   routine_terms_unavailable: 409,
   /** ADR-0231: the routine already fired, ended or was cancelled. */
   routine_not_cancellable: 409,
+  /** ADR-0232: the company has no verified Telegram bot, so no chat can be bound. */
+  channel_bot_unverified: 409,
+  /** ADR-0232: the new token is another bot while chats are bound to the current one. */
+  channel_bot_in_use: 409,
+  /** ADR-0232: the chat, external account or person is already bound to this bot. */
+  channel_binding_exists: 409,
+  /** ADR-0232: the binding challenge expired, was replaced, used, or not claimed yet. */
+  channel_challenge_closed: 409,
+  /** ADR-0232: the confirmed chat is not the one that claimed the challenge. */
+  channel_identity_mismatch: 409,
+  /** ADR-0232: the chat binding is already disconnected. */
+  channel_binding_disconnected: 409,
+  /** ADR-0232: the web sign-in handoff expired, was used or was replaced. */
+  channel_handoff_expired: 409,
   conflict: 409,
   /** ADR-0168: the review a form was opened in is no longer the one the task is in (it ended,
    * or a later review began, even with the same reviewer); nothing was recorded. Listed before

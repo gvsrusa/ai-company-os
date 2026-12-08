@@ -16,10 +16,15 @@ export async function CoworkComposer({
   tenantId,
   companyId,
   planner,
+  initialPrompt,
+  initialProjectId,
 }: {
   tenantId: string;
   companyId: string;
   planner?: string | undefined;
+  /** Cowork 20: a chat draft opens the composer prefilled; nothing is sent until "Draft plan". */
+  initialPrompt?: string | undefined;
+  initialProjectId?: string | undefined;
 }) {
   const t = { tenantId };
   const c = encodeURIComponent(companyId);
@@ -104,6 +109,8 @@ export async function CoworkComposer({
         planners={planners}
         initialAgentId={choice.agentId}
         idempotencyKey={randomUUID()}
+        initialPrompt={initialPrompt}
+        initialProjectId={initialProjectId}
       />
     </div>
   );
