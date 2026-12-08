@@ -81,6 +81,14 @@ async fn main() -> Result<()> {
                         ))
                         .build();
                 workers.push(Worker::new(&runtime, client.clone(), model_options)?);
+                // ADR-0221 addendum: run starts poll their own queue, never behind model steps.
+                let start_options =
+                    WorkerOptions::new(aicos_workflows::hosted::start_queue(&queue))
+                        .register_activities(aicos_workflows::hosted::StartActivities(
+                            activities.clone(),
+                        ))
+                        .build();
+                workers.push(Worker::new(&runtime, client.clone(), start_options)?);
             }
             if hosted {
                 let fixture_repo = env::var("NODE_ENV").as_deref() == Ok("test")

@@ -98,12 +98,20 @@ export default async function McpAccess({
         count={servers.length}
         action={
           manage ? (
-            <Link
-              href={integrations}
-              className={buttonVariants({ variant: 'outline', size: 'sm' })}
-            >
-              Connect an MCP server
-            </Link>
+            <span className="flex flex-wrap gap-2">
+              <Link
+                href={`/t/${tenantId}/c/${companyId}/integrations/mcp/intake`}
+                className={buttonVariants({ variant: 'outline', size: 'sm' })}
+              >
+                Import MCP servers
+              </Link>
+              <Link
+                href={integrations}
+                className={buttonVariants({ variant: 'outline', size: 'sm' })}
+              >
+                Connect an MCP server
+              </Link>
+            </span>
           ) : undefined
         }
       >

@@ -32,6 +32,10 @@ pub fn repository_queue(workflow_queue: &str) -> String {
 pub fn activity_queue(workflow_queue: &str) -> String {
     format!("{workflow_queue}-native-activities-v1")
 }
+/// ADR-0221 addendum: `startRun` polls its own queue so run starts never wait behind model steps.
+pub fn start_queue(workflow_queue: &str) -> String {
+    format!("{workflow_queue}-start-activities-v1")
+}
 
 pub type Tx = Transaction<'static, Postgres>;
 
@@ -297,5 +301,22 @@ impl ModelActivities {
         input: Value,
     ) -> Result<Value, ActivityError> {
         self.0.model(ctx, input).await
+    }
+}
+
+/// Serves only `startRun`, on [`start_queue`]. `ModelActivities` keeps `startRun` for activities
+/// that workflows started before the split already scheduled on the model queue.
+#[derive(Clone)]
+pub struct StartActivities(pub RunActivities);
+
+#[activities]
+impl StartActivities {
+    #[activity(name = "startRun")]
+    pub async fn start_run(
+        self: Arc<Self>,
+        _ctx: ActivityContext,
+        token: String,
+    ) -> Result<Value, ActivityError> {
+        self.0.begin_run(&token).await
     }
 }

@@ -885,6 +885,10 @@ export function createActivities(deps: Deps) {
         if (run.cancel_requested_at) throw cancelRequested();
         // ADR-0102: the prompt the run was authorized with, before anything else is prepared.
         const persona = await authorizedPersona(trx, run);
+        // ADR-0223: the reviewed skills pinned for this run (its active receipts), if any.
+        const skills = (
+          await sql<{ s: string | null }>`SELECT auth.run_skill_instructions() AS s`.execute(trx)
+        ).rows[0]?.s;
         const task = await trx
           .selectFrom('tasks')
           .selectAll()
@@ -1044,30 +1048,31 @@ export function createActivities(deps: Deps) {
           messages: [
             {
               role: 'system',
-              content: systemPrompt(
-                persona,
-                run.effective_tools.flatMap((t) =>
-                  offered && t === WORKSPACE_EDIT_GRANT
-                    ? [
-                        toolModelName(t),
-                        WORKSPACE_EDIT_TOOL,
-                        ...(deletable && t === WORKSPACE_DELETE_GRANT
-                          ? [WORKSPACE_DELETE_TOOL]
-                          : []),
-                      ]
-                    : deletable && t === WORKSPACE_DELETE_GRANT
-                      ? [toolModelName(t), WORKSPACE_DELETE_TOOL]
-                      : t === WORKSPACE_SEARCH_GRANT
-                        ? [
-                            toolModelName(t),
-                            ...(searchable ? [WORKSPACE_SEARCH_TOOL] : []),
-                            ...(browsable && t === WORKSPACE_CHILDREN_GRANT
-                              ? [WORKSPACE_CHILDREN_TOOL]
-                              : []),
-                          ]
-                        : [toolModelName(t)],
-                ),
-              ),
+              content:
+                systemPrompt(
+                  persona,
+                  run.effective_tools.flatMap((t) =>
+                    offered && t === WORKSPACE_EDIT_GRANT
+                      ? [
+                          toolModelName(t),
+                          WORKSPACE_EDIT_TOOL,
+                          ...(deletable && t === WORKSPACE_DELETE_GRANT
+                            ? [WORKSPACE_DELETE_TOOL]
+                            : []),
+                        ]
+                      : deletable && t === WORKSPACE_DELETE_GRANT
+                        ? [toolModelName(t), WORKSPACE_DELETE_TOOL]
+                        : t === WORKSPACE_SEARCH_GRANT
+                          ? [
+                              toolModelName(t),
+                              ...(searchable ? [WORKSPACE_SEARCH_TOOL] : []),
+                              ...(browsable && t === WORKSPACE_CHILDREN_GRANT
+                                ? [WORKSPACE_CHILDREN_TOOL]
+                                : []),
+                            ]
+                          : [toolModelName(t)],
+                  ),
+                ) + (skills ? `\n\n${skills}` : ''),
             },
             {
               role: 'user',

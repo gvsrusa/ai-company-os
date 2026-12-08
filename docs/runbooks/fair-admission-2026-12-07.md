@@ -61,3 +61,93 @@ W3 was not run (stopped at the lead's request).
 Not rerun in this slice (`scripts/stop-drill.ts` now restarts the API while paused and checks
 that nothing is authorized afterwards and that a new start is refused with 409). The lead reruns it
 with the benchmark.
+
+## Follow-up (slice 15, batch 2): run starts on their own queue — R4 gate still open
+
+**Status: the R4 gate remains open.** The change below is an experiment aimed at the
+post-admission tail; it has **not** been measured at scale. This machine is shared with other
+agents, so no 1,000-run, 1,000-wake or stop-drill numbers were taken (they would be invalid).
+Only one small smoke run of `burst-bench.ts` was made to prove the script and the new
+instrumentation work; it is not evidence for or against the gate.
+
+What changed (ADR-0221 addendum):
+
+- `agentRun` schedules `startRun` on `<queue>-start-activities-v1` (patch marker
+  `start-run-queue-v1`; older histories replay unchanged — `crates/workflows/tests/start_queue_replay.rs`
+  and the fixture `tests/fixtures/histories/agent-run-start-queue.json`). Same workflow ID and
+  ambiguous-start handling as before.
+- The Rust hosted worker polls the start queue (`StartActivities`); the TypeScript scripted-model
+  host used by the tests and the benchmark keeps 8 activity slots in total: 7 on
+  `<queue>-model-activities-v1` (`modelStep`) and 1 reserved on `<queue>-start-activities-v1`
+  (`startRun`).
+- `burst-bench.ts` now prints, for tenant B (all runs) and tenant A / follow-ups (sampled, ≤ 200),
+  the stages `queued→admitted`, `admitted→Temporal execution started`, `Temporal started→start ack
+recorded` (`run_dispatches.settled_at`), `Temporal started→first workflow task`, `first workflow
+task→startRun scheduled`, `startRun scheduled→picked up`, `startRun picked up→RUN_STARTED`,
+  `RUN_STARTED→startRun completed (committed)` and `admitted→RUN_STARTED`, with the queue each
+  `startRun` was scheduled on, plus the start-queue backlog next to the model-queue backlog.
+
+### Smoke run (tiny N, shared machine — shape only)
+
+`BENCH_BURSTS=10 BENCH_PARKED= BENCH_DRILL=0 BENCH_B_QUIET=3 BENCH_MIN_FREE_GIB=3` (2026-12-08
+04:11 UTC, debug builds, other agents active). The script ran to the end (exit 0). A: 10/10
+succeeded, 0 held, 0 submit errors. B: n = 4, 0 held, request→start p50/p95 0.106/0.824 s.
+Every sampled `startRun` (4 of B, 10 of A) was scheduled on
+`<queue>-ledger-v1-start-activities-v1`. The start-queue backlog peaked at 0. The model calls in
+flight peaked at 4 of 7.
+
+| stage (s, p50 / p95)                       | B (n = 4)     | A (n = 10)    |
+| ------------------------------------------ | ------------- | ------------- |
+| queued→admitted                            | 0.000 / 0.000 | 0.000 / 0.000 |
+| admitted→Temporal execution started        | 0.004 / 0.022 | 0.013 / 0.019 |
+| Temporal started→start ack recorded        | 0.014 / 0.101 | 0.031 / 0.085 |
+| Temporal started→first workflow task       | 0.010 / 0.213 | 0.261 / 0.467 |
+| first workflow task→startRun scheduled     | 0.019 / 0.040 | 0.055 / 0.160 |
+| startRun scheduled→picked up               | 0.007 / 0.492 | 0.080 / 0.443 |
+| startRun picked up→RUN_STARTED             | 0.011 / 0.038 | 0.014 / 0.066 |
+| RUN_STARTED→startRun completed (committed) | 0.008 / 0.011 | 0.008 / 0.019 |
+| admitted→RUN_STARTED                       | 0.050 / 0.786 | 0.456 / 0.885 |
+
+These samples are too small and the host was too busy to say anything about the gate.
+
+### To close the gate (quiet host only)
+
+Run on a machine with nothing else building or testing, Docker Desktop otherwise idle and
+≥ 10 GiB free. Build once:
+
+```sh
+cargo build --locked --bin aicos-api --bin aicos-workflow-worker
+pnpm --filter @aicos/backend-native build
+export AICOS_API_BIN=$PWD/target/debug/aicos-api AICOS_WORKFLOW_WORKER_BIN=$PWD/target/debug/aicos-workflow-worker
+```
+
+1,000-run burst — run **three times in a row**; every run must pass:
+
+```sh
+BENCH_BURSTS=1000 BENCH_PARKED= BENCH_DRILL=0 \
+  pnpm exec tsx --tsconfig scripts/pool-wait-baseline.tsconfig.json scripts/burst-bench.ts
+```
+
+1,000 simultaneous wakes — run **three times in a row**; every run must pass:
+
+```sh
+BENCH_BURSTS= BENCH_PARKED=1000 BENCH_DRILL=0 \
+  pnpm exec tsx --tsconfig scripts/pool-wait-baseline.tsconfig.json scripts/burst-bench.ts
+```
+
+Pass: tenant B p95 ≤ 2 s on **both** original clocks (request→start = `agent_runs.created_at` →
+`RUN_STARTED`; queue→start = `admission_requests.queued_at` → `RUN_STARTED`), A ends 1,000/1,000
+and the wake case stays exactly once. For each run report held arrivals (A, B, follow-ups),
+failed submissions (A submit errors, B errors), retries (`503 not_ready` starts recovered by the
+reconciler), sample sizes (B n), A's drain rate (drained s and runs/s) and the new stage
+breakdown, including that every `startRun` was scheduled on `<queue>-start-activities-v1`.
+
+Stop drill at 10 / 100 / 1,000, including the API restart while paused (step 4a):
+
+```sh
+AICOS_API_BIN=$PWD/target/debug/aicos-api node --import tsx scripts/stop-drill.ts 10 100 1000
+```
+
+Pass: zero effects authorized at or after the pause commit, every one of company B's effects
+authorized, A still paused after the restart with every post-restart effect and the new start
+refused (409), and each replayed effect authorized once and then refused as a duplicate.

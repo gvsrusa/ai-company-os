@@ -49,6 +49,7 @@ export default async function CoworkPage({
           { key: 'work', text: 'Work' },
           { key: 'team', text: 'Team' },
           { key: 'activity', text: 'Activity' },
+          { key: 'sessions', text: 'Sessions' },
         ]}
         href={(k) => (k === 'work' ? cowork : `${cowork}/${k}`)}
       />

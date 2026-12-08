@@ -8,7 +8,7 @@ use super::{
     Output, ToolError, ToolResult, approval, authorize_effect, basic, integrations, knowledge,
     message,
     record::{self, Record},
-    request,
+    request, web_search,
 };
 use aicos_api_core::envelope::WorkEnvelope;
 use serde_json::{Value, json};
@@ -115,6 +115,9 @@ impl Call<'_> {
             match self.name {
                 "knowledge_search" => {
                     knowledge::run(tx, self.scope, self.company(), self.seq + 2, self.args).await?
+                }
+                "web_search" => {
+                    web_search::run(host, tx, self.scope, self.run, self.args, self.seq).await?
                 }
                 "request_pull_request_merge" => {
                     approval::merge(tx, self.scope, self.run, self.args).await?
@@ -287,6 +290,11 @@ impl Call<'_> {
                     .await?;
                 tx.commit().await?;
                 return Err(rejected("PoolResultInvalid", error));
+            }
+            Err(ToolError::Outcome(error, mut event)) => {
+                event["error"] = error.clone().into();
+                self.emit(&mut tx, 2, "TOOL_FAILED", event).await?;
+                json!({"content":message::untrusted("tool_error",&json!({"message":error}))})
             }
             Err(ToolError::Input(error)) => {
                 let mut event = json!({"error":error});

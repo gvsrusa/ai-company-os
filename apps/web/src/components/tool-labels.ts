@@ -18,4 +18,8 @@ export const TOOLS = [
     value: 'request_pull_request_merge',
     label: 'Ask people to approve a pull request merge (never merges itself)',
   },
+  {
+    value: 'web_search',
+    label: 'Search the web through an approved search connection (read-only; also grant it)',
+  },
 ];

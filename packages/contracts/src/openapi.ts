@@ -97,10 +97,53 @@ import {
   ResolvedPickerDefaults,
 } from './assistant-defaults.js';
 import {
+  McpConfigIntakeOptIn,
+  McpConfigIntakeOptInResult,
+  McpConfigReceipt,
+  McpConfigReport,
+  McpConnectionOAuth,
+  McpIntakeApply,
+  McpIntakeApplyReceipt,
+  McpIntakePreviewRequest,
+  McpIntakeReview,
+  McpIntakeSources,
+  McpOAuthCallback,
+  McpOAuthGranted,
+  McpOAuthStart,
+  McpOAuthState,
+  McpRevocationResult,
+} from './mcp-intake.js';
+import {
+  RunSkillReceipt,
+  SkillActivation,
+  SkillActivationQuery,
+  SkillAssignment,
+  SkillAssignmentUpdate,
+  SkillCatalog,
+  SkillCatalogQuery,
+  SkillDetail,
+  SkillImport,
+  SkillInstall,
+  SkillInstallReceipt,
+  SkillKey,
+  SkillPreview,
+  SkillReview,
+  SkillRevocationCreate,
+  SkillRevocationReceipt,
+  SkillTaskExclusions,
+} from './skill-versions.js';
+import {
   ModelRouteVerificationList,
   ModelRouteVerificationRequest,
   ModelRouteVerificationResult,
 } from './model-route-verification.js';
+import {
+  ModelCapabilityDeclaration,
+  ModelCapabilityDeclarationInput,
+  ModelCapabilityList,
+  ModelQualificationRequest,
+  ModelQualificationResult,
+} from './model-capabilities.js';
 import {
   FolderReadAnswer,
   FolderReadFailure,
@@ -119,13 +162,47 @@ import {
   TaskFolderPinCreate,
   TaskFolderPinList,
 } from './folder-grants.js';
+import {
+  FileBatch,
+  FileBatchAnswer,
+  FileBatchCreate,
+  FileBatchEmpty,
+  FileBatchFailure,
+  FileBatchLease,
+  FileBatchLeaseRequest,
+  FileBatchList,
+  FileBatchPublish,
+  FileBatchReceiptAck,
+  FileBatchReceiptReport,
+  FileBatchRenew,
+  FileBatchRenewed,
+  FolderWriteGrant,
+  FolderWriteGrantUpdate,
+  FolderWriteOptIn,
+  FolderWriteOptInResult,
+  FolderWriteSettings,
+} from './file-batches.js';
 import { CoworkWorkPage, CoworkWorkQuery } from './cowork-work.js';
+import {
+  CoworkSessionCreate,
+  CoworkSessionCreated,
+  CoworkSessionDetail,
+  SessionAppend,
+  SessionAppended,
+  SessionDraft,
+  SessionDraftSave,
+  SessionMessagePage,
+  SessionMessagesQuery,
+  SessionRecent,
+  SessionRecentQuery,
+} from './cowork-sessions.js';
 import { TeamBoard, TeamBoardQuery } from './team-board.js';
 import {
   CliInventoryReceipt,
   CliInventoryReport,
   InstallationCliInventory,
 } from './cli-inventory.js';
+import { RunWebRetrievalDetail, RunWebRetrievals } from './web-retrieval.js';
 import {
   RunAbandonmentReview,
   RunAbandonment,
@@ -644,6 +721,17 @@ export const API_ROUTES = [
   // Cowork 07b: one employee's grant to one MCP server.
   ['get', '/v1/agents/:agentId/mcp-grants/:connectionId'],
   ['put', '/v1/agents/:agentId/mcp-grants/:connectionId'],
+  // Cowork 07c (ADR-0224): MCP intake, connection-bound OAuth and revocation.
+  ['post', '/v1/companies/:companyId/mcp-intake/preview'],
+  ['get', '/v1/companies/:companyId/mcp-intake/sources'],
+  ['get', '/v1/companies/:companyId/mcp-intake/:reviewId'],
+  ['post', '/v1/companies/:companyId/mcp-intake/:reviewId/apply'],
+  ['get', '/v1/connections/:connectionId/oauth'],
+  ['post', '/v1/connections/:connectionId/oauth/start'],
+  ['post', '/v1/connections/:connectionId/oauth/callback'],
+  ['post', '/v1/connections/:connectionId/oauth/revoke'],
+  ['put', '/v1/worker-pools/:poolId/installations/:installationId/mcp-config-intake'],
+  ['post', '/v1/worker-pools/installations/:installationId/mcp-config'],
   // Cowork 05b (ADR-0222): installed assistant settings, order, duplicates and picker defaults.
   ['get', '/v1/agents/:agentId/assistant-settings'],
   ['patch', '/v1/agents/:agentId/assistant-settings'],
@@ -652,6 +740,18 @@ export const API_ROUTES = [
   ['post', '/v1/agents/:agentId/duplicates'],
   ['get', '/v1/companies/:companyId/assistant-defaults'],
   ['put', '/v1/companies/:companyId/assistant-defaults'],
+  // Cowork 06 (ADR-0223): versioned skills, their installation, assignment, exclusion and receipts.
+  ['get', '/v1/companies/:companyId/skills'],
+  ['get', '/v1/companies/:companyId/skills/:key'],
+  ['post', '/v1/companies/:companyId/skill-previews'],
+  ['post', '/v1/companies/:companyId/skill-installations'],
+  ['post', '/v1/companies/:companyId/skills/:key/approvals'],
+  ['post', '/v1/companies/:companyId/skills/:key/revocations'],
+  ['put', '/v1/agents/:agentId/skills/:key'],
+  ['get', '/v1/agents/:agentId/skill-activation'],
+  ['put', '/v1/tasks/:taskId/skill-exclusions/:key'],
+  ['delete', '/v1/tasks/:taskId/skill-exclusions/:key'],
+  ['get', '/v1/runs/:runId/skills'],
   ['get', '/v1/companies/:companyId/execution-policy'],
   ['put', '/v1/companies/:companyId/execution-policy'],
   ['post', '/v1/companies/:companyId/model-endpoints'],
@@ -661,6 +761,10 @@ export const API_ROUTES = [
   // Cowork 07a: verify a configured model route (metadata only) and read its receipts.
   ['post', '/v1/companies/:companyId/model-route-verifications'],
   ['get', '/v1/companies/:companyId/model-route-verifications'],
+  // Cowork 08 (ADR-0225): capability declarations and per-operation qualification.
+  ['get', '/v1/companies/:companyId/model-capabilities'],
+  ['post', '/v1/companies/:companyId/model-capabilities'],
+  ['post', '/v1/companies/:companyId/model-qualifications'],
   ['post', '/v1/companies/:companyId/worker-pools'],
   ['get', '/v1/companies/:companyId/worker-pools'],
   ['get', '/v1/worker-pools/:poolId'],
@@ -696,6 +800,23 @@ export const API_ROUTES = [
   ['get', '/v1/folder-reads/:readId'],
   ['post', '/v1/tasks/:taskId/folder-pins'],
   ['get', '/v1/tasks/:taskId/folder-pins'],
+  // ADR-0226: reviewed file batches (dedicated installation opt-in, stage/publish grants,
+  // staged manifests, publication with per-path receipts, reconciliation).
+  ['post', '/v1/worker-pools/installations/:installationId/file-batch-jobs/lease'],
+  ['post', '/v1/worker-pools/installations/:installationId/file-batch-jobs/:attemptId/renew'],
+  ['post', '/v1/worker-pools/installations/:installationId/file-batch-jobs/:attemptId/receipts'],
+  ['post', '/v1/worker-pools/installations/:installationId/file-batch-jobs/:attemptId/result'],
+  ['post', '/v1/worker-pools/installations/:installationId/file-batch-jobs/:attemptId/fail'],
+  ['get', '/v1/companies/:companyId/folder-write'],
+  ['put', '/v1/companies/:companyId/folder-write/installations/:installationId'],
+  ['put', '/v1/projects/:projectId/folder-grants/:rootHandle/write/:capability'],
+  ['delete', '/v1/projects/:projectId/folder-grants/:rootHandle/write/:capability'],
+  ['post', '/v1/projects/:projectId/folder-grants/:rootHandle/file-batches'],
+  ['get', '/v1/companies/:companyId/file-batches'],
+  ['get', '/v1/file-batches/:batchId'],
+  ['post', '/v1/file-batches/:batchId/publish'],
+  ['post', '/v1/file-batches/:batchId/reconcile'],
+  ['post', '/v1/file-batches/:batchId/discard'],
   ['post', '/v1/projects/:projectId/tasks'],
   ['get', '/v1/projects/:projectId/tasks'],
   ['get', '/v1/tasks/:taskId'],
@@ -715,6 +836,9 @@ export const API_ROUTES = [
   ['get', '/v1/agent-runs/:runId/pool-timeline'],
   // ADR-0200: the run's spans from the durable trace outbox, with observers and export state.
   ['get', '/v1/agent-runs/:runId/trace'],
+  // Cowork 13 (ADR-0227): the run's bounded, sourced web searches and their receipts.
+  ['get', '/v1/agent-runs/:runId/web-retrievals'],
+  ['get', '/v1/agent-runs/:runId/web-retrievals/:toolSeq'],
   // ADR-0167: read-only check of what a terminal publication left on GitHub.
   ['get', '/v1/agent-runs/:runId/publication-checks'],
   ['post', '/v1/agent-runs/:runId/publication-checks'],
@@ -929,6 +1053,16 @@ export const API_ROUTES = [
   ['get', '/v1/projects/:projectId/timeline'],
   ['get', '/v1/companies/:companyId/changes'],
   ['get', '/v1/companies/:companyId/cowork/work'],
+  // Cowork 14 (ADR-0228): project-scoped, person-owned sessions.
+  ['post', '/v1/projects/:projectId/cowork-sessions'],
+  ['get', '/v1/projects/:projectId/cowork-sessions'],
+  ['get', '/v1/companies/:companyId/cowork-sessions'],
+  ['get', '/v1/cowork-sessions/:sessionId'],
+  ['delete', '/v1/cowork-sessions/:sessionId'],
+  ['get', '/v1/cowork-sessions/:sessionId/messages'],
+  ['post', '/v1/cowork-sessions/:sessionId/messages'],
+  ['put', '/v1/cowork-sessions/:sessionId/draft'],
+  ['delete', '/v1/cowork-sessions/:sessionId/draft'],
   // ADR-0204: the company's runs that executed one runtime component (for an operator's retirement).
   ['get', '/v1/companies/:companyId/runtime-exposure'],
   ['post', '/v1/companies/:companyId/changes/reviews'],
@@ -1146,6 +1280,182 @@ const tenantIfMatch = (
   });
 
 const op = (o: ZodOpenApiOperationObject) => ({ security: [{ bearer: [] }], ...o });
+
+/** ADR-0226: the file-batch routes (installation transport and people's endpoints). */
+function fileBatchPaths() {
+  const base = '/v1/worker-pools/installations/{installationId}/file-batch-jobs';
+  const attempt = z.object({ installationId: Uuid, attemptId: Uuid });
+  const transport = (params: z.ZodObject, body: z.ZodType, ok: Record<string, unknown>) => ({
+    post: {
+      security: [{ bearer: [] }],
+      requestParams: { path: params },
+      requestBody: json(body),
+      responses: {
+        ...ok,
+        '400': errors['400'],
+        '401': errors['401'],
+        '403': problem(
+          'The shared pool token cannot answer file batches (`installation_required`)',
+        ),
+        '404': errors['404'],
+        '409': problem(
+          'Ended, expired, lease lost, the grant changed (`folder_grant_changed`) or another installation (`installation_mismatch`)',
+        ),
+        '429': problem('Rate limited'),
+      },
+    },
+  });
+  const ifMatch = tenantHeader.extend({ 'if-match': z.string() });
+  const batchChange = (body: z.ZodType, ok: Record<string, unknown>, header = ifMatch) =>
+    op({
+      requestParams: { path: z.object({ batchId: Uuid }), header },
+      requestBody: json(body),
+      responses: {
+        ...ok,
+        ...errors,
+        '403': problem('Wrong role, or no current publish grant (`folder_write_grant_required`)'),
+        '409': problem(
+          'Not publishable (`file_batch_not_publishable`), manifest changed (`file_batch_manifest_changed`), blocked operation (`file_batch_operation_blocked`), missing confirmation (`file_batch_confirmation_required`), folder changed (`folder_grant_changed`), not dedicated (`folder_write_not_dedicated`) or write-back unavailable (`folder_write_unavailable`)',
+        ),
+        '412': problem('The batch changed since it was reviewed'),
+        '428': problem('If-Match required'),
+      },
+    });
+  const writeGrant = z.object({
+    projectId: Uuid,
+    rootHandle: Uuid,
+    capability: z.enum(['stage', 'publish']),
+  });
+  return {
+    [`${base}/lease`]: transport(z.object({ installationId: Uuid }), FileBatchLeaseRequest, {
+      '200': { description: 'An attempt leased for 60 seconds', ...json(FileBatchLease) },
+      '204': { description: 'No attempt for this installation within the wait' },
+    }),
+    [`${base}/{attemptId}/renew`]: transport(attempt, FileBatchRenew, {
+      '200': { description: 'Renewed; `proceed` false means stop', ...json(FileBatchRenewed) },
+    }),
+    [`${base}/{attemptId}/receipts`]: transport(attempt, FileBatchReceiptReport, {
+      '200': { description: 'Receipt recorded', ...json(FileBatchReceiptAck) },
+    }),
+    [`${base}/{attemptId}/result`]: transport(attempt, FileBatchAnswer, {
+      '204': { description: 'Answer recorded' },
+    }),
+    [`${base}/{attemptId}/fail`]: transport(attempt, FileBatchFailure, {
+      '204': { description: 'Refusal recorded; nothing was changed' },
+    }),
+    '/v1/companies/{companyId}/folder-write': {
+      get: tenantGet({ companyId: Uuid }, FolderWriteSettings),
+    },
+    '/v1/companies/{companyId}/folder-write/installations/{installationId}': {
+      put: op({
+        requestParams: {
+          path: z.object({ companyId: Uuid, installationId: Uuid }),
+          header: tenantHeader.extend({
+            'if-match': z.string().meta({ description: 'Opt-in version; "0" before the first' }),
+          }),
+        },
+        requestBody: json(FolderWriteOptIn),
+        responses: {
+          '200': { description: 'Saved', headers: etag, ...json(FolderWriteOptInResult) },
+          ...errors,
+          '409': problem('The installation is revoked (`folder_root_inactive`)'),
+          '412': problem('Someone changed the setting since it was read'),
+          '428': problem('If-Match required'),
+        },
+      }),
+    },
+    '/v1/projects/{projectId}/folder-grants/{rootHandle}/write/{capability}': {
+      put: op({
+        requestParams: {
+          path: writeGrant,
+          header: tenantHeader.extend({
+            'if-match': z.string().meta({ description: 'Grant version; "0" before the first' }),
+          }),
+        },
+        requestBody: json(FolderWriteGrantUpdate),
+        responses: {
+          '200': { description: 'Granted', headers: etag, ...json(FolderWriteGrant) },
+          ...errors,
+          '409': problem(
+            'Not dedicated (`folder_write_not_dedicated`), no read grant (`folder_grant_revoked`), revoked installation (`folder_root_inactive`) or another installation (`installation_mismatch`)',
+          ),
+          '412': problem('Someone changed the grant since it was read'),
+          '428': problem('If-Match required'),
+        },
+      }),
+      delete: op({
+        requestParams: { path: writeGrant, header: ifMatch },
+        responses: {
+          '200': { description: 'Revoked', headers: etag, ...json(FolderWriteGrant) },
+          ...errors,
+          '409': problem('Already revoked (`folder_grant_revoked`)'),
+          '412': problem('Someone changed the grant since it was read'),
+          '428': problem('If-Match required'),
+        },
+      }),
+    },
+    '/v1/projects/{projectId}/folder-grants/{rootHandle}/file-batches': {
+      post: op({
+        requestParams: {
+          path: z.object({ projectId: Uuid, rootHandle: Uuid }),
+          header: tenantHeader.extend({ 'idempotency-key': z.string().min(8).max(128) }),
+        },
+        requestBody: json(FileBatchCreate),
+        responses: {
+          '200': { description: 'Replay of the same proposal', headers: etag, ...json(FileBatch) },
+          '202': {
+            description: 'Proposed; the installation stages it',
+            headers: etag,
+            ...json(FileBatch),
+          },
+          ...errors,
+          '403': problem('Wrong role, or no current stage grant (`folder_write_grant_required`)'),
+          '409': problem(
+            'Not dedicated (`folder_write_not_dedicated`), revoked installation (`folder_root_inactive`) or write-back unavailable (`folder_write_unavailable`)',
+          ),
+          '422': problem('Idempotency key reused with a different proposal'),
+        },
+      }),
+    },
+    '/v1/companies/{companyId}/file-batches': {
+      get: tenantGet({ companyId: Uuid }, FileBatchList),
+    },
+    '/v1/file-batches/{batchId}': {
+      get: op({
+        requestParams: { path: z.object({ batchId: Uuid }), header: tenantHeader },
+        responses: {
+          '200': { description: 'The batch', headers: etag, ...json(FileBatch) },
+          ...errors,
+        },
+      }),
+    },
+    '/v1/file-batches/{batchId}/publish': {
+      post: batchChange(
+        FileBatchPublish,
+        {
+          '200': {
+            description: 'Replay of the same publication',
+            headers: etag,
+            ...json(FileBatch),
+          },
+          '202': { description: 'Publication queued', headers: etag, ...json(FileBatch) },
+          '422': problem('Idempotency key reused with a different selection'),
+        },
+        ifMatch.extend({ 'idempotency-key': z.string().min(8).max(128) }),
+      ),
+    },
+    '/v1/file-batches/{batchId}/reconcile': {
+      post: batchChange(FileBatchEmpty, {
+        '202': { description: 'Reconciliation queued', headers: etag, ...json(FileBatch) },
+      }),
+    },
+    '/v1/file-batches/{batchId}/discard': {
+      post: batchChange(FileBatchEmpty, {
+        '200': { description: 'Discarded', headers: etag, ...json(FileBatch) },
+      }),
+    },
+  };
+}
 
 export function buildOpenApi(): OpenApiDocument {
   return createDocument({
@@ -1603,6 +1913,66 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/companies/{companyId}/cowork/work': {
         get: tenantGet({ companyId: Uuid }, CoworkWorkPage, CoworkWorkQuery),
       },
+      // Cowork 14 (ADR-0228): project-scoped, person-owned sessions.
+      '/v1/projects/{projectId}/cowork-sessions': {
+        post: op({
+          requestParams: { path: z.object({ projectId: Uuid }), header: tenantHeader },
+          requestBody: json(CoworkSessionCreate),
+          responses: {
+            '201': { description: 'Created', ...json(CoworkSessionCreated) },
+            '200': {
+              description: 'The session this client ID created',
+              ...json(CoworkSessionCreated),
+            },
+            ...errors,
+            '422': problem('The client session ID was used with another title or project'),
+          },
+        }),
+        get: tenantGet({ projectId: Uuid }, SessionRecent, SessionRecentQuery),
+      },
+      '/v1/companies/{companyId}/cowork-sessions': {
+        get: tenantGet({ companyId: Uuid }, SessionRecent, SessionRecentQuery),
+      },
+      '/v1/cowork-sessions/{sessionId}': {
+        get: tenantGet({ sessionId: Uuid }, CoworkSessionDetail),
+        delete: op({
+          requestParams: { path: z.object({ sessionId: Uuid }), header: tenantHeader },
+          responses: { '204': { description: 'Hidden now; purged by retention' }, ...errors },
+        }),
+      },
+      '/v1/cowork-sessions/{sessionId}/messages': {
+        get: tenantGet({ sessionId: Uuid }, SessionMessagePage, SessionMessagesQuery),
+        post: op({
+          requestParams: { path: z.object({ sessionId: Uuid }), header: tenantHeader },
+          requestBody: json(SessionAppend),
+          responses: {
+            '201': { description: 'Appended', headers: etag, ...json(SessionAppended) },
+            '200': { description: 'Exact replay: the original message', ...json(SessionAppended) },
+            ...errors,
+            '412': problem('The session has newer messages; nothing was sent'),
+            '422': problem('The client message ID was used with different content'),
+          },
+        }),
+      },
+      '/v1/cowork-sessions/{sessionId}/draft': {
+        put: op({
+          requestParams: {
+            path: z.object({ sessionId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(SessionDraftSave),
+          responses: {
+            '200': { description: 'Saved', headers: etag, ...json(SessionDraft) },
+            ...errors,
+            '412': problem('The draft was saved from another tab'),
+            '428': problem('If-Match required'),
+          },
+        }),
+        delete: op({
+          requestParams: { path: z.object({ sessionId: Uuid }), header: tenantHeader },
+          responses: { '204': { description: 'Discarded' }, ...errors },
+        }),
+      },
       '/v1/companies/{companyId}/runtime-exposure': {
         get: tenantGet({ companyId: Uuid }, RuntimeExposure, RuntimeExposureQuery),
       },
@@ -1962,6 +2332,103 @@ export function buildOpenApi(): OpenApiDocument {
           },
         }),
       },
+      // Cowork 06 (ADR-0223): versioned skills, their installation, assignment, exclusion and receipts.
+      '/v1/companies/{companyId}/skills': {
+        get: tenantGet({ companyId: Uuid }, SkillCatalog, SkillCatalogQuery),
+      },
+      '/v1/companies/{companyId}/skills/{key}': {
+        get: tenantGet({ companyId: Uuid, key: SkillKey }, SkillDetail),
+      },
+      '/v1/companies/{companyId}/skill-previews': {
+        post: op({
+          requestParams: { path: z.object({ companyId: Uuid }), header: tenantHeader },
+          requestBody: json(SkillImport),
+          responses: {
+            '200': {
+              description: 'What installing would change; nothing written',
+              ...json(SkillPreview),
+            },
+            ...errors,
+            '409': problem('The bytes do not match the manifest digests (skill_digest_mismatch)'),
+            '413': problem('A file or the package is over its size limit'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/skill-installations': {
+        post: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid }),
+            header: tenantHeader.extend({ 'idempotency-key': z.string().min(8).max(128) }),
+          },
+          requestBody: json(SkillInstall),
+          responses: {
+            '201': {
+              description: 'Installed (owner/admin) or recorded as a private draft',
+              ...json(SkillInstallReceipt),
+            },
+            ...errors,
+            '409': problem(
+              'Bytes changed since review, version taken by other bytes, revoked or already installed',
+            ),
+            '412': problem('The installation changed since it was reviewed; nothing written'),
+            '413': problem('A file or the package is over its size limit'),
+            '422': problem('Idempotency key reused with different body'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/skills/{key}/approvals': {
+        post: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid, key: SkillKey }),
+            header: tenantHeader,
+          },
+          requestBody: json(SkillReview),
+          responses: {
+            '200': {
+              description: 'Pinned as the next installation revision',
+              ...json(SkillInstallReceipt),
+            },
+            ...errors,
+            '409': problem('Digest differs from the reviewed one, revoked or already installed'),
+            '412': problem('The installation changed since it was reviewed; nothing written'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/skills/{key}/revocations': {
+        post: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid, key: SkillKey }),
+            header: tenantHeader,
+          },
+          requestBody: json(SkillRevocationCreate),
+          responses: {
+            '200': {
+              description: 'Revoked; running runs given it are fenced',
+              ...json(SkillRevocationReceipt),
+            },
+            ...errors,
+            '409': problem('Not the installed, active version'),
+            '412': problem('The installation changed since it was reviewed; nothing written'),
+          },
+        }),
+      },
+      '/v1/agents/{agentId}/skills/{key}': {
+        put: tenantIfMatch(
+          { agentId: Uuid, key: SkillKey },
+          SkillAssignmentUpdate,
+          SkillAssignment,
+        ),
+      },
+      '/v1/agents/{agentId}/skill-activation': {
+        get: tenantGet({ agentId: Uuid }, SkillActivation, SkillActivationQuery),
+      },
+      '/v1/tasks/{taskId}/skill-exclusions/{key}': {
+        put: tenantGet({ taskId: Uuid, key: SkillKey }, SkillTaskExclusions),
+        delete: tenantGet({ taskId: Uuid, key: SkillKey }, SkillTaskExclusions),
+      },
+      '/v1/runs/{runId}/skills': {
+        get: tenantGet({ runId: Uuid }, RunSkillReceipt),
+      },
       '/v1/companies/{companyId}/model-endpoints': {
         post: tenantCreate({ companyId: Uuid }, ModelEndpointCreate, ModelEndpoint),
         get: tenantGet({ companyId: Uuid }, ModelEndpointList),
@@ -1977,6 +2444,22 @@ export function buildOpenApi(): OpenApiDocument {
           ModelRouteVerificationResult,
         ),
         get: tenantGet({ companyId: Uuid }, ModelRouteVerificationList),
+      },
+      '/v1/companies/{companyId}/model-capabilities': {
+        get: tenantGet({ companyId: Uuid }, ModelCapabilityList),
+        post: tenantPost(
+          { companyId: Uuid },
+          ModelCapabilityDeclarationInput,
+          ModelCapabilityDeclaration,
+          '201',
+        ),
+      },
+      '/v1/companies/{companyId}/model-qualifications': {
+        post: tenantCreate(
+          { companyId: Uuid },
+          ModelQualificationRequest,
+          ModelQualificationResult,
+        ),
       },
       '/v1/companies/{companyId}/worker-pools': {
         post: tenantCreate({ companyId: Uuid }, WorkerPoolCreate, WorkerPoolIssued),
@@ -2083,6 +2566,59 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/worker-pools/{poolId}/installations/{installationId}/cli-inventory': {
         get: tenantGet({ poolId: Uuid, installationId: Uuid }, InstallationCliInventory),
+      },
+      // Cowork 07c (ADR-0224): MCP intake, connection-bound OAuth and revocation.
+      '/v1/companies/{companyId}/mcp-intake/preview': {
+        post: tenantPost({ companyId: Uuid }, McpIntakePreviewRequest, McpIntakeReview, '201'),
+      },
+      '/v1/companies/{companyId}/mcp-intake/sources': {
+        get: tenantGet({ companyId: Uuid }, McpIntakeSources),
+      },
+      '/v1/companies/{companyId}/mcp-intake/{reviewId}': {
+        get: tenantGet({ companyId: Uuid, reviewId: Uuid }, McpIntakeReview),
+      },
+      '/v1/companies/{companyId}/mcp-intake/{reviewId}/apply': {
+        post: tenantPost(
+          { companyId: Uuid, reviewId: Uuid },
+          McpIntakeApply,
+          McpIntakeApplyReceipt,
+          '201',
+        ),
+      },
+      '/v1/connections/{connectionId}/oauth': {
+        get: tenantGet({ connectionId: Uuid }, McpConnectionOAuth),
+      },
+      '/v1/connections/{connectionId}/oauth/start': {
+        post: tenantPost({ connectionId: Uuid }, McpOAuthStart, McpOAuthState, '201'),
+      },
+      '/v1/connections/{connectionId}/oauth/callback': {
+        post: tenantPost({ connectionId: Uuid }, McpOAuthCallback, McpOAuthGranted),
+      },
+      '/v1/connections/{connectionId}/oauth/revoke': {
+        post: tenantPost({ connectionId: Uuid }, null, McpRevocationResult),
+      },
+      '/v1/worker-pools/{poolId}/installations/{installationId}/mcp-config-intake': {
+        put: tenantPost(
+          { poolId: Uuid, installationId: Uuid },
+          McpConfigIntakeOptIn,
+          McpConfigIntakeOptInResult,
+        ),
+      },
+      '/v1/worker-pools/installations/{installationId}/mcp-config': {
+        post: {
+          security: [{ bearer: [] }],
+          requestParams: { path: z.object({ installationId: Uuid }) },
+          requestBody: json(McpConfigReport),
+          responses: {
+            '200': { description: 'Recorded or replayed', ...json(McpConfigReceipt) },
+            '400': errors['400'],
+            '401': errors['401'],
+            '409': problem(
+              'Another installation or the shared token (`installation_mismatch`), not opted in (`mcp_intake_not_opted_in`), a reused report ID (`mcp_config_report_conflict`) or an older sequence (`mcp_config_out_of_order`)',
+            ),
+            '429': problem('Rate limited'),
+          },
+        },
       },
       '/v1/worker-pools/heartbeat': {
         post: {
@@ -2361,6 +2897,7 @@ export function buildOpenApi(): OpenApiDocument {
         }),
         get: tenantGet({ taskId: Uuid }, TaskFolderPinList),
       },
+      ...fileBatchPaths(),
       '/v1/companies/{companyId}/execution-policy': {
         get: tenantGet({ companyId: Uuid }, ExecutionPolicy),
         put: op({
@@ -2581,6 +3118,15 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/agent-runs/{runId}/trace': {
         get: tenantGet({ runId: Uuid }, RunTrace),
+      },
+      '/v1/agent-runs/{runId}/web-retrievals': {
+        get: tenantGet({ runId: Uuid }, RunWebRetrievals),
+      },
+      '/v1/agent-runs/{runId}/web-retrievals/{toolSeq}': {
+        get: tenantGet(
+          { runId: Uuid, toolSeq: z.string().regex(/^[1-9][0-9]{0,9}$/) },
+          RunWebRetrievalDetail,
+        ),
       },
       '/v1/agent-runs/{runId}/publication-checks': {
         get: tenantGet({ runId: Uuid }, RunPublicationChecks),

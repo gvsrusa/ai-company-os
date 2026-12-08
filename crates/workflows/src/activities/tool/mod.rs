@@ -9,6 +9,7 @@ mod message;
 mod pages;
 mod record;
 mod request;
+mod web_search;
 use super::{RunActivities, Tx, pool_job::fence_error, rejected};
 use aicos_api_core::envelope::WorkEnvelope;
 use ring::digest::{SHA256, digest};
@@ -18,6 +19,8 @@ use temporalio_sdk::activities::ActivityError;
 pub(super) enum ToolError {
     Input(String),
     Invalid(String),
+    /// An input-level refusal that records structured fields on its TOOL_FAILED event.
+    Outcome(String, Value),
     Activity(ActivityError),
 }
 impl ToolError {

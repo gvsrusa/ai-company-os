@@ -1,4 +1,5 @@
 //! Model provider wire formats. The reservation digest and the HTTP body use these exact bytes.
+pub mod capability;
 pub mod http;
 pub mod receipt;
 pub mod response;
@@ -7,7 +8,7 @@ pub mod spend;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Provider {
     Ollama,
     Compatible,

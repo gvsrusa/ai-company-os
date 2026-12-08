@@ -86,6 +86,17 @@ impl Run<'_> {
         if inserted.rows_affected() != 1 {
             return Err(Problem::Missing);
         }
+        // ADR-0223: the skills this run is given (or not, and why), pinned by version and digest.
+        crate::resources::skills::versions::record_run(
+            tx,
+            c.tenant,
+            self.company,
+            self.task,
+            self.agent,
+            c.key,
+            self.tools,
+        )
+        .await?;
         let mut common = json!({"tools":self.tools,"modelRoutes":self.routes,"routing":routing,"authz":authz,"workerPoolId":self.pool,"initiatedBy":author});
         if let Some(intent) = intent {
             common["runIntentId"] = json!(intent);

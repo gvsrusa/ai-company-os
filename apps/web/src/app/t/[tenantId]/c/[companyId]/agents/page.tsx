@@ -252,7 +252,8 @@ export default async function Agents({
           <>
             An employee can use a tool only when it is granted the tool and the execution policy
             allows it. <Link href={`${here}/agents/gallery`}>Hire a role from a template</Link> ·{' '}
-            <Link href={`${here}/agents/installed`}>Manage assistants</Link>
+            <Link href={`${here}/agents/installed`}>Manage assistants</Link> ·{' '}
+            <Link href={`${here}/agents/skills`}>Skills</Link>
           </>
         }
         readOnly={manage ? undefined : 'Read-only: owners and admins make changes.'}

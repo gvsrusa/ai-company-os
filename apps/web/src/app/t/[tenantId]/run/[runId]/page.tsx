@@ -51,8 +51,10 @@ import { LeaseAttemptsSection } from '@/components/run-lease-attempts';
 import { RunFileStartSection } from '@/components/run-file-start';
 import { RunPublicationCheckSection } from '@/components/run-publication-check';
 import { KnowledgeReceivedSection, receiptCursor } from '@/components/knowledge-receipts';
+import { WebRetrievalSection } from '@/components/web-retrieval';
 import { cancelRunAction } from '@/app/runtime-actions';
 import { api } from '@/server/api';
+import { RunSkills } from '@/app/t/[tenantId]/c/[companyId]/agents/skills/run-skills';
 import { canCreateProjects, loadPeople, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
 
@@ -949,6 +951,13 @@ export default async function RunInspector({
               eventLink={eventLink}
             />
 
+            {/* ADR-0227: the run's bounded, sourced web searches. */}
+            <WebRetrievalSection
+              tenantId={tenantId}
+              runId={runId}
+              granted={run.authzCtx.tools.includes('web_search')}
+            />
+
             {leasesRes &&
               (leasesRes.ok ? (
                 leasesRes.data.jobs.length > 0 && (
@@ -1038,6 +1047,7 @@ export default async function RunInspector({
               companyId={project.ok ? project.data.companyId : null}
               write={write}
             />
+            <RunSkills tenantId={tenantId} runId={run.id} />
 
             {/* ADR-0199: a person proposes a summary citing what this run received. */}
             {write && run.state !== 'queued' && run.state !== 'running' && (

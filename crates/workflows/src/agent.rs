@@ -5,7 +5,7 @@ mod policy;
 mod streak;
 mod window;
 
-use activity::{Failure, call};
+use activity::{Failure, call, start};
 use policy::{Usage, n, s};
 use serde_json::{Value, json};
 use std::time::UNIX_EPOCH;
@@ -24,7 +24,7 @@ const START_CANCEL: &str = "finish-run-cancelled-before-start-v1";
 impl AgentRun {
     #[run(name = "agentRun")]
     pub async fn run(wf: &mut WorkflowContext<Self>, token: String) -> WorkflowResult<String> {
-        let context = match call(wf, "startRun", json!(token)).await {
+        let context = match start(wf, &token).await {
             Ok(value) => value,
             Err(e) => {
                 if e.cancelled {

@@ -74,6 +74,8 @@ export async function createWorker(opts: {
     ),
   );
   if (opts.nativeWorkflows && opts.scriptedModel) {
+    // ADR-0221 addendum: of the host's eight activity slots, one is reserved for run starts on
+    // their own queue. The model queue keeps startRun for workflows started before the split.
     for (const queue of taskQueues) {
       workers.push(
         await Worker.create({
@@ -81,7 +83,15 @@ export async function createWorker(opts: {
           namespace: opts.namespace,
           taskQueue: `${queue}-model-activities-v1`,
           activities: { modelStep: activities.modelStep, startRun: activities.startRun },
-          maxConcurrentActivityTaskExecutions: 8,
+          maxConcurrentActivityTaskExecutions: 7,
+          shutdownGraceTime: '10 seconds',
+        }),
+        await Worker.create({
+          connection,
+          namespace: opts.namespace,
+          taskQueue: `${queue}-start-activities-v1`,
+          activities: { startRun: activities.startRun },
+          maxConcurrentActivityTaskExecutions: 1,
           shutdownGraceTime: '10 seconds',
         }),
       );

@@ -15,6 +15,9 @@ export const ERROR_CODES = {
   /** ADR-0219: only an enrolled installation's own credential registers roots or answers reads;
    * the shared pool token cannot. Listed before forbidden. */
   installation_required: 403,
+  /** ADR-0226: the project has no current stage or publish grant of the folder. Listed before
+   * forbidden. */
+  folder_write_grant_required: 403,
   forbidden: 403,
   not_found: 404,
   /** A gated action has no approved request yet (ADR-0033). Listed before conflict so that a
@@ -150,6 +153,32 @@ export const ERROR_CODES = {
   /** ADR-0220: the installation already recorded a CLI inventory report with this or a later
    * sequence; nothing changed. */
   cli_inventory_out_of_order: 409,
+  /** ADR-0224: MCP intake review and detected configuration. */
+  mcp_intake_wrong_actor: 409,
+  mcp_intake_already_applied: 409,
+  mcp_intake_review_expired: 409,
+  mcp_intake_review_changed: 409,
+  mcp_intake_alias_taken: 409,
+  mcp_intake_policy_denied: 409,
+  mcp_intake_installation_revoked: 409,
+  mcp_intake_not_opted_in: 409,
+  mcp_intake_inventory_stale: 409,
+  mcp_intake_inventory_replaced: 409,
+  mcp_intake_nothing_detected: 409,
+  mcp_config_report_conflict: 409,
+  mcp_config_out_of_order: 409,
+  /** ADR-0224: connection-bound OAuth and revocation. */
+  mcp_oauth_not_configured: 409,
+  mcp_oauth_discovery_failed: 409,
+  mcp_oauth_state_invalid: 409,
+  mcp_oauth_wrong_actor: 409,
+  mcp_oauth_wrong_connection: 409,
+  mcp_oauth_state_replayed: 409,
+  mcp_oauth_state_expired: 409,
+  mcp_oauth_wrong_issuer: 409,
+  mcp_oauth_denied: 409,
+  mcp_oauth_exchange_failed: 409,
+  mcp_oauth_not_authorized: 409,
   /** "Repository change required" was asked for a run that cannot change a repository: its task
    * has no repository or the employee holds no workspace write tool (ADR-0179). */
   repository_change_unavailable: 409,
@@ -250,6 +279,24 @@ export const ERROR_CODES = {
   /** ADR-0219: the deployment has no approved private path to deliver file bytes to a browser;
    * nothing was requested from the installation. */
   preview_unavailable: 409,
+  /** ADR-0223: a skill package's bytes do not match its manifest or the digest that was
+   * reviewed; nothing was previewed, installed or approved. */
+  skill_digest_mismatch: 409,
+  /** ADR-0223: a revoked skill version is never installed or approved again. */
+  skill_revoked: 409,
+  /** ADR-0226: write-back to private folders is not qualified on this deployment. */
+  folder_write_unavailable: 409,
+  /** ADR-0226: the folder's installation is not opted in as a dedicated host. */
+  folder_write_not_dedicated: 409,
+  /** ADR-0226: the batch is not in a state that can be published, reconciled or discarded. */
+  file_batch_not_publishable: 409,
+  /** ADR-0226: the reviewed manifest digest is not the batch's staged manifest. */
+  file_batch_manifest_changed: 409,
+  /** ADR-0226: a selected operation has a collision, missing or refused source, or is
+   * unsupported. */
+  file_batch_operation_blocked: 409,
+  /** ADR-0226: an overwrite or delete was not confirmed by its exact file name. */
+  file_batch_confirmation_required: 409,
   conflict: 409,
   /** ADR-0168: the review a form was opened in is no longer the one the task is in (it ended,
    * or a later review began, even with the same reviewer); nothing was recorded. Listed before

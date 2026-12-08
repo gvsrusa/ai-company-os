@@ -25,6 +25,7 @@ export const BuiltinToolName = z.enum([
   'submit_design_concept',
   'knowledge_search',
   'request_pull_request_merge',
+  'web_search',
 ]);
 /** An integration tool: `http:<alias>` or `mcp:<alias>:<tool>` (ADR-0036). */
 export const IntegrationToolId = z
