@@ -191,3 +191,46 @@ artifact kind `deck`, output `ordinal`/`output_key`/`losses` and receipt
 - Decks are served only through the job's download route (and the BFF), never the raw artifact
   route. Receipt dispatch: a deck receipt is recognised by its observation (`slideOrder` or
   `presentationMode`) ahead of the Word and image receipt hooks.
+
+## Addendum: Markdown, PDF and qualified conversions (Cowork 23e, 2026-12-08)
+
+The same reviewed job now converts documents. No new migration: migration 0239 part 2 (ADR-0245)
+already admits format `conversion`, output roles `markdown`/`pdf`, artifact kinds `markdown` and
+`pdf`, per-output `losses` (jsonb), `output_key`, per-output validations and receipt
+`operation`/`observation`/`losses`.
+
+- **Profiles, each qualified separately.** A body with a `conversion` member
+  (`ConversionProductionRequest`) names one profile. `markdown_to_pdf` and `pdf_to_markdown`
+  (text-bearing PDFs only) are available. `markdown_to_docx` is listed but **unavailable**: it
+  needs the 23c Word writer plus its own edit/reopen qualification, and is refused with 409
+  `artifact_production_route_unqualified`; nothing approximates it. OCR of scanned PDFs is not
+  qualified (`image_only_pdf`). The source type is sniffed from the bytes (`%PDF-`, or UTF-8
+  text), not taken from the stored MIME. Encrypted PDFs, PDFs with JavaScript/launch/embedded
+  files, and Markdown with script, iframe, `on*=` handlers or `javascript:` links are refused.
+- **Losses are stated per element**, at preview (`expectedLosses`) and on the output (`losses`):
+  e.g. `image 1: image_not_embedded`, `paragraph 4: missing_glyph`, `page 2: layout_not_preserved`.
+  The request says what must be kept (`preserve`: text order, headings, links, tables, images)
+  and a text-loss tolerance in ‰; a requested preservation broken by an expected loss is listed
+  in `conflicts` at preview and fails validation.
+- **Producer** (`conversion/`) runs in the API, network-denied. Markdown is parsed with
+  `pulldown-cmark =0.13.6`; the PDF is written by hand (PDF 1.7, deterministic, the standard
+  Helvetica/Courier faces with WinAnsiEncoding, outline from headings, URI link annotations,
+  tables drawn as a grid). Characters outside Windows-1252 are drawn as `?` and stated as
+  `missing_glyph`; images are never fetched. PDF → Markdown reads with `lopdf =0.47.0`: text in
+  content order, `#` headings from the outline, link targets per page. The Chromium-based
+  `crates/render` was not reused: it is a separate process with its own network posture, and the
+  standard faces suffice for a measured, deterministic lane.
+- **Validator** never calls the producer. It reads the source itself (CommonMark walk or its own
+  content-stream text walk over lopdf's object model) and the delivered bytes, and measures text
+  order (in-order word match, ‰ missing), headings, links, tables (each table matched from its
+  best start), images, bounds and active content. For PDF → Markdown the validator and producer
+  share lopdf's object parser (not the text walk); the reader receipt is the independent check.
+- **Reader receipts.** A PDF output is accepted by `compare_pages` (page count and text an
+  independent renderer extracted, e.g. poppler `pdftotext`); a Markdown output by `edit_reopen`
+  (one find/replace saved, text and headings after reopening). `independentlyAccepted` needs a
+  passed receipt of the required operation on the delivered digest. Receipt dispatch: a
+  `compare_pages`/`edit_reopen` body is claimed for a `conversion` job first; any other job falls
+  through to the deck, Word and image lanes.
+- **No display derivative** is generated; the PDF is downloaded as an attachment. Outputs are
+  served only through the job's download route (and the BFF, which rechecks type, `%PDF-`
+  magic, bound and digest), never the raw artifact route.
