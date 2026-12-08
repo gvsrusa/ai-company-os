@@ -68,7 +68,7 @@ authRequired|unsupported|policyDenied|unavailable` with a stable code), requests
   responders. Real provider qualification is an attended owner action.
 - Paid qualification has its own reserved/settled record, capped at $1 per request, outside the
   run spend ledger; an abandoned paid call is recorded ambiguous. No in-flight cancellation.
-- Concurrent requests with the same idempotency key may both send before one stores the key.
+- Concurrent requests with the same idempotency key send at most one request (addendum below).
 - Reasoning and image input cannot be qualified until an adapter sends them.
 
 ## Tests
@@ -79,3 +79,21 @@ settlement); `packages/contracts/src/model-capabilities.test.ts`; web
 `tests/integration/cowork-model-capabilities.api.test.ts`;
 `tests/security/cowork-model-capabilities.api.test.ts`; e2e
 `tests/e2e/cowork-model-capabilities.spec.ts` (written, not run).
+
+## Addendum (2026-12-07): one provider send per idempotency key
+
+The shared `PostKey::replay` lock is transaction-scoped, and qualification commits before the send
+so a slow destination does not hold the tenant transaction. Two same-key requests could therefore
+both pass `replay`, both send (a paid call could be charged twice) and the second then failed with
+500 on the duplicate `idempotency_keys` row.
+
+`PostKey::hold` (`crates/api/src/idempotency.rs`) now takes a second advisory lock,
+`idem-effect:{user}:{key}`, in its own short transaction on a separate pooled connection, before
+`replay`, and keeps it until the result is stored and committed. A same-key request waits for it,
+then `replay` returns the stored response (identical 201 body) or `idempotency_key_reuse` (422) for
+a different body; it never sends. A wait beyond `lock_timeout` 9 s (below the pool's 10 s
+`statement_timeout`; one send is bounded at 20 s) answers 409 `conflict` "still in progress",
+following the `approvals/revoke.rs` precedent. The lock ends with its transaction, so an error or
+panic path releases it on rollback. Requests without a key are unchanged. No schema change.
+Tested in `tests/integration/cowork-model-capabilities.api.test.ts` (concurrent same body;
+concurrent different body) against a responder that delays its answer.
