@@ -92,6 +92,7 @@ export * from './reviewed-operations.js';
 export * from './admission-reservations.js';
 export * from './admission-status.js';
 export * from './assistant-defaults.js';
+export * from './assistant-proposals.js';
 export * from './web-retrieval.js';
 export * from './mcp-intake.js';
 export * from './skill-versions.js';

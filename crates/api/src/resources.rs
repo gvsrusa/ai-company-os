@@ -8,6 +8,7 @@ pub mod artifact_workbench;
 pub mod artifact_production;
 pub mod artifacts;
 pub mod assets;
+pub mod assistant_proposals;
 pub mod assistant_settings;
 pub mod baselines;
 pub mod blueprints;

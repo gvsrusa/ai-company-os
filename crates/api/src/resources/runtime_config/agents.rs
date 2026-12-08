@@ -109,6 +109,15 @@ async fn insert(app: &App, id: &RequestId, key: &str, req: Request) -> Result<Re
             }
         })?;
     let dto = one(&mut ctx.tx, AGENT, &key).await?;
+    // ADR-0240: a request naming a reviewed card preview must create exactly its content.
+    crate::resources::assistant_proposals::record_card_import(
+        &mut ctx.tx,
+        req.headers(),
+        &company,
+        &data,
+        &key,
+    )
+    .await?;
     let metadata = json!({"slug":dto["slug"],"allowedTools":dto["allowedTools"],"modelRoutes":dto["modelRoutes"],"workerPoolId":dto["workerPoolId"],"designRole":dto["designRole"]});
     change::Change {
         tenant: &ctx.tenant,

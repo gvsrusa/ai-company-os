@@ -45,6 +45,13 @@ import {
   type Settings,
 } from './model';
 import { AssistantOrder } from './order';
+import { AssistantProposal } from '@aicos/contracts';
+import { ProposalReview } from '@/components/assistant-proposals/review';
+import {
+  ProposeDefaultsChange,
+  ProposeSettingsChange,
+} from '@/components/assistant-proposals/propose';
+import { FocusField } from '@/components/assistant-proposals/focus-field';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
 export const metadata: Metadata = { title: 'Manage assistants' };
@@ -97,7 +104,10 @@ export default async function InstalledAssistants({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { tenantId, companyId } = await params;
-  const query = readQuery(await searchParams);
+  const sp = await searchParams;
+  const query = readQuery(sp);
+  // Cowork 05c (ADR-0240): `?proposal=` opens a contextual proposal on its editor.
+  const proposalId = readQuery({ agent: sp.proposal }).agent;
   const T = { tenantId };
   const c = encodeURIComponent(companyId);
   const base = `/t/${tenantId}/c/${companyId}`;
@@ -247,6 +257,15 @@ export default async function InstalledAssistants({
     ? (openProjects.find((p) => p.id === query.project)?.name ?? 'this project')
     : company.name;
   const d = defaults?.ok ? defaults.data : null;
+  const proposal = proposalId
+    ? await maybe(
+        api(
+          AssistantProposal,
+          `/v1/companies/${c}/assistant-proposals/${encodeURIComponent(proposalId)}`,
+          T,
+        ),
+      )
+    : null;
 
   const settingsFields: FieldSpec[] = [
     {
@@ -426,6 +445,28 @@ export default async function InstalledAssistants({
             />
           </div>
           {listError}
+          <FocusField fallback="identity-h" />
+          {proposal?.ok && proposal.data.target.agentId === s.agentId ? (
+            <ProposalReview
+              p={proposal.data}
+              tenantId={tenantId}
+              companyId={companyId}
+              returnHref={here({
+                agent: s.agentId,
+                ...(proposal.data.target.projectId
+                  ? { project: proposal.data.target.projectId }
+                  : {}),
+              })}
+            />
+          ) : (
+            proposalId && (
+              <p className="notice" role="status">
+                {proposal && !proposal.ok && proposal.status !== 404
+                  ? proposal.problem.detail
+                  : 'That proposal was not found for this assistant, or it is not visible to you.'}
+              </p>
+            )
+          )}
           {query.duplicated && s.lineage?.sourceAgentId === query.duplicated && (
             <div className="notice ok" role="status">
               <strong>Duplicated: {s.name} is a new employee.</strong> It is hidden from pickers and
@@ -488,7 +529,22 @@ export default async function InstalledAssistants({
             </Section>
           )}
 
-          <Section id="identity-h" title="Identity and suggestions">
+          <Section
+            id="identity-h"
+            title="Identity and suggestions"
+            action={
+              !retired && canPlan ? (
+                <ProposeSettingsChange
+                  tenantId={tenantId}
+                  companyId={companyId}
+                  agentId={s.agentId}
+                  name={s.name}
+                  revision={s.revision}
+                  current={{ avatar: s.avatar, emoji: s.emoji, suggestions: s.suggestions }}
+                />
+              ) : undefined
+            }
+          >
             {manage && !retired ? (
               <ActionForm
                 key={`${s.agentId}:${s.revision}`}
@@ -520,7 +576,27 @@ export default async function InstalledAssistants({
           </Section>
 
           {!retired && (
-            <Section id="defaults-h" title="Your remembered defaults">
+            <Section
+              id="defaults-h"
+              title="Your remembered defaults"
+              action={
+                d && canPlan ? (
+                  <ProposeDefaultsChange
+                    tenantId={tenantId}
+                    companyId={companyId}
+                    target={{
+                      type: 'pickerDefaults',
+                      agentId: s.agentId,
+                      projectId: query.project ?? null,
+                    }}
+                    name={s.name}
+                    revision={d.revision}
+                    routes={s.modelRoutes}
+                    current={{ model: d.model, reasoning: d.reasoning }}
+                  />
+                ) : undefined
+              }
+            >
               <p className="m-0 mb-3 px-4 text-[13px] text-muted-foreground">
                 Only you see these. They are used when you pick {s.name} for {destination}, and
                 checked again against its routes and the policy each time; you can change them per

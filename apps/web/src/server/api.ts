@@ -15,6 +15,8 @@ export interface ApiOptions {
   tenantId?: string;
   ifMatch?: number;
   idempotencyKey?: string;
+  /** Extra request headers that bind a write to what was reviewed (ADR-0240). */
+  headers?: Record<string, string>;
   /** True inside Server Actions/Route Handlers, where refreshed cookies can be written. */
   canWriteCookies?: boolean;
 }
@@ -58,6 +60,7 @@ export async function api<S extends z.ZodType>(
   if (opts.tenantId) h['X-Tenant-Id'] = opts.tenantId;
   if (opts.ifMatch !== undefined) h['If-Match'] = `"${opts.ifMatch}"`;
   if (opts.idempotencyKey) h['Idempotency-Key'] = opts.idempotencyKey;
+  Object.assign(h, opts.headers);
   const res = await fetch(new URL(path, webEnv().API_BASE_URL), {
     method: opts.method ?? 'GET',
     headers: h,

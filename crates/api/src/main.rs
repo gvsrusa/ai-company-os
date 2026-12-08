@@ -455,6 +455,7 @@ async fn main() -> Result<()> {
         .merge(resources::incidents::router())
         .merge(resources::runtime_config::router())
         .merge(resources::assistant_settings::router())
+        .merge(resources::assistant_proposals::router())
         .merge(resources::model_capabilities::router())
         .merge(resources::model_keys::router())
         .merge(resources::mcp_intake::router())
