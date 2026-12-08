@@ -182,6 +182,27 @@ import {
   FolderWriteOptInResult,
   FolderWriteSettings,
 } from './file-batches.js';
+import {
+  FolderBatchStaged,
+  FolderCapabilitiesRecorded,
+  FolderCapabilitiesReport,
+  FolderExplorer,
+  FolderExplorerQuery,
+  FolderIntake,
+  FolderIntakeAnswer,
+  FolderIntakeCreate,
+  FolderIntakeEmpty,
+  FolderIntakeFailure,
+  FolderIntakeLease,
+  FolderIntakeLeaseRequest,
+  FolderIntakePreview,
+  FolderIntakePreviewRequest,
+  FolderIntakeRenew,
+  FolderIntakeRenewed,
+  FolderIntakeSave,
+  FolderIntakeTransfer,
+  FolderTransferCreate,
+} from './folder-intake.js';
 import { CoworkWorkPage, CoworkWorkQuery } from './cowork-work.js';
 import {
   CoworkSessionCreate,
@@ -817,6 +838,24 @@ export const API_ROUTES = [
   ['post', '/v1/file-batches/:batchId/publish'],
   ['post', '/v1/file-batches/:batchId/reconcile'],
   ['post', '/v1/file-batches/:batchId/discard'],
+  // ADR-0219 addendum (09b): file intake, multi-root explorer, save and copy.
+  ['put', '/v1/worker-pools/installations/:installationId/folder-capabilities'],
+  ['post', '/v1/worker-pools/installations/:installationId/folder-intake-jobs/lease'],
+  ['post', '/v1/worker-pools/installations/:installationId/folder-intake-jobs/:transferId/renew'],
+  ['post', '/v1/worker-pools/installations/:installationId/folder-intake-jobs/:transferId/result'],
+  ['post', '/v1/worker-pools/installations/:installationId/folder-intake-jobs/:transferId/fail'],
+  ['get', '/v1/worker-pools/installations/:installationId/folder-intake-jobs/:transferId/content'],
+  ['put', '/v1/worker-pools/installations/:installationId/folder-intake-jobs/:transferId/content'],
+  ['post', '/v1/projects/:projectId/folder-intakes/preview'],
+  ['post', '/v1/projects/:projectId/folder-intakes'],
+  ['get', '/v1/projects/:projectId/folder-explorer'],
+  ['post', '/v1/projects/:projectId/folder-transfers'],
+  ['get', '/v1/folder-intakes/:intakeId'],
+  ['put', '/v1/folder-intakes/:intakeId/items/:itemId/content'],
+  ['post', '/v1/folder-intakes/:intakeId/items/:itemId/downloads'],
+  ['post', '/v1/folder-intakes/:intakeId/save'],
+  ['get', '/v1/folder-intake-transfers/:transferId'],
+  ['get', '/v1/folder-intake-transfers/:transferId/content'],
   ['post', '/v1/projects/:projectId/tasks'],
   ['get', '/v1/projects/:projectId/tasks'],
   ['get', '/v1/tasks/:taskId'],
@@ -1452,6 +1491,204 @@ function fileBatchPaths() {
     '/v1/file-batches/{batchId}/discard': {
       post: batchChange(FileBatchEmpty, {
         '200': { description: 'Discarded', headers: etag, ...json(FileBatch) },
+      }),
+    },
+  };
+}
+
+/** ADR-0219 addendum (09b): file intake, the multi-root explorer, save and copy. */
+function folderIntakePaths() {
+  const base = '/v1/worker-pools/installations/{installationId}/folder-intake-jobs';
+  const transfer = z.object({ installationId: Uuid, transferId: Uuid });
+  const leaseQuery = z.object({ leaseId: Uuid });
+  const machine = {
+    '400': errors['400'],
+    '401': errors['401'],
+    '403': problem('The shared pool token cannot move intake bytes (`installation_required`)'),
+    '404': errors['404'],
+    '409': problem(
+      'Ended, expired, lease lost, the grant changed (`folder_grant_changed`) or another installation (`installation_mismatch`)',
+    ),
+    '429': problem('Rate limited'),
+  };
+  const transport = (params: z.ZodObject, body: z.ZodType, ok: Record<string, unknown>) => ({
+    post: {
+      security: [{ bearer: [] }],
+      requestParams: { path: params },
+      requestBody: json(body),
+      responses: { ...ok, ...machine },
+    },
+  });
+  const bytes = {
+    content: {
+      'application/octet-stream': { schema: { type: 'string' as const, format: 'binary' } },
+    },
+  };
+  const keyed = tenantHeader.extend({ 'idempotency-key': z.string().min(8).max(128) });
+  const intakeConflicts = problem(
+    'No private path (`folder_intake_unavailable`), unsupported worker (`folder_worker_unsupported`), revoked installation (`folder_root_inactive`), grant changed (`folder_grant_changed`), expired (`folder_intake_expired`), item state (`folder_intake_item_state`), busy (`folder_intake_item_busy`) or relay full (`folder_intake_capacity`)',
+  );
+  const batchConflicts = problem(
+    'Write-back unavailable (`folder_write_unavailable`), unsupported worker (`folder_worker_unsupported`), grant changed (`folder_grant_changed`), already saved (`folder_intake_saved`), destination changed (`folder_intake_destination_changed`), different installations (`folder_transfer_boundary`) or nothing pinned (`folder_intake_item_state`)',
+  );
+  return {
+    '/v1/worker-pools/installations/{installationId}/folder-capabilities': {
+      put: {
+        security: [{ bearer: [] }],
+        requestParams: { path: z.object({ installationId: Uuid }) },
+        requestBody: json(FolderCapabilitiesReport),
+        responses: {
+          '200': { description: 'Recorded', ...json(FolderCapabilitiesRecorded) },
+          ...machine,
+        },
+      },
+    },
+    [`${base}/lease`]: transport(z.object({ installationId: Uuid }), FolderIntakeLeaseRequest, {
+      '200': { description: 'A transfer leased for 60 seconds', ...json(FolderIntakeLease) },
+      '204': { description: 'No transfer for this installation within the wait' },
+    }),
+    [`${base}/{transferId}/renew`]: transport(transfer, FolderIntakeRenew, {
+      '200': { description: 'Renewed', ...json(FolderIntakeRenewed) },
+    }),
+    [`${base}/{transferId}/result`]: transport(transfer, FolderIntakeAnswer, {
+      '204': { description: 'Recorded: pinned, delivered or refused as not the declared bytes' },
+      '410': problem('A download whose bytes are no longer relayed (`folder_intake_bytes_gone`)'),
+    }),
+    [`${base}/{transferId}/fail`]: transport(transfer, FolderIntakeFailure, {
+      '204': { description: 'Refusal recorded' },
+    }),
+    [`${base}/{transferId}/content`]: {
+      get: {
+        security: [{ bearer: [] }],
+        requestParams: { path: transfer, query: leaseQuery },
+        responses: {
+          '200': { description: 'The bytes a person sent (upload)', ...bytes },
+          '410': problem('The relay no longer holds them (`folder_intake_bytes_gone`)'),
+          ...machine,
+        },
+      },
+      put: {
+        security: [{ bearer: [] }],
+        requestParams: { path: transfer, query: leaseQuery },
+        requestBody: bytes,
+        responses: {
+          '204': { description: 'The pinned bytes wait in the relay for the asker (download)' },
+          '413': problem('Larger than the pinned file'),
+          '422': problem('Not the pinned size and digest (`folder_intake_digest_mismatch`)'),
+          ...machine,
+        },
+      },
+    },
+    '/v1/projects/{projectId}/folder-intakes/preview': {
+      post: op({
+        requestParams: { path: z.object({ projectId: Uuid }), header: tenantHeader },
+        requestBody: json(FolderIntakePreviewRequest),
+        responses: {
+          '200': { description: 'Per-file checks', ...json(FolderIntakePreview) },
+          ...errors,
+        },
+      }),
+    },
+    '/v1/projects/{projectId}/folder-intakes': {
+      post: op({
+        requestParams: { path: z.object({ projectId: Uuid }), header: keyed },
+        requestBody: json(FolderIntakeCreate),
+        responses: {
+          '200': { description: 'Replay of the same declaration', ...json(FolderIntake) },
+          '201': { description: 'Declared; send each file next', ...json(FolderIntake) },
+          ...errors,
+          '409': intakeConflicts,
+          '422': problem('Idempotency key reused with a different declaration'),
+        },
+      }),
+    },
+    '/v1/projects/{projectId}/folder-explorer': {
+      get: op({
+        requestParams: {
+          path: z.object({ projectId: Uuid }),
+          header: tenantHeader,
+          query: FolderExplorerQuery,
+        },
+        responses: {
+          '200': { description: 'Granted roots and matches', ...json(FolderExplorer) },
+          ...errors,
+          '409': problem('The visible roots changed since the cursor (`folder_cursor_stale`)'),
+        },
+      }),
+    },
+    '/v1/projects/{projectId}/folder-transfers': {
+      post: op({
+        requestParams: { path: z.object({ projectId: Uuid }), header: keyed },
+        requestBody: json(FolderTransferCreate),
+        responses: {
+          '200': { description: 'Replay', ...json(FolderBatchStaged) },
+          '202': {
+            description: 'Copy proposed; the installation stages it',
+            ...json(FolderBatchStaged),
+          },
+          ...errors,
+          '403': problem('Wrong role, or no current stage grant (`folder_write_grant_required`)'),
+          '409': batchConflicts,
+          '422': problem('Idempotency key reused with a different copy'),
+        },
+      }),
+    },
+    '/v1/folder-intakes/{intakeId}': {
+      get: tenantGet({ intakeId: Uuid }, FolderIntake),
+    },
+    '/v1/folder-intakes/{intakeId}/items/{itemId}/content': {
+      put: op({
+        requestParams: { path: z.object({ intakeId: Uuid, itemId: Uuid }), header: tenantHeader },
+        requestBody: bytes,
+        responses: {
+          '200': { description: 'Already pinned; nothing sent again', ...json(FolderIntake) },
+          '202': { description: 'Sent; the installation pins it', ...json(FolderIntake) },
+          ...errors,
+          '409': intakeConflicts,
+          '413': problem('Larger than declared'),
+          '422': problem('Not the declared size and digest (`folder_intake_digest_mismatch`)'),
+        },
+      }),
+    },
+    '/v1/folder-intakes/{intakeId}/items/{itemId}/downloads': {
+      post: op({
+        requestParams: { path: z.object({ intakeId: Uuid, itemId: Uuid }), header: tenantHeader },
+        requestBody: json(FolderIntakeEmpty),
+        responses: {
+          '202': {
+            description: 'The installation sends the pinned bytes',
+            ...json(FolderIntakeTransfer),
+          },
+          ...errors,
+          '409': intakeConflicts,
+        },
+      }),
+    },
+    '/v1/folder-intakes/{intakeId}/save': {
+      post: op({
+        requestParams: { path: z.object({ intakeId: Uuid }), header: keyed },
+        requestBody: json(FolderIntakeSave),
+        responses: {
+          '200': { description: 'Replay', ...json(FolderBatchStaged) },
+          '202': { description: 'Import batch proposed; review it', ...json(FolderBatchStaged) },
+          ...errors,
+          '403': problem('Wrong role, or no current stage grant (`folder_write_grant_required`)'),
+          '409': batchConflicts,
+          '422': problem('Idempotency key reused'),
+        },
+      }),
+    },
+    '/v1/folder-intake-transfers/{transferId}': {
+      get: tenantGet({ transferId: Uuid }, FolderIntakeTransfer),
+    },
+    '/v1/folder-intake-transfers/{transferId}/content': {
+      get: op({
+        requestParams: { path: z.object({ transferId: Uuid }), header: tenantHeader },
+        responses: {
+          '200': { description: 'The pinned file (for the asker, 5 minutes)', ...bytes },
+          ...errors,
+          '409': problem('The link is stale (`folder_intake_download_expired`)'),
+        },
       }),
     },
   };
@@ -2898,6 +3135,7 @@ export function buildOpenApi(): OpenApiDocument {
         get: tenantGet({ taskId: Uuid }, TaskFolderPinList),
       },
       ...fileBatchPaths(),
+      ...folderIntakePaths(),
       '/v1/companies/{companyId}/execution-policy': {
         get: tenantGet({ companyId: Uuid }, ExecutionPolicy),
         put: op({

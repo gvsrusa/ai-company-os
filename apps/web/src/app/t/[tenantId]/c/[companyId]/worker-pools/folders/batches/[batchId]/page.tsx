@@ -23,7 +23,13 @@ export const metadata: Metadata = { title: 'Review file batch' };
 export const dynamic = 'force-dynamic';
 
 const short = (d: string | null) => (d === null ? '—' : d === 'absent' ? 'absent' : d.slice(7, 19));
-const KIND = { move: 'Move', merge: 'Merge', delete: 'Delete' } as const;
+const KIND = {
+  move: 'Move',
+  merge: 'Merge',
+  delete: 'Delete',
+  import: 'Save sent file',
+  copy: 'Copy',
+} as const;
 
 /**
  * ADR-0226 (Cowork 10): review one batch's staged manifest, then publish exactly the selected

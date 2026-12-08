@@ -24,6 +24,7 @@ pub mod dispatch;
 pub mod file_batches;
 pub mod file_starts;
 pub mod folder_grants;
+pub mod folder_intake;
 pub mod grants;
 pub mod impact;
 pub mod incidents;

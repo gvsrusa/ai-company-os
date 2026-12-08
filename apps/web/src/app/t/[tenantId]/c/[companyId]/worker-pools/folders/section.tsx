@@ -1,5 +1,6 @@
 import { FolderRootList, type FolderRootSummary } from '@aicos/contracts';
 import { FolderLock } from 'lucide-react';
+import Link from 'next/link';
 import { Suspense } from 'react';
 import { ActionForm } from '@/components/action-form';
 import { Mono, Section, StatusBadge } from '@/components/bits';
@@ -123,12 +124,44 @@ async function Folders({ tenantId, companyId }: Props) {
           </Table>
         </div>
       )}
+      <FolderProjects tenantId={tenantId} companyId={companyId} items={items} projects={projects} />
       <p className="m-0 border-t px-4 py-3 text-muted-foreground">
         {LEDE}{' '}
         {previewDelivery === 'unavailable' &&
           'This deployment has no approved private path for file contents, so previews and pins are unavailable; listing still works.'}
       </p>
     </Section>
+  );
+}
+
+/** ADR-0219 addendum (09b): each project's granted folders, side by side. */
+function FolderProjects({
+  tenantId,
+  companyId,
+  items,
+  projects,
+}: {
+  tenantId: string;
+  companyId: string;
+  items: FolderRootSummary[];
+  projects: { id: string; name: string }[];
+}) {
+  const granted = projects.filter((p) =>
+    items.some((r) => r.grants.some((g) => g.active && g.projectId === p.id)),
+  );
+  if (!granted.length) return null;
+  return (
+    <nav aria-label="Folders by project" className="border-t px-4 py-3">
+      <span className="text-muted-foreground">Open a project’s folders: </span>
+      {granted.map((p, i) => (
+        <span key={p.id}>
+          {i > 0 && ' · '}
+          <Link href={`/t/${tenantId}/c/${companyId}/worker-pools/folders/explore/${p.id}`}>
+            {p.name}
+          </Link>
+        </span>
+      ))}
+    </nav>
   );
 }
 
