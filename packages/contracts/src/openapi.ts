@@ -100,13 +100,20 @@ import {
   WorkbenchViewerProfile,
 } from './workbench-viewers.js';
 import {
-  ArtifactProduction,
   ArtifactProductionConfirm,
-  ArtifactProductionList,
   ArtifactProductionPreview,
   ArtifactProductionReaderReceiptCreate,
   ArtifactProductionRequest,
 } from './artifact-production.js';
+import {
+  ImageProductionConfirm,
+  ImageProductionOperations,
+  ImageProductionPreview,
+  ImageProductionRequest,
+  ImageReaderReceiptCreate,
+  ProductionJob,
+  ProductionJobList,
+} from './image-production.js';
 import {
   ArtifactEditCompareQuery,
   ArtifactEditComparison,
@@ -1446,6 +1453,9 @@ export const API_ROUTES = [
   ['post', '/v1/tasks/:taskId/artifact-productions/:jobId/attempts'],
   ['get', '/v1/tasks/:taskId/artifact-productions/:jobId/outputs/:role'],
   ['post', '/v1/tasks/:taskId/artifact-productions/:jobId/reader-receipts'],
+  // Cowork 23b (ADR-0238 addendum): image operations and identified batch outputs.
+  ['get', '/v1/tasks/:taskId/artifact-productions/image-operations'],
+  ['get', '/v1/tasks/:taskId/artifact-productions/:jobId/outputs/:role/:outputId'],
   ['get', '/v1/tasks/:taskId/artifact-edits/compare'],
   // Cowork 22d (ADR-0233): the personal artifact workbench of one project.
   ['get', '/v1/projects/:projectId/artifact-workbench'],
@@ -7362,21 +7372,34 @@ export function buildOpenApi(): OpenApiDocument {
         }),
       },
       '/v1/tasks/{taskId}/artifact-productions/preview': {
-        post: tenantPost({ taskId: Uuid }, ArtifactProductionRequest, ArtifactProductionPreview),
+        post: tenantPost(
+          { taskId: Uuid },
+          z.union([ArtifactProductionRequest, ImageProductionRequest]),
+          z.union([ArtifactProductionPreview, ImageProductionPreview]),
+        ),
+      },
+      '/v1/tasks/{taskId}/artifact-productions/image-operations': {
+        get: tenantGet({ taskId: Uuid }, ImageProductionOperations),
       },
       '/v1/tasks/{taskId}/artifact-productions': {
-        get: tenantGet({ taskId: Uuid }, ArtifactProductionList),
+        get: tenantGet({ taskId: Uuid }, ProductionJobList),
         post: op({
           requestParams: {
             path: z.object({ taskId: Uuid }),
             header: tenantHeader.extend({ 'idempotency-key': z.string().min(8).max(128) }),
           },
-          requestBody: { content: { 'application/json': { schema: ArtifactProductionConfirm } } },
+          requestBody: {
+            content: {
+              'application/json': {
+                schema: z.union([ArtifactProductionConfirm, ImageProductionConfirm]),
+              },
+            },
+          },
           responses: {
-            '200': { description: 'Replayed (no-store)', ...json(ArtifactProduction) },
+            '200': { description: 'Replayed (no-store)', ...json(ProductionJob) },
             '201': {
               description: 'Confirmed; first attempt run (no-store)',
-              ...json(ArtifactProduction),
+              ...json(ProductionJob),
             },
             ...errors,
             '409': problem('Unavailable, unqualified route or closed task'),
@@ -7386,10 +7409,29 @@ export function buildOpenApi(): OpenApiDocument {
         }),
       },
       '/v1/tasks/{taskId}/artifact-productions/{jobId}': {
-        get: tenantGet({ taskId: Uuid, jobId: Uuid }, ArtifactProduction),
+        get: tenantGet({ taskId: Uuid, jobId: Uuid }, ProductionJob),
       },
       '/v1/tasks/{taskId}/artifact-productions/{jobId}/attempts': {
-        post: tenantPost({ taskId: Uuid, jobId: Uuid }, null, ArtifactProduction),
+        post: tenantPost({ taskId: Uuid, jobId: Uuid }, null, ProductionJob),
+      },
+      '/v1/tasks/{taskId}/artifact-productions/{jobId}/outputs/{role}/{outputId}': {
+        get: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid, jobId: Uuid, role: z.enum(['image']), outputId: Uuid }),
+            header: tenantHeader,
+          },
+          responses: {
+            '200': {
+              description:
+                'One identified, digest-checked output of a batch, as an attachment (no-store)',
+              content: {
+                'image/png': { schema: { type: 'string', format: 'binary' } },
+                'image/jpeg': { schema: { type: 'string', format: 'binary' } },
+              },
+            },
+            ...errors,
+          },
+        }),
       },
       '/v1/tasks/{taskId}/artifact-productions/{jobId}/outputs/{role}': {
         get: op({
@@ -7414,8 +7456,8 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/tasks/{taskId}/artifact-productions/{jobId}/reader-receipts': {
         post: tenantPost(
           { taskId: Uuid, jobId: Uuid },
-          ArtifactProductionReaderReceiptCreate,
-          ArtifactProduction,
+          z.union([ArtifactProductionReaderReceiptCreate, ImageReaderReceiptCreate]),
+          ProductionJob,
           '201',
         ),
       },
