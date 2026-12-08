@@ -51,6 +51,7 @@ import { LeaseAttemptsSection } from '@/components/run-lease-attempts';
 import { RunFileStartSection } from '@/components/run-file-start';
 import { RunPublicationCheckSection } from '@/components/run-publication-check';
 import { KnowledgeReceivedSection, receiptCursor } from '@/components/knowledge-receipts';
+import { WebRetrievalSection } from '@/components/web-retrieval';
 import { cancelRunAction } from '@/app/runtime-actions';
 import { api } from '@/server/api';
 import { canCreateProjects, loadPeople, loadTenant, must } from '@/server/data';
@@ -947,6 +948,13 @@ export default async function RunInspector({
               cursor={receiptCursor(sp.kr)}
               granted={run.authzCtx.tools.includes('knowledge_search')}
               eventLink={eventLink}
+            />
+
+            {/* ADR-0227: the run's bounded, sourced web searches. */}
+            <WebRetrievalSection
+              tenantId={tenantId}
+              runId={runId}
+              granted={run.authzCtx.tools.includes('web_search')}
             />
 
             {leasesRes &&

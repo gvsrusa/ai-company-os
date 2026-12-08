@@ -68,6 +68,7 @@ pub mod task_coordinator;
 pub mod task_dependencies;
 pub mod tasks;
 pub mod trackers;
+pub mod web_retrieval;
 pub mod work_queue;
 pub mod write;
 use crate::http::Entity;

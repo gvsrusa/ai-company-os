@@ -512,6 +512,7 @@ async fn main() -> Result<()> {
         .merge(resources::subscriptions::router())
         .merge(resources::connections::router())
         .merge(resources::credential_broker::router())
+        .merge(resources::web_retrieval::router())
         .merge(resources::repositories::router())
         .route(
             "/v1/artifacts/{artifact_id}",
