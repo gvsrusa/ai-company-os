@@ -150,6 +150,32 @@ export const ERROR_CODES = {
   /** ADR-0220: the installation already recorded a CLI inventory report with this or a later
    * sequence; nothing changed. */
   cli_inventory_out_of_order: 409,
+  /** ADR-0224: MCP intake review and detected configuration. */
+  mcp_intake_wrong_actor: 409,
+  mcp_intake_already_applied: 409,
+  mcp_intake_review_expired: 409,
+  mcp_intake_review_changed: 409,
+  mcp_intake_alias_taken: 409,
+  mcp_intake_policy_denied: 409,
+  mcp_intake_installation_revoked: 409,
+  mcp_intake_not_opted_in: 409,
+  mcp_intake_inventory_stale: 409,
+  mcp_intake_inventory_replaced: 409,
+  mcp_intake_nothing_detected: 409,
+  mcp_config_report_conflict: 409,
+  mcp_config_out_of_order: 409,
+  /** ADR-0224: connection-bound OAuth and revocation. */
+  mcp_oauth_not_configured: 409,
+  mcp_oauth_discovery_failed: 409,
+  mcp_oauth_state_invalid: 409,
+  mcp_oauth_wrong_actor: 409,
+  mcp_oauth_wrong_connection: 409,
+  mcp_oauth_state_replayed: 409,
+  mcp_oauth_state_expired: 409,
+  mcp_oauth_wrong_issuer: 409,
+  mcp_oauth_denied: 409,
+  mcp_oauth_exchange_failed: 409,
+  mcp_oauth_not_authorized: 409,
   /** "Repository change required" was asked for a run that cannot change a repository: its task
    * has no repository or the employee holds no workspace write tool (ADR-0179). */
   repository_change_unavailable: 409,

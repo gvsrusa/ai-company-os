@@ -31,6 +31,7 @@ mod integration_input;
 pub mod invitations;
 pub mod knowledge;
 pub mod lifecycle;
+pub mod mcp_intake;
 pub mod membership;
 pub mod merge_mode;
 pub mod merge_policy;
