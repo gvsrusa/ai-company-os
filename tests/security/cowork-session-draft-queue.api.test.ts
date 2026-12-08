@@ -210,7 +210,7 @@ describe('delivery facts belong to the turn backend', () => {
     expect((await w.asRun(t.runId, forged).fetch()).status).toBe(401);
     expect((await w.asRun(t.runId, w.envelope(tb.runId)).fetch()).status).toBe(401);
     const foreign = await w.asRun(t.runId, w.envelope(t.runId, randomUUID())).fetch();
-    expect(foreign.status === 200 ? foreign.body.items : []).toEqual([]);
+    expect(foreign.status).toBe(401);
     // Another turn's run cannot fetch or acknowledge it.
     expect((await w.fetched(tb.runId)).items).toEqual([]);
     const fetched = await w.fetched(t.runId);

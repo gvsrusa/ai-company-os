@@ -342,9 +342,7 @@ describe('agent-created conversations', () => {
       { clientRequestId: randomUUID(), title: 'x' },
       w.envelope(m.run!, randomUUID()),
     );
-    // ponytail: another tenant's envelope fails in the shared service scope (no principal); only
-    // assert that nothing is created, as the 14d run-envelope test does.
-    expect(foreign.status).not.toBe(201);
+    expect(foreign.status).toBe(401);
     await api.anon
       .post(`/v1/agent-runs/${m.run}/cowork-sessions`, {
         clientRequestId: randomUUID(),

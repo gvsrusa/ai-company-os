@@ -114,10 +114,21 @@ use std::collections::HashMap;
 type Tx = Transaction<'static, Postgres>;
 
 async fn service_scope(mut tx: Tx, tenant: String) -> Result<TenantScope, Problem> {
-    let user: String = sqlx::query_scalar("SELECT auth.service_principal($1::text::uuid)::text")
-        .bind(&tenant)
-        .fetch_one(&mut *tx)
-        .await?;
+    // An envelope naming no tenant of this deployment authenticates nothing: answer 401 before
+    // any tenant context is set (DECISIONS.md, slice 21 follow-up). Migration 0017 raises 23503.
+    let unknown = || Problem::UnauthorizedDetail("A valid run envelope is required.");
+    let user: Option<String> =
+        match sqlx::query_scalar("SELECT auth.service_principal($1::text::uuid)::text")
+            .bind(&tenant)
+            .fetch_one(&mut *tx)
+            .await
+        {
+            Err(e) if e.as_database_error().and_then(|d| d.code()).as_deref() == Some("23503") => {
+                return Err(unknown());
+            }
+            r => r?,
+        };
+    let user = user.ok_or_else(unknown)?;
     sqlx::query("SELECT set_config('app.user_id',$1,true),set_config('app.tenant_id',$2,true)")
         .bind(&user)
         .bind(&tenant)

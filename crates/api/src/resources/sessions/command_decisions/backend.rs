@@ -51,20 +51,7 @@ struct Run {
 async fn open(app: &App, headers: &HeaderMap, run: &str) -> Result<Run, Problem> {
     let tenant = envelope(app, headers, run)?;
     let run = run.to_ascii_lowercase();
-    let mut tx = app.db.begin().await?;
-    // An envelope naming no tenant of this deployment authenticates nothing.
-    if let Err(e) = sqlx::query("SELECT auth.service_principal($1::text::uuid)")
-        .bind(&tenant)
-        .execute(&mut *tx)
-        .await
-    {
-        if e.as_database_error().and_then(|d| d.code()).as_deref() == Some("23503") {
-            return Err(Problem::UnauthorizedDetail(
-                "A valid run envelope is required.",
-            ));
-        }
-        return Err(e.into());
-    }
+    let tx = app.db.begin().await?;
     let mut ctx = service_scope(tx, tenant).await?;
     let raw: Option<String> =
         sqlx::query_scalar("SELECT auth.cowork_turn_of_run($1::text::uuid)::text")

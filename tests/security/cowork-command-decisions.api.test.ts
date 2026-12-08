@@ -185,7 +185,7 @@ describe('Cowork 14e: acting as the run', () => {
     const r = await backend(api, w.tenant, other).ask(question());
     expect(r.status).toBe(404);
     const wrong = await backend(api, randomUUID(), t.a!.run).ask(question());
-    expect([401, 404]).toContain(wrong.status);
+    expect(wrong.status).toBe(401);
   });
 
   it('refuses run writes once the run was cancelled', async () => {
