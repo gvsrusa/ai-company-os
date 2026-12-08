@@ -79,6 +79,11 @@ import {
 } from './run-files.js';
 import { ChangeReviewCreate, ChangeReviewResult, ChangesPage, ChangesQuery } from './changes.js';
 import { CoworkRosterPage, CoworkRosterQuery } from './cowork-roster.js';
+import {
+  CriterionEvidence,
+  CriterionEvidencePngQuery,
+  CriterionEvidenceQuery,
+} from './criterion-evidence.js';
 import { EmployeeMcpGrantUpdate, EmployeeMcpGrantView } from './employee-mcp-grants.js';
 import {
   ModelRouteVerificationList,
@@ -754,6 +759,9 @@ export const API_ROUTES = [
   ['put', '/v1/repositories/:repositoryId/merge-mode'],
   ['get', '/v1/approval-requests/:requestId/merge-completion'],
   ['get', '/v1/tasks/:taskId/evidence'],
+  // Cowork 22a: one criterion's evidence, verified, beside review (reuses ADR-0214).
+  ['get', '/v1/tasks/:taskId/criterion-evidence'],
+  ['get', '/v1/tasks/:taskId/criterion-evidence/png'],
   ['get', '/v1/artifacts/:artifactId'],
   ['post', '/v1/projects/:projectId/design-briefs'],
   ['get', '/v1/projects/:projectId/design-briefs'],
@@ -2873,6 +2881,25 @@ export function buildOpenApi(): OpenApiDocument {
         get: tenantGet({ requestId: Uuid }, MergeCompletion),
       },
       '/v1/tasks/{taskId}/evidence': { get: tenantGet({ taskId: Uuid }, TaskEvidence) },
+      '/v1/tasks/{taskId}/criterion-evidence': {
+        get: tenantGet({ taskId: Uuid }, CriterionEvidence, CriterionEvidenceQuery),
+      },
+      '/v1/tasks/{taskId}/criterion-evidence/png': {
+        get: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid }),
+            header: tenantHeader,
+            query: CriterionEvidencePngQuery,
+          },
+          responses: {
+            '200': {
+              description: 'Verified PNG bytes of the evidence (no-store)',
+              content: { 'image/png': { schema: { type: 'string', format: 'binary' } } },
+            },
+            ...errors,
+          },
+        }),
+      },
       '/v1/artifacts/{artifactId}': {
         get: op({
           requestParams: { path: z.object({ artifactId: Uuid }), header: tenantHeader },

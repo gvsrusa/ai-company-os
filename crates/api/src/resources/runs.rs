@@ -3,7 +3,7 @@ mod brief;
 mod events;
 pub(super) use events::PAGE_SIZE;
 mod evidence;
-mod files;
+pub(super) mod files;
 mod leases;
 mod pool_timeline;
 pub(crate) mod publication;
