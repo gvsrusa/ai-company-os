@@ -261,7 +261,8 @@ describe('0204_skill_versions', () => {
     }>(
       `SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class WHERE relname LIKE 'skill\\_%' AND relkind = 'r'`,
     );
-    expect(rls.rows).toHaveLength(7);
+    // 7 from 0204 + 5 from 0209 (Cowork 06b intake/revocation batches/plan receipts).
+    expect(rls.rows).toHaveLength(12);
     for (const r of rls.rows)
       expect([r.relname, r.relrowsecurity, r.relforcerowsecurity]).toEqual([r.relname, true, true]);
   });

@@ -48,7 +48,7 @@ fn import(obj: &Map<String, Value>, extra: &[&str]) -> Result<(String, Package),
 }
 
 /// The visible version of `key`@`version` in `company`: (id, digest, revoked).
-async fn existing(
+pub(in crate::resources::skills) async fn existing(
     tx: &mut Tx,
     company: &str,
     p: &Package,
@@ -66,7 +66,7 @@ async fn existing(
     .await?)
 }
 
-fn version_taken(p: &Package) -> Problem {
+pub(in crate::resources::skills) fn version_taken(p: &Package) -> Problem {
     Problem::CodedConflict(
         "conflict",
         format!(
@@ -78,7 +78,7 @@ fn version_taken(p: &Package) -> Problem {
     )
 }
 
-fn revoked(key: &str, version: &str) -> Problem {
+pub(in crate::resources::skills) fn revoked(key: &str, version: &str) -> Problem {
     Problem::CodedConflict(
         "skill_revoked",
         format!(
@@ -139,7 +139,7 @@ pub(super) async fn preview(
 }
 
 /// Pins `version_id` (with `digest`) as installation revision `prior + 1`.
-async fn pin(
+pub(in crate::resources::skills) async fn pin(
     ctx: &mut TenantScope,
     company: &str,
     key: &str,
@@ -191,7 +191,7 @@ async fn pin(
 }
 
 /// The installation precondition: the revision reviewed is still current.
-async fn current_revision(
+pub(in crate::resources::skills) async fn current_revision(
     tx: &mut Tx,
     company: &str,
     key: &str,
