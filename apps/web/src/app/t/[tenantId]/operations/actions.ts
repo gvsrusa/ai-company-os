@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { revalidatePath } from 'next/cache';
 import {
   CompanyAdmission,
+  CompanyAdmissionLimits,
   CompanyMonitor,
   ProjectSpendLimit,
   ProjectSpendTarget,
@@ -213,5 +214,61 @@ export async function setMonitorModeAction(
       mode === 'act'
         ? `The monitor may now pause new task runs for ${companyName} when a run acts under a revoked mandate.`
         : `The monitor only records what it sees for ${companyName}.`,
+  };
+}
+
+/**
+ * An owner authorizes unattended paid work for one company (ADR-0221): a per-run and a rolling
+ * 24 h amount in US dollars with an expiry. Zero revokes; the next paid call is fenced at once.
+ */
+export async function setAdmissionLimitsAction(
+  tenantId: string,
+  companyId: string,
+  companyName: string,
+  version: number,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const values = {
+    perOccurrence: text(fd, 'perOccurrence'),
+    rolling24h: text(fd, 'rolling24h'),
+    days: text(fd, 'days'),
+  };
+  const per = parseUsd(values.perOccurrence);
+  const rolling = parseUsd(values.rolling24h);
+  const days = Number(values.days);
+  const fieldErrors: Record<string, string> = {};
+  if (per == null || per > 1_000_000)
+    fieldErrors.perOccurrence = 'Enter an amount from 0 to 1 US dollar, for example 0.50.';
+  if (rolling == null || rolling > 10_000_000)
+    fieldErrors.rolling24h = 'Enter an amount from 0 to 10 US dollars, for example 5.';
+  else if (per != null && per > rolling)
+    fieldErrors.perOccurrence = 'Must not exceed the amount per 24 hours.';
+  if (!Number.isInteger(days) || days < 1 || days > 30)
+    fieldErrors.days = 'Enter a whole number of days from 1 to 30.';
+  if (Object.keys(fieldErrors).length) return { fieldErrors, values, nextKey: randomUUID() };
+  const r = await api(
+    CompanyAdmissionLimits,
+    `/v1/companies/${encodeURIComponent(companyId)}/admission-limits`,
+    {
+      method: 'PUT',
+      body: {
+        perOccurrenceMicros: per,
+        rolling24hMicros: rolling,
+        expiresAt: new Date(Date.now() + days * 86_400_000).toISOString(),
+      },
+      tenantId,
+      ifMatch: version,
+      canWriteCookies: true,
+    },
+  );
+  if (!r.ok) return fromProblem(r.problem, values);
+  revalidatePath(`/t/${tenantId}/operations`);
+  return {
+    nextKey: randomUUID(),
+    done:
+      per === 0
+        ? `Unattended paid work is off for ${companyName}; its next paid call is refused.`
+        : `Saved the unattended spend limits of ${companyName}.`,
   };
 }

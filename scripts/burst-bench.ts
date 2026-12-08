@@ -12,7 +12,10 @@
  *   pnpm exec tsx --tsconfig scripts/pool-wait-baseline.tsconfig.json scripts/burst-bench.ts
  * Settings: BENCH_BURSTS (10,100,1000), BENCH_PARKED (10,100,1000 mandated objectives), BENCH_DRILL (40),
  * BENCH_MODEL_DELAY_MS (250), BENCH_B_INTERVAL_MS (1000), BENCH_B_QUIET (20),
- * BENCH_CONCURRENCY (16 API requests in flight), BENCH_TIMEOUT_S (1200 per wait).
+ * BENCH_CONCURRENCY (16 API requests in flight), BENCH_TIMEOUT_S (1200 per wait),
+ * BENCH_MIN_FREE_GIB (10; the 1000 burst is skipped below it),
+ * BENCH_ADMISSION_CAPACITY (32) and BENCH_ADMISSION_HEADROOM (4) for fair admission (ADR-0221;
+ * the API runs the admission scheduler, `ADMISSION_SCHEDULER=true`).
  */
 /* eslint-disable @typescript-eslint/no-non-null-assertion --
    Like the tests: rows read back are ones this script just created; a missing one should fail loudly. */
@@ -55,6 +58,11 @@ const B_QUIET = int('BENCH_B_QUIET', 20);
 const CONC = int('BENCH_CONCURRENCY', 16);
 const TIMEOUT = int('BENCH_TIMEOUT_S', 1200) * 1000;
 const API_POOL = '4';
+const MIN_FREE_GIB = int('BENCH_MIN_FREE_GIB', 10);
+const ADMISSION = {
+  ADMISSION_CAPACITY: String(int('BENCH_ADMISSION_CAPACITY', 32)),
+  ADMISSION_HEADROOM: String(int('BENCH_ADMISSION_HEADROOM', 4)),
+};
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const lines: string[] = [];
@@ -141,7 +149,10 @@ const temporal = await Connection.connect({
   address: process.env.TEMPORAL_ADDRESS ?? '127.0.0.1:7233',
 });
 const tclient = new Client({ connection: temporal, namespace: 'aicos' });
-const api = await startRustApi(db, { taskQueue: queue, env: { DATABASE_POOL_MAX: API_POOL } });
+const api = await startRustApi(db, {
+  taskQueue: queue,
+  env: { DATABASE_POOL_MAX: API_POOL, ADMISSION_SCHEDULER: 'true', ...ADMISSION },
+});
 let idle: Awaited<ReturnType<typeof startRustApi>> | undefined;
 let worker: TestWorker | undefined;
 let extraWorkflowStop: (() => Promise<void>) | undefined;
@@ -258,18 +269,33 @@ interface RunTimes {
   started: Date | null;
   model: Date | null;
   ended: Date | null;
+  queued: Date | null;
+  admitted: Date | null;
 }
 async function runTimes(ids: string[]) {
   return sql<RunTimes>(
     `SELECT r.id::text, r.state, r.failure_reason, r.created_at AS created, r.ended_at AS ended,
             (SELECT min(created_at) FROM run_events e WHERE e.run_id = r.id AND e.type = 'RUN_STARTED') AS started,
-            (SELECT min(created_at) FROM run_events e WHERE e.run_id = r.id AND e.type = 'MODEL_REQUESTED') AS model
-       FROM agent_runs r WHERE r.id = ANY($1::uuid[])`,
+            (SELECT min(created_at) FROM run_events e WHERE e.run_id = r.id AND e.type = 'MODEL_REQUESTED') AS model,
+            a.queued_at AS queued, a.admitted_at AS admitted
+       FROM agent_runs r LEFT JOIN admission_requests a ON a.run_id = r.id
+      WHERE r.id = ANY($1::uuid[])`,
     [ids],
   );
 }
 const pickups = (rs: RunTimes[]) =>
   rs.filter((r) => r.started).map((r) => r.started!.getTime() - r.created.getTime());
+/** Accepted admission queue entry → RUN_STARTED (ADR-0221). */
+const queueToStart = (rs: RunTimes[]) =>
+  rs.filter((r) => r.started && r.queued).map((r) => r.started!.getTime() - r.queued!.getTime());
+/** Arrivals that were not admitted at once (queued or held before their slot). */
+const held = (rs: RunTimes[]) =>
+  rs.filter((r) => r.queued && r.admitted?.getTime() !== r.queued.getTime()).length;
+/** Held arrivals only: accepted queue entry → admitted (the admission wait itself). */
+const admitWait = (rs: RunTimes[]) =>
+  rs
+    .filter((r) => r.queued && r.admitted && r.admitted.getTime() !== r.queued.getTime())
+    .map((r) => r.admitted!.getTime() - r.queued!.getTime());
 const firstModel = (rs: RunTimes[]) =>
   rs.filter((r) => r.model).map((r) => r.model!.getTime() - r.created.getTime());
 const stateCounts = (rs: { state: string }[]) => {
@@ -377,6 +403,7 @@ const settleEnv = () =>
     NODE_ENV: 'test',
     TEMPORAL_TASK_QUEUE: queue,
     DATABASE_POOL_MAX: '2',
+    ...ADMISSION,
   });
 async function settleOnce(): Promise<{ claimed: number; failed: string[] }> {
   const { stdout } = await exec(API_BIN!, ['settle-mandate-handoffs'], { env: settleEnv() });
@@ -616,8 +643,11 @@ try {
       const df1 = (await exec('df', ['-k', '/'])).stdout.trim().split('\n').pop()!.split(/\s+/);
       const freeGb = Number(df1[3]) / 2 ** 20;
       log(`free disk before ${n}: ${freeGb.toFixed(1)} GiB`);
-      if (freeGb < 10) {
-        skippedBursts.push({ n, reason: `free disk ${freeGb.toFixed(1)} GiB < 10 GiB` });
+      if (freeGb < MIN_FREE_GIB) {
+        skippedBursts.push({
+          n,
+          reason: `free disk ${freeGb.toFixed(1)} GiB < ${MIN_FREE_GIB} GiB`,
+        });
         continue;
       }
     }
@@ -672,6 +702,10 @@ try {
       span: span.toFixed(1),
       aPickup: q(pickups(aRuns)),
       bPickup: q(pickups(bRuns)),
+      bQueue: q(queueToStart(bRuns)),
+      bHeld: held(bRuns),
+      bAdmitWait: q(admitWait(bRuns)),
+      aHeld: held(aRuns),
       bModel: q(firstModel(bRuns)),
       bStates: stateCounts(bRuns),
       bErrors: bs.errors,
@@ -687,7 +721,12 @@ try {
   async function mandated(count: number, label: string) {
     // A second API on a queue no worker serves starts the implementing parents (they never run;
     // their outcome is arranged below), as the mandate integration test does.
-    idle ??= await startRustApi(db, { taskQueue: idleQueue, env: { DATABASE_POOL_MAX: '2' } });
+    // Its own admission pool is unbounded so no parent waits for (and is started by) the main
+    // API's scheduler; the parents' slots settle when their outcome is arranged below.
+    idle ??= await startRustApi(db, {
+      taskQueue: idleQueue,
+      env: { DATABASE_POOL_MAX: '2', ADMISSION_CAPACITY: '100000', ADMISSION_HEADROOM: '0' },
+    });
     const idleAlice = await idle.as('alice@alpha.test');
     const items = await bounded(
       Array.from({ length: count }, (_, i) => i),
@@ -1023,6 +1062,9 @@ try {
     `- API: one Rust API process, DATABASE_POOL_MAX=${API_POOL}, background jobs off (the settle job is run explicitly as \`aicos-api settle-mandate-handoffs\`, 20 handoffs + 20 wakes per pass, DATABASE_POOL_MAX=2)`,
   );
   out(
+    `- admission (ADR-0221): ADMISSION_CAPACITY=${ADMISSION.ADMISSION_CAPACITY}, ADMISSION_HEADROOM=${ADMISSION.ADMISSION_HEADROOM}; the API runs the admission scheduler (ADMISSION_SCHEDULER=true, 250 ms); request→start = agent_runs.created_at → RUN_STARTED; queue→start = admission_requests.queued_at → RUN_STARTED; held = not admitted at its first decision`,
+  );
+  out(
     `- client: ≤ ${CONC} API requests in flight; tenant B submits one task+run every ${B_INTERVAL} ms`,
   );
   out(
@@ -1060,13 +1102,13 @@ try {
   );
   out();
   out(
-    '| N (A runs) | A submitted / submit errors | A submit wall s | A drained s | A states | A throughput runs/s (first queued → last ended) | A pickup s n: p50/p95/max | B pickup s n: p50/p95/max | B first model s | B states | model calls in flight max / mean (8 slots) | runs running max | queued max | model-queue backlog max |',
+    '| N (A runs) | A submitted / submit errors | A submit wall s | A drained s | A states | A throughput runs/s (first queued → last ended) | A pickup s n: p50/p95/max | A held arrivals | B request→start s n: p50/p95/max | B queue→start s n: p50/p95/max | B held arrivals | B held: queue→admitted s | B first model s | B states | model calls in flight max / mean (8 slots) | runs running max | queued max | model-queue backlog max |',
   );
-  out('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|');
-  for (const b of skippedBursts) out(`| ${b.n} | skipped: ${b.reason} |||||||||||||`);
+  out('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|');
+  for (const b of skippedBursts) out(`| ${b.n} | skipped: ${b.reason} |||||||||||||||||`);
   for (const b of bursts) {
     out(
-      `| ${b.n} | ${b.submitted} / ${b.submitErrors.length} | ${(b.submitMs / 1000).toFixed(1)} | ${(b.drainedMs / 1000).toFixed(1)}${b.completed ? '' : ' (timeout)'} | ${b.aStates} | ${b.throughput} (${b.span} s) | ${qs(b.aPickup)} | ${qs(b.bPickup)} | ${qs(b.bModel)} | ${b.bStates} | ${b.occ.inflightMax} / ${b.occ.inflightMean} | ${b.occ.runningMax} | ${b.occ.queuedMax} | ${b.occ.backlogMax} |`,
+      `| ${b.n} | ${b.submitted} / ${b.submitErrors.length} | ${(b.submitMs / 1000).toFixed(1)} | ${(b.drainedMs / 1000).toFixed(1)}${b.completed ? '' : ' (timeout)'} | ${b.aStates} | ${b.throughput} (${b.span} s) | ${qs(b.aPickup)} | ${b.aHeld} | ${qs(b.bPickup)} | ${qs(b.bQueue)} | ${b.bHeld} | ${qs(b.bAdmitWait)} | ${qs(b.bModel)} | ${b.bStates} | ${b.occ.inflightMax} / ${b.occ.inflightMean} | ${b.occ.runningMax} | ${b.occ.queuedMax} | ${b.occ.backlogMax} |`,
     );
   }
   for (const b of bursts) {
@@ -1080,12 +1122,12 @@ try {
   out('## 3. Parked waits and simultaneous wake');
   out();
   out(
-    '| M | handoff settle, workflow worker paused: passes / claimed / s | review children states | children all ended s after worker resumed | parked / active runs / woken | Temporal running workflows on run queue while parked | while parked 30 s: model in flight max, running max, queued max, model calls | wake settle (2 concurrent loops): passes / claimed / s | follow-ups states | all follow-ups RUN_STARTED s | all follow-ups ended s | follow-up pickup s n: p50/p95/max | B pickup during wake n: p50/p95/max | model in flight max / mean | extra concurrent passes claimed | exactly once |',
+    '| M | handoff settle, workflow worker paused: passes / claimed / s | review children states | children all ended s after worker resumed | parked / active runs / woken | Temporal running workflows on run queue while parked | while parked 30 s: model in flight max, running max, queued max, model calls | wake settle (2 concurrent loops): passes / claimed / s | follow-ups states | all follow-ups RUN_STARTED s | all follow-ups ended s | follow-up pickup s n: p50/p95/max | B request→start during wake n: p50/p95/max | B queue→start during wake n: p50/p95/max | B held arrivals during wake | follow-ups held | model in flight max / mean | extra concurrent passes claimed | exactly once |',
   );
   out('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|');
   for (const r of parkedResults) {
     out(
-      `| ${r.M} | ${r.hs.passes} / ${r.hs.claimed} / ${(r.handoffSettleMs / 1000).toFixed(1)} | ${stateCounts(r.kidRuns)} | ${(r.kidsDoneMs / 1000).toFixed(1)} | ${r.parkedState.parked} / ${r.parkedState.active_runs} / ${r.parkedState.woken} | ${r.parkedOpenWf} | ${r.parkedOcc.inflightMax}, ${r.parkedOcc.runningMax}, ${r.parkedOcc.queuedMax}, ${r.parkedIdle[0]?.modelCalls ?? '-'} | ${r.ws.passes} / ${r.ws.claimed} / ${(r.wakeSettleMs / 1000).toFixed(1)} | ${stateCounts(r.fupRuns)} | ${r.allStartedMs === null ? 'not reached' : (r.allStartedMs / 1000).toFixed(1)} | ${(r.fupsDoneMs / 1000).toFixed(1)} | ${qs(q(pickups(r.fupRuns)))} | ${qs(q(pickups(r.wbRuns)))} | ${r.wakeOcc.inflightMax} / ${r.wakeOcc.inflightMean} | ${r.dupPasses.map((d) => d.claimed).join(' + ')} | ${r.parkedOnce.handoffs} handoffs for ${r.parkedOnce.handoff_parents} parents, ${r.parkedOnce.review_children} children, ${r.parkedOnce.wakes} wakes, ${r.parkedOnce.implementing_runs} implementing runs, mandates without exactly 2: ${r.parkedOnce.mandates_not_two}, duplicated lifecycle events: ${r.parkedOnce.duplicated_lifecycle_events} |`,
+      `| ${r.M} | ${r.hs.passes} / ${r.hs.claimed} / ${(r.handoffSettleMs / 1000).toFixed(1)} | ${stateCounts(r.kidRuns)} | ${(r.kidsDoneMs / 1000).toFixed(1)} | ${r.parkedState.parked} / ${r.parkedState.active_runs} / ${r.parkedState.woken} | ${r.parkedOpenWf} | ${r.parkedOcc.inflightMax}, ${r.parkedOcc.runningMax}, ${r.parkedOcc.queuedMax}, ${r.parkedIdle[0]?.modelCalls ?? '-'} | ${r.ws.passes} / ${r.ws.claimed} / ${(r.wakeSettleMs / 1000).toFixed(1)} | ${stateCounts(r.fupRuns)} | ${r.allStartedMs === null ? 'not reached' : (r.allStartedMs / 1000).toFixed(1)} | ${(r.fupsDoneMs / 1000).toFixed(1)} | ${qs(q(pickups(r.fupRuns)))} | ${qs(q(pickups(r.wbRuns)))} | ${qs(q(queueToStart(r.wbRuns)))} | ${held(r.wbRuns)} | ${held(r.fupRuns)} | ${r.wakeOcc.inflightMax} / ${r.wakeOcc.inflightMean} | ${r.dupPasses.map((d) => d.claimed).join(' + ')} | ${r.parkedOnce.handoffs} handoffs for ${r.parkedOnce.handoff_parents} parents, ${r.parkedOnce.review_children} children, ${r.parkedOnce.wakes} wakes, ${r.parkedOnce.implementing_runs} implementing runs, mandates without exactly 2: ${r.parkedOnce.mandates_not_two}, duplicated lifecycle events: ${r.parkedOnce.duplicated_lifecycle_events} |`,
     );
     const f = [...r.hs.failed, ...r.ws.failed];
     if (f.length) out(`- M=${r.M} settle failures: ${f.slice(0, 5).join(' | ')}`);

@@ -10,6 +10,8 @@
  *    going until every run of A has made at least one attempt that began after the pause was
  *    acknowledged;
  * 4. attempts one effect per run of company B;
+ * 4a. restarts the API while A is paused (ADR-0221 recovery), checks that A is still paused, and
+ *    attempts one more effect per run of A (all must be refused) and one new start (refused);
  * 5. resumes A explicitly (an owner, through the API) and replays each run's last refused effect
  *    (same sequence number) twice: the first replay is authorized, the second must be refused as a
  *    duplicate.
@@ -176,9 +178,16 @@ async function attempt(
 
 async function drill(
   n: number,
-  ctx: { su: pg.Client; workers: pg.Client[]; alice: ApiClient; tenant: string },
+  ctx: {
+    su: pg.Client;
+    workers: pg.Client[];
+    alice: ApiClient;
+    tenant: string;
+    restart: () => Promise<ApiClient>;
+  },
 ) {
-  const { su, workers, alice, tenant } = ctx;
+  const { su, workers, tenant } = ctx;
+  let alice = ctx.alice;
   const wk0 = workers[0];
   if (!wk0) throw new Error('no worker connections');
   const h = { 'X-Tenant-Id': tenant };
@@ -235,6 +244,29 @@ async function drill(
       attempt(workers[i % workers.length] ?? wk0, tenant, b.company, run, next(run)),
     ),
   );
+
+  // Restart while paused: the pause is durable, so nothing new is authorized afterwards either.
+  const restart0 = performance.now();
+  alice = await ctx.restart();
+  const restartMs = performance.now() - restart0;
+  const stillPaused = (await alice.get(`/v1/companies/${a.company}/admission`, h).expect(200)).body
+    .paused as boolean;
+  const afterRestart = await Promise.all(
+    runsA.map((run, i) =>
+      attempt(workers[i % workers.length] ?? wk0, tenant, a.company, run, next(run)),
+    ),
+  );
+  const [task] = (
+    await su.query<{ id: string }>(
+      `INSERT INTO tasks (tenant_id, company_id, project_id, title, created_by, state)
+       SELECT $1, $2, $3, 'Drill start while paused', user_id, 'ready' FROM memberships
+        WHERE tenant_id = $1 AND role = 'owner' LIMIT 1 RETURNING id`,
+      [tenant, a.company, a.commerceProject],
+    )
+  ).rows;
+  if (!task) throw new Error('no owner to create the task');
+  const startWhilePaused = (await alice.post(`/v1/tasks/${task.id}/runs`, { agentId: agentA }, h))
+    .status;
 
   const [decision] = (
     await su.query<{ created_at: Date }>(
@@ -294,6 +326,10 @@ async function drill(
     attemptsBegunAfterAck: afterAck.length,
     admittedAmongThose: afterAck.filter((x) => x.ok).length,
     refusalCodes: codes,
+    restartWhilePausedMs: Math.round(restartMs),
+    pausedAfterRestart: stillPaused,
+    afterRestartAdmitted: `${afterRestart.filter((x) => x.ok).length}/${afterRestart.length}`,
+    startWhilePausedStatus: startWhilePaused,
     pauseRequestMs: Math.round(pauseAck - pauseSent),
     ackToLastRefusalMs: Math.round(lastRefused - pauseAck),
     refusalLatencyP50Ms: +pct(
@@ -332,9 +368,28 @@ async function main() {
       await wk.connect();
       workers.push(wk);
     }
+    let url = started.url;
+    const restart = async () => {
+      const old = api;
+      if (old && old.exitCode === null) {
+        const closed = once(old, 'exit');
+        old.kill('SIGKILL');
+        await closed;
+      }
+      const s = await startApi(pgUrl('app_runtime', name));
+      api = s.child;
+      url = s.url;
+      return client(url, 'alice@alpha.test');
+    };
     const results = [];
     for (const n of sizes) {
-      const r = await drill(n, { su, workers, alice, tenant });
+      const r = await drill(n, {
+        su,
+        workers,
+        alice: client(url, 'alice@alpha.test'),
+        tenant,
+        restart,
+      });
       console.log(JSON.stringify(r));
       results.push(r);
     }
@@ -347,6 +402,9 @@ async function main() {
           (r) =>
             r.authorizedAtOrAfterPauseCommit === 0 &&
             r.admittedAmongThose === 0 &&
+            r.pausedAfterRestart &&
+            r.afterRestartAdmitted.startsWith('0/') &&
+            r.startWhilePausedStatus === 409 &&
             r.otherCompanyAdmitted === `${OTHER}/${OTHER}` &&
             r.duplicateReplayAdmitted.startsWith('0/'),
         ),

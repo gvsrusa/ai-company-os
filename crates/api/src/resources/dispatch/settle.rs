@@ -102,6 +102,13 @@ pub(super) async fn apply(
     let refusal = match decision {
         Decision::Started => None,
         Decision::Refused(f) => Some(f),
+        Decision::Held(reason, deadline) => {
+            // ADR-0221: the scheduler decides it again; the reconciler only at its deadline.
+            sqlx::query("UPDATE run_dispatches SET last_error=left($2,2000),due_at=greatest(now(),coalesce($3::text::timestamptz,now()+interval '30 seconds')) WHERE run_id=$1::text::uuid")
+                .bind(c.key).bind(reason).bind(deadline).execute(&mut *tx).await?;
+            tx.commit().await?;
+            return Ok(Delivery::Pending);
+        }
         Decision::Pending(reason) => {
             sqlx::query("UPDATE run_dispatches SET attempts=attempts+1,last_error=left($2,2000),due_at=now()+make_interval(secs=>least(600,30*(1<<least(attempts,5)))) WHERE run_id=$1::text::uuid")
                 .bind(c.key).bind(reason).execute(&mut *tx).await?;
