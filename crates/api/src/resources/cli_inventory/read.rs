@@ -79,11 +79,17 @@ pub(super) fn state(
     }
 }
 
-/// ADR-0045: no CLI harness is certified on any installation, so none is eligible to launch.
-/// When certification receipts exist (slice 12), this is where a current one is looked up.
-const fn certified(_probe: &str) -> bool {
-    false
-}
+/// ADR-0229: a current (unrevoked) certified tuple of this installation. None exists until a
+/// live certification passes.
+const CERTIFIED: &str = r#"SELECT t.probe, t.binary_version, t.executable_sha256
+    FROM harness_certified_tuples t
+    WHERE t.pool_id=$1::text::uuid AND t.installation_id=$2::text::uuid
+      AND NOT EXISTS (SELECT 1 FROM harness_tuple_revocations r
+                       WHERE r.tenant_id=t.tenant_id AND r.tuple_id=t.id)"#;
+
+/// ADR-0045/0229: launch stays unavailable for every tuple while live harness execution is
+/// disabled (`harness_certification::LIVE_DISABLED`), certified or not.
+const LIVE_HARNESS_EXECUTION: bool = false;
 
 pub(super) async fn read(
     State(app): State<App>,
@@ -147,6 +153,11 @@ pub(super) async fn read(
             }
             None => (None, Vec::new()),
         };
+        let certified_tuples: Vec<(String, String, String)> = sqlx::query_as(CERTIFIED)
+            .bind(&pool)
+            .bind(&installation)
+            .fetch_all(&mut *ctx.tx)
+            .await?;
         let fresh = report.as_ref().and_then(|r| r["fresh"].as_bool());
         let backends: Vec<Value> = CATALOG
             .iter()
@@ -175,7 +186,15 @@ pub(super) async fn read(
                 let found = detections.remove(*probe).unwrap_or_default();
                 let replaced = found.len() == 2
                     && found[0]["executableSha256"] != found[1]["executableSha256"];
-                let certified = certified(probe);
+                // Certified only for the binary detected now: another version or executable
+                // than the certified one has drifted and is not certified.
+                let certified = state == "detected"
+                    && certified_tuples.iter().any(|(p, v, sha)| {
+                        p == probe
+                            && entry.is_some_and(|o| {
+                                o["version"] == v.as_str() && o["executableSha256"] == sha.as_str()
+                            })
+                    });
                 json!({
                     "probe": probe,
                     "name": name,
@@ -185,7 +204,7 @@ pub(super) async fn read(
                     "executableReplaced": replaced,
                     "compatibleRunner": null,
                     "certified": certified,
-                    "eligibleNow": certified && state == "detected",
+                    "eligibleNow": certified && LIVE_HARNESS_EXECUTION,
                 })
             })
             .collect();
@@ -255,9 +274,7 @@ mod tests {
     }
 
     #[test]
-    fn detection_alone_is_never_eligible() {
-        for (probe, _) in super::CATALOG {
-            assert!(!super::certified(probe));
-        }
+    fn nothing_is_eligible_while_live_harness_execution_is_disabled() {
+        const { assert!(!super::LIVE_HARNESS_EXECUTION) };
     }
 }
