@@ -158,6 +158,7 @@ export default async function TaskRecord({
     crit?: string;
     ev?: string;
     receipt?: string;
+    dpage?: string;
   }>;
 }) {
   const { tenantId, taskId } = await params;
@@ -174,10 +175,13 @@ export default async function TaskRecord({
     crit,
     ev,
     receipt: readerReceipt,
+    dpage,
   } = await searchParams;
   // Cowork 22a: the criterion (and evidence) open in the evidence reader, from the URL.
   const readerPos = crit && /^\d{1,2}$/.test(crit) ? Number(crit) : null;
   const readerEv = ev && /^[0-9a-f-]{36}$/i.test(ev) ? ev : null;
+  // Cowork 22b: the page of the evidence's safe view.
+  const derivativePage = dpage && /^\d{1,3}$/.test(dpage) ? Number(dpage) : 0;
   const tab = TABS.find((x) => x === asked) ?? 'overview';
   const t = { tenantId };
   const [tenant, d, people, assignment, reviewerIds] = await Promise.all([
@@ -1318,6 +1322,7 @@ export default async function TaskRecord({
                         position={readerPos}
                         criterion={d.task.acceptanceCriteria[readerPos] ?? ''}
                         evidenceId={readerEv}
+                        derivativePage={derivativePage}
                         choices={citable.map((e) => ({
                           id: e.id,
                           evidenceType: e.evidenceType,
@@ -1519,6 +1524,7 @@ export default async function TaskRecord({
                             position={readerPos}
                             criterion={d.acceptance.acceptanceCriteria[readerPos] ?? ''}
                             evidenceId={readerEv}
+                            derivativePage={derivativePage}
                             choices={d.acceptance.evidence
                               .filter((e) =>
                                 d.acceptance?.criterionAssessments

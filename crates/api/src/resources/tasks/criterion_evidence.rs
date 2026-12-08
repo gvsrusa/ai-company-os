@@ -16,16 +16,16 @@ const PNG_SIDE: u32 = 8_192;
 /// Every artifact is at most 5 MiB (schema); a PNG larger than this is not previewed.
 const PNG_BYTES: usize = 5_242_880;
 
-struct Selection {
-    position: usize,
-    criterion: String,
-    version: Option<i64>,
-    transition: Option<String>,
-    evidence: Option<String>,
-    sha: Option<String>,
+pub(in crate::resources) struct Selection {
+    pub(in crate::resources) position: usize,
+    pub(in crate::resources) criterion: String,
+    pub(in crate::resources) version: Option<i64>,
+    pub(in crate::resources) transition: Option<String>,
+    pub(in crate::resources) evidence: Option<String>,
+    pub(in crate::resources) sha: Option<String>,
 }
 
-fn parse(raw: &str, png: bool) -> Result<Selection, Problem> {
+pub(in crate::resources) fn parse(raw: &str, png: bool) -> Result<Selection, Problem> {
     let fields = super::super::query::fields(raw);
     let mut errors = Vec::new();
     let position = if fields.contains_key("position") {
@@ -176,7 +176,7 @@ fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// A PNG is previewed only when it is within the byte and side bounds and decodes completely.
-pub(super) fn valid_png(bytes: &[u8]) -> Option<(u32, u32)> {
+pub(in crate::resources) fn valid_png(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.len() > PNG_BYTES {
         return None;
     }
@@ -189,7 +189,7 @@ pub(super) fn valid_png(bytes: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// Inert text: UTF-8 without NUL, bounded to TEXT_CHARS characters.
-pub(super) fn inert_text(bytes: &[u8]) -> Option<(String, bool)> {
+pub(in crate::resources) fn inert_text(bytes: &[u8]) -> Option<(String, bool)> {
     let text = std::str::from_utf8(bytes).ok()?;
     if text.contains('\0') {
         return None;
@@ -372,7 +372,7 @@ async fn resolve(
     })
 }
 
-async fn project(
+pub(in crate::resources) async fn project(
     ctx: &mut TenantScope,
     task_key: &str,
     sel: &Selection,

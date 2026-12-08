@@ -8,6 +8,7 @@ import {
 import { label, when } from '@/components/chrome';
 import { FocusOnHash } from '@/components/keep-in-view';
 import { FileComparisonView } from '@/components/run-file-compare';
+import { ArtifactDerivativePanel } from '@/components/artifact-derivative';
 import { api } from '@/server/api';
 
 type Projection = z.infer<typeof CriterionEvidence>;
@@ -61,6 +62,9 @@ const STATE_TEXT: Record<Exclude<Disposition, 'text' | 'diff' | 'png'>, [string,
   ],
 };
 
+/** Cowork 22b: verified bytes a safe view can be derived from (the others show why not above). */
+const DERIVABLE = new Set<Disposition>(['text', 'diff', 'png', 'unsupported_format']);
+
 function Fact({ term, children }: { term: string; children: React.ReactNode }) {
   return (
     <>
@@ -85,6 +89,7 @@ export async function CriterionEvidenceReader({
   criterion,
   evidenceId,
   choices,
+  derivativePage = 0,
 }: {
   tenantId: string;
   taskId: string;
@@ -96,6 +101,8 @@ export async function CriterionEvidenceReader({
   evidenceId: string | null;
   /** The evidence that may be picked: admissible citations (live) or the receipt's (recorded). */
   choices: EvidenceChoice[];
+  /** Cowork 22b: the page of the safe view (derivative) to show. */
+  derivativePage?: number;
 }) {
   const n = position + 1;
   const base = new URLSearchParams({ crit: String(position) });
@@ -182,7 +189,25 @@ export async function CriterionEvidenceReader({
               : 'None recorded. No evidence is recorded for this task, so there is nothing to preview against this criterion.'}
           </p>
         ) : (
-          <Preview tenantId={tenantId} taskId={taskId} p={p} q={q} />
+          <>
+            <Preview tenantId={tenantId} taskId={taskId} p={p} q={q} />
+            {p.evidence &&
+              (p.source.kind === 'artifact' || p.source.kind === 'run_file') &&
+              DERIVABLE.has(p.preview.disposition) && (
+                <ArtifactDerivativePanel
+                  tenantId={tenantId}
+                  taskId={taskId}
+                  selection={q}
+                  page={derivativePage}
+                  pageHref={(page) => {
+                    const at = new URLSearchParams(base);
+                    at.set('ev', p.evidence?.evidenceId ?? '');
+                    at.set('dpage', String(page));
+                    return `${here}?${at}#${READER_ID}`;
+                  }}
+                />
+              )}
+          </>
         )}
       </div>
     </section>
