@@ -125,6 +125,10 @@ export class ModelError extends Error {
      * choice), so its usage record can be matched to this attempt later (ADR-0083).
      */
     readonly providerResponseId?: string,
+    /** The provider's HTTP status when it answered with one (key-group rotation, ADR-0225). */
+    readonly status?: number,
+    /** The provider's `Retry-After` on a 429, as sent. */
+    readonly retryAfter?: string,
   ) {
     super(message);
   }

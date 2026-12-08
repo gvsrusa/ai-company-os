@@ -273,6 +273,8 @@ interface NativeModelCall {
     body: Buffer;
     incomplete: boolean;
     failure?: 'aborted' | 'not_sent' | 'unknown';
+    /** `Retry-After` of a 429, as sent. */
+    retryAfter?: string;
   }>;
 }
 

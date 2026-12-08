@@ -20,6 +20,8 @@ pub(super) struct Target {
     pub adapter: ModelRoute,
     pub pricing: Pricing,
     pub version: Option<i32>,
+    /// The endpoint's key group (ADR-0225 item 7); `None` keeps the single credential path.
+    pub keys: Option<super::key_rotation::KeyGroup>,
 }
 pub(super) fn routes(run: &Value) -> Vec<String> {
     let routes = run["model_routes"]
@@ -103,16 +105,20 @@ impl RunActivities {
                 format!("model route {route} is unavailable: {msg}"),
             )
         };
-        let credential =
-            if let Some(reference) = endpoint["credentialRef"].as_str().filter(|s| !s.is_empty()) {
-                Some(
-                    credentials::resolve(self, tx, scope, company, reference)
-                        .await?
-                        .map_err(fail)?,
-                )
-            } else {
-                None
-            };
+        let keys = super::key_rotation::load(tx, company, route).await?;
+        // An endpoint with a key group resolves each reference per attempt instead.
+        let credential = if keys.is_some() {
+            None
+        } else if let Some(reference) = endpoint["credentialRef"].as_str().filter(|s| !s.is_empty())
+        {
+            Some(
+                credentials::resolve(self, tx, scope, company, reference)
+                    .await?
+                    .map_err(fail)?,
+            )
+        } else {
+            None
+        };
         let adapter = aicos_worker_execution::model::route(
             route,
             &endpoint,
@@ -125,6 +131,7 @@ impl RunActivities {
             adapter,
             pricing: Pricing::from_endpoint(&endpoint),
             version: endpoint["version"].as_i64().and_then(|v| v.try_into().ok()),
+            keys,
         })
     }
     pub(super) async fn model_event(
@@ -226,6 +233,7 @@ impl Step<'_> {
             tools: &self.input["tools"],
             allowance: self.allowance,
             timeout,
+            keys: target.keys.as_ref(),
         };
         let cancel = CancellationToken::new();
         let operation = spend::authorized_chat(

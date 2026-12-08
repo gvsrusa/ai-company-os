@@ -10,6 +10,10 @@ pub struct ModelFailure {
     pub transient: bool,
     pub delivery: &'static str,
     pub response_id: Option<String>,
+    /// The provider's HTTP status when it answered with one (key-group rotation, ADR-0225).
+    pub status: Option<u16>,
+    /// The provider's `Retry-After` on a 429, as sent.
+    pub retry_after: Option<String>,
 }
 impl ModelFailure {
     fn new(message: impl Into<String>, transient: bool, delivery: &'static str) -> Self {
@@ -18,6 +22,8 @@ impl ModelFailure {
             transient,
             delivery,
             response_id: None,
+            status: None,
+            retry_after: None,
         }
     }
 }
@@ -116,11 +122,18 @@ impl ModelRoute {
                 } else {
                     format!("model endpoint returned {n}")
                 };
-                return Err(ModelFailure::new(
+                let mut failure = ModelFailure::new(
                     msg,
                     status.is_server_error() || n == 429,
                     if n < 500 { "refused" } else { "unknown" },
-                ));
+                );
+                failure.status = Some(n);
+                failure.retry_after = res
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .map(|v| v.chars().take(64).collect());
+                return Err(failure);
             }
             let body = res.text().await.map_err(|_| {
                 ModelFailure::new(
@@ -135,6 +148,8 @@ impl ModelRoute {
                     transient: false,
                     delivery: "unknown",
                     response_id: id,
+                    status: None,
+                    retry_after: None,
                 },
                 _ => ModelFailure::new(
                     if self.provider == Provider::Compatible {

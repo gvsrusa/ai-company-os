@@ -53,6 +53,17 @@ pub async fn reserve(
     pool: bool,
 ) -> Result<Value, ActivityError> {
     let mut tx = host.transaction(scope).await?;
+    let out = reserve_in(&mut tx, call, bound, pool).await?;
+    tx.commit().await.map_err(fence)?;
+    Ok(out)
+}
+/// `auth.model_spend_reserve` inside the caller's transaction (committed by the caller).
+pub async fn reserve_in(
+    tx: &mut Tx,
+    call: &Call,
+    bound: Option<Bound<'_>>,
+    pool: bool,
+) -> Result<Value, ActivityError> {
     let prompt = bound.as_ref().map(|b| {
         aicos_models::spend::input_ceiling(b.body.len(), b.messages as f64, b.tools as f64) as i64
     });
@@ -72,10 +83,9 @@ pub async fn reserve(
             .bind(bound.map(|b| b.output).filter(|_| call.pricing.priced()))
             .bind(digest)
             .bind(pool)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await
             .map_err(fence)?;
-    tx.commit().await.map_err(fence)?;
     Ok(out)
 }
 fn fence(e: sqlx::Error) -> ActivityError {
@@ -255,6 +265,9 @@ pub struct ChatRequest<'a> {
     pub tools: &'a Value,
     pub allowance: u64,
     pub timeout: std::time::Duration,
+    /// The endpoint's key group, when it has one: the call rotates through its references
+    /// (ADR-0225 item 7) instead of using the adapter's single credential.
+    pub keys: Option<&'a super::key_rotation::KeyGroup>,
 }
 pub async fn authorized_chat(
     host: &RunActivities,
@@ -270,7 +283,18 @@ pub async fn authorized_chat(
         tools,
         allowance,
         timeout,
+        keys,
     } = request;
+    if let Some(group) = keys {
+        let sent = Sent {
+            adapter,
+            messages,
+            tools,
+            allowance,
+            timeout,
+        };
+        return rotating_chat(host, scope, http, call, sent, group, cancel).await;
+    }
     let body = adapter
         .body(messages, tools, Some(allowance))
         .map_err(ChatError::Provider)?;
@@ -299,6 +323,21 @@ pub async fn authorized_chat(
         let (kind, message) = refusal(&reservation, &call.route);
         return Err(ChatError::Refused(kind, message));
     }
+    send(host, scope, http, &call, adapter, body, timeout, cancel).await
+}
+
+/// Send the reserved bytes once and settle, release or keep the hold of `call.key`.
+#[allow(clippy::too_many_arguments)]
+async fn send(
+    host: &RunActivities,
+    scope: &WorkEnvelope,
+    http: &reqwest::Client,
+    call: &Call,
+    adapter: &aicos_worker_execution::model::ModelRoute,
+    body: String,
+    timeout: std::time::Duration,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<(Value, i64), ChatError> {
     let response = match adapter.chat(http, body, timeout, cancel).await {
         Ok(res) => res,
         Err(err) => {
@@ -351,4 +390,179 @@ pub async fn authorized_chat(
         _ => (),
     }
     Ok((response, cost))
+}
+
+struct Sent<'a> {
+    adapter: &'a aicos_worker_execution::model::ModelRoute,
+    messages: &'a Value,
+    tools: &'a Value,
+    allowance: u64,
+    timeout: std::time::Duration,
+}
+
+fn unavailable(transient: bool, message: String) -> ChatError {
+    ChatError::Provider(aicos_worker_execution::model::ModelFailure {
+        message,
+        transient,
+        delivery: "not_sent",
+        response_id: None,
+        status: None,
+        retry_after: None,
+    })
+}
+
+/// A call through an endpoint's key group (ADR-0225 item 7). Each reference is reserved under its
+/// own ledger key `<call.key>:r<n>` with the same bound, and its attempt is claimed in the same
+/// transaction, before transmission. Only a definitive 401/403/404/429 releases that reservation
+/// and tries the next reference; at most one reservation of the call is held at a time, so the
+/// call never holds more than its original bound. An ambiguous outcome keeps its hold and stops.
+async fn rotating_chat(
+    host: &RunActivities,
+    scope: &WorkEnvelope,
+    http: &reqwest::Client,
+    call: Call,
+    sent: Sent<'_>,
+    group: &super::key_rotation::KeyGroup,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<(Value, i64), ChatError> {
+    use super::key_rotation as keys;
+    use aicos_models::key_group::Disposition;
+    if group.references.is_empty() {
+        return Err(unavailable(
+            group.any_enabled,
+            if group.any_enabled {
+                "every key of this endpoint's key group is rate-limited; no call was made".into()
+            } else {
+                "every key of this endpoint's key group is disabled; no call was made".into()
+            },
+        ));
+    }
+    let body = sent
+        .adapter
+        .body(sent.messages, sent.tools, Some(sent.allowance))
+        .map_err(ChatError::Provider)?;
+    let bound = || Bound {
+        body: &body,
+        messages: sent.messages.as_array().map_or(0, Vec::len),
+        tools: sent.tools.as_array().map_or(0, Vec::len),
+        output: sent.allowance as i64,
+    };
+    let mut last: Option<ChatError> = None;
+    for (i, reference) in group.references.iter().enumerate() {
+        let sequence = i as i16 + 1;
+        let resolved =
+            keys::resolve(host, scope, &group.company, &reference.credential_ref).await?;
+        let (secret, revision) = match resolved {
+            Ok(v) => v,
+            Err(reason) => {
+                keys::refused(
+                    host,
+                    scope,
+                    group,
+                    &call.route,
+                    &call.key,
+                    sequence,
+                    reference,
+                )
+                .await?;
+                last = Some(unavailable(
+                    false,
+                    format!(
+                        "key {} of this endpoint's key group could not be used: {reason}",
+                        reference.credential_ref
+                    ),
+                ));
+                continue;
+            }
+        };
+        let adapter = keys::with_credential(sent.adapter, secret);
+        let attempt = Call {
+            key: format!("{}:r{sequence}", call.key),
+            step: call.step.clone(),
+            attempt: call.attempt,
+            route: call.route.clone(),
+            version: call.version,
+            pricing: call.pricing,
+        };
+        // Reserve and claim together; a reservation dated in a UTC month that has already ended
+        // is rolled back (never committed, never sent) and authorized again.
+        let mut claimed = None;
+        for _ in 0..2 {
+            let mut tx = host.transaction(scope).await.map_err(ActivityError::from)?;
+            let r = reserve_in(&mut tx, &attempt, Some(bound()), false).await?;
+            if r["outcome"] != "reserved" {
+                tx.commit().await.map_err(fence)?;
+                let (kind, message) = refusal(&r, &call.route);
+                return Err(ChatError::Refused(kind, message));
+            }
+            let month = chrono::Utc::now().format("%Y-%m").to_string();
+            if r["month"].as_str() != Some(month.as_str()) {
+                tx.rollback().await.map_err(ActivityError::from)?;
+                continue;
+            }
+            let claim = keys::Claim {
+                group,
+                route: &call.route,
+                call_key: &call.key,
+                sequence,
+                reference,
+                credential_revision: revision,
+                ledger_key: &attempt.key,
+            };
+            let id = keys::claim(&mut tx, scope, claim).await?;
+            tx.commit().await.map_err(fence)?;
+            claimed = Some(id);
+            break;
+        }
+        let Some(id) = claimed else {
+            return Err(ChatError::Refused(
+                "SpendAuthorizationRefused",
+                "the call could not be authorized within one UTC month; no call was made".into(),
+            ));
+        };
+        let result = send(
+            host,
+            scope,
+            http,
+            &attempt,
+            &adapter,
+            body.clone(),
+            sent.timeout,
+            cancel,
+        )
+        .await;
+        match result {
+            Ok(out) => {
+                let done = keys::finish(host, scope, &id, Disposition::Ok, None, "settled", None);
+                if done.await.is_err() {
+                    eprintln!("Failed to record a key attempt for run {}", scope.run_id);
+                }
+                return Ok(out);
+            }
+            Err(ChatError::Provider(e)) => {
+                let (disposition, code, reservation, rotate) = keys::outcome(&e);
+                let done = keys::finish(
+                    host,
+                    scope,
+                    &id,
+                    disposition,
+                    Some(code),
+                    reservation,
+                    Some(&e),
+                );
+                if done.await.is_err() {
+                    eprintln!("Failed to record a key attempt for run {}", scope.run_id);
+                }
+                let stop = !rotate || cancel.is_cancelled();
+                last = Some(ChatError::Provider(e));
+                if stop {
+                    break;
+                }
+            }
+            // Nothing sent for another reason: the claimed attempt stays as evidence and its
+            // hold is closed with the run.
+            Err(other) => return Err(other),
+        }
+    }
+    Err(last.unwrap_or_else(|| unavailable(false, "no key of the group was tried".into())))
 }

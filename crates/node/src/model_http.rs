@@ -38,6 +38,7 @@ pub struct ModelHttpReply {
     pub body: Buffer,
     pub incomplete: bool,
     pub failure: Option<String>,
+    pub retry_after: Option<String>,
 }
 #[napi]
 impl NativeModelCall {
@@ -68,11 +69,13 @@ impl NativeModelCall {
                 body: r.bytes.into(),
                 incomplete: r.incomplete,
                 failure: None,
+                retry_after: r.retry_after,
             },
             Err(e) => ModelHttpReply {
                 status: 0,
                 body: vec![].into(),
                 incomplete: false,
+                retry_after: None,
                 failure: Some(
                     match e {
                         Failure::Aborted => "aborted",

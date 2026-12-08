@@ -119,6 +119,9 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
           : `model endpoint returned ${res.status}`,
         transient,
         res.status < 500 ? 'refused' : 'unknown',
+        undefined,
+        res.status,
+        res.headers.get('retry-after')?.slice(0, 64) ?? undefined,
       );
     }
     const priced = this.pricing.promptPer1kMicros > 0 || this.pricing.completionPer1kMicros > 0;

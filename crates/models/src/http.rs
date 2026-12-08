@@ -61,6 +61,8 @@ pub struct Reply {
     pub status: u16,
     pub bytes: Vec<u8>,
     pub incomplete: bool,
+    /// `Retry-After` of a 429, as sent (at most 64 characters; key-group backoff, ADR-0225).
+    pub retry_after: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -130,6 +132,11 @@ pub async fn request(
         status: status.as_u16(),
         bytes: vec![],
         incomplete: false,
+        retry_after: (status.as_u16() == 429)
+            .then(|| response.headers().get("retry-after"))
+            .flatten()
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.chars().take(64).collect()),
     };
     if status.is_success() {
         let bytes =
