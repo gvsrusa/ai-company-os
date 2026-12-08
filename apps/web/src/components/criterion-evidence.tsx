@@ -10,6 +10,7 @@ import { FocusOnHash } from '@/components/keep-in-view';
 import { FileComparisonView } from '@/components/run-file-compare';
 import { ArtifactDerivativePanel } from '@/components/artifact-derivative';
 import { ArtifactEditor } from '@/components/artifact-editor';
+import { ArtifactWorkbenchPanel } from '@/components/artifact-workbench';
 import { api } from '@/server/api';
 
 type Projection = z.infer<typeof CriterionEvidence>;
@@ -91,9 +92,12 @@ export async function CriterionEvidenceReader({
   evidenceId,
   choices,
   derivativePage = 0,
+  projectId,
 }: {
   tenantId: string;
   taskId: string;
+  /** Cowork 22d: the task's project, whose personal workbench is shown below the editor. */
+  projectId?: string;
   /** The task page URL this reader is mounted in (no query). */
   here: string;
   address: ReaderAddress;
@@ -232,6 +236,32 @@ export async function CriterionEvidenceReader({
                     sel.set('evidenceId', e.id);
                     return { id: e.id, label: choiceLabel(e), selection: Object.fromEntries(sel) };
                   })}
+                />
+              )}
+            {/* Cowork 22d: the person's workbench (pinned tabs, drafts, snapshots) in this project. */}
+            {projectId &&
+              p.evidence &&
+              (p.source.kind === 'artifact' || p.source.kind === 'run_file') &&
+              DERIVABLE.has(p.preview.disposition) && (
+                <ArtifactWorkbenchPanel
+                  tenantId={tenantId}
+                  projectId={projectId}
+                  pin={{
+                    taskId,
+                    label: choiceLabel({
+                      id: p.evidence.evidenceId,
+                      evidenceType: p.evidence.evidenceType,
+                      origin: p.evidence.origin,
+                      observedAt: p.evidence.observedAt,
+                    }),
+                    selection: {
+                      position,
+                      criterion,
+                      taskVersion: address.kind === 'live' ? address.taskVersion : null,
+                      transitionId: address.kind === 'recorded' ? address.transitionId : null,
+                      evidenceId: p.evidence.evidenceId,
+                    },
+                  }}
                 />
               )}
           </>

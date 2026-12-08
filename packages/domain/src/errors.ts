@@ -388,6 +388,12 @@ export const ERROR_CODES = {
   /** ADR-0234 (25): the registry lists (or has since served) other bytes for the version than
    * the ones reviewed; a fresh review is needed. Nothing was imported or installed. */
   skill_upstream_changed: 409,
+  /** ADR-0233 (22d): the tab's evidence cannot be opened, edited or snapshotted now. */
+  artifact_workbench_tab_unavailable: 409,
+  /** ADR-0233 (22d): a closed tab still holds a draft; save, discard it or cancel the close. */
+  artifact_workbench_draft_pending: 409,
+  /** ADR-0233 (22d): the restore confirmed other bytes than the snapshot holds. */
+  artifact_workbench_snapshot_mismatch: 409,
   conflict: 409,
   /** ADR-0168: the review a form was opened in is no longer the one the task is in (it ended,
    * or a later review began, even with the same reviewer); nothing was recorded. Listed before
@@ -402,6 +408,9 @@ export const ERROR_CODES = {
   /** ADR-0233 (22c): someone saved a successor since the head the person edited; nothing was
    * saved. Listed before precondition_failed (see above). */
   artifact_edit_head_changed: 412,
+  /** ADR-0233 (22d): the person's workbench layout changed since it was loaded; nothing was
+   * changed. Listed before precondition_failed (see above). */
+  artifact_workbench_layout_changed: 412,
   precondition_failed: 412,
   payload_too_large: 413,
   /** ADR-0234 (25): the registry's archive is not a readable ZIP of exactly one package. */

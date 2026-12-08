@@ -116,7 +116,7 @@ fn body(req: &Request) -> Result<Body, Problem> {
 }
 
 /// 412: someone saved since the head the person edited. Nothing was saved.
-fn head_changed(id: &RequestId, head: Value, draft: String) -> Response {
+pub(in crate::resources) fn head_changed(id: &RequestId, head: Value, draft: String) -> Response {
     let n = head["revision"].as_i64().unwrap_or(0);
     let body = json!({"type":"urn:aicos:problem:artifact_edit_head_changed",
         "title":"Precondition Failed","status":412,"code":"artifact_edit_head_changed",
@@ -197,14 +197,6 @@ async fn inner(
             Some(json!([{"path":"destinationTaskId","message":"Not the task of this criterion."}])),
         ));
     }
-    // One save per caller and key at a time: the receipt check and the insert agree.
-    sqlx::query(
-        "SELECT pg_advisory_xact_lock(hashtextextended('artifact_edit:' || $1 || ':' || $2, 0))",
-    )
-    .bind(&ctx.user)
-    .bind(&idem)
-    .execute(&mut *ctx.tx)
-    .await?;
     // The source read, authorized again and its bytes re-hashed.
     let opened = locate(&mut ctx, &task, &sel).await?;
     let Some(e) = opened.editable else {
@@ -218,7 +210,72 @@ async fn inner(
             Some(json!([{"path":"sourceSha256","message":"Not the source revision of this selection."}])),
         ));
     }
-    let content = digest(b.content.as_bytes());
+    let scope = (
+        opened.sourced.company.clone(),
+        opened.sourced.project.clone(),
+    );
+    match commit(&mut ctx, &task, e, &scope, expected, &idem, &b.content).await? {
+        Commit::Saved {
+            document,
+            entry,
+            replayed,
+        } => {
+            ctx.tx.commit().await?;
+            Ok(saved(&document, entry, replayed))
+        }
+        // Nothing is kept: a document created by this request is rolled back with it.
+        Commit::HeadChanged { head, draft } => Ok(head_changed(id, head, draft)),
+        Commit::Unchanged { head, .. } => Err(Problem::CodedConflict(
+            "artifact_edit_unchanged",
+            format!(
+                "The text is the same as revision {}. Nothing was saved.",
+                head["revision"]
+            ),
+            None,
+        )),
+    }
+}
+
+/// The outcome of submitting text as the successor of a checked head.
+pub(in crate::resources) enum Commit {
+    /// Saved now, or replayed from the same key and request (`replayed`).
+    Saved {
+        document: String,
+        entry: Value,
+        replayed: bool,
+    },
+    /// Someone saved since `expected`: nothing was written (the caller rolls back).
+    HeadChanged { head: Value, draft: String },
+    /// The text equals the head: nothing was written.
+    Unchanged {
+        document: Option<String>,
+        head: Value,
+    },
+}
+
+/// The 22c save path, shared with 22d restore: in the caller's transaction, take the per-caller key
+/// lock, check the idempotent save receipt, create (or find) and lock the document of this
+/// destination and source revision, compare its head with `expected` and insert the successor.
+/// The caller has already authorized the destination write and resolved `e` through the criterion
+/// selection; on `HeadChanged`/`Unchanged` it must not commit.
+pub(in crate::resources) async fn commit(
+    ctx: &mut TenantScope,
+    task: &str,
+    e: Editable,
+    (company, project): &(String, String),
+    expected: i32,
+    idem: &str,
+    text: &str,
+) -> Result<Commit, Problem> {
+    // One save per caller and key at a time: the receipt check and the insert agree.
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('artifact_edit:' || $1 || ':' || $2, 0))",
+    )
+    .bind(&ctx.user)
+    .bind(idem)
+    .execute(&mut *ctx.tx)
+    .await?;
+    let content = digest(text.as_bytes());
     let request = digest(
         format!(
             "{task}\n{}:{}:{}:{}\n{expected}\n{content}",
@@ -236,7 +293,7 @@ async fn inner(
     )
     .bind(&ctx.tenant)
     .bind(&ctx.user)
-    .bind(&idem)
+    .bind(idem)
     .fetch_optional(&mut *ctx.tx)
     .await?;
     if let Some((document, hash, n)) = receipt {
@@ -247,9 +304,12 @@ async fn inner(
             document: Some(document.clone()),
             ..e
         };
-        let (entry, _) = content_of(&mut ctx, &doc, n).await?;
-        ctx.tx.commit().await?;
-        return Ok(saved(&document, entry, true));
+        let (entry, _) = content_of(ctx, &doc, n).await?;
+        return Ok(Commit::Saved {
+            document,
+            entry,
+            replayed: true,
+        });
     }
     sqlx::query(
         "INSERT INTO artifact_edit_documents
@@ -261,9 +321,9 @@ async fn inner(
          DO NOTHING",
     )
     .bind(&ctx.tenant)
-    .bind(&opened.sourced.company)
-    .bind(&opened.sourced.project)
-    .bind(&task)
+    .bind(company)
+    .bind(project)
+    .bind(task)
     .bind(e.rev.kind)
     .bind(&e.rev.artifact)
     .bind(&e.rev.run)
@@ -283,7 +343,7 @@ async fn inner(
           FOR UPDATE",
     )
     .bind(&ctx.tenant)
-    .bind(&task)
+    .bind(task)
     .bind(e.rev.kind)
     .bind(&e.rev.artifact)
     .bind(e.rev.seq.unwrap_or(-1))
@@ -295,16 +355,18 @@ async fn inner(
         ..e
     };
     if head != expected {
-        let (entry, _) = content_of(&mut ctx, &e, head).await?;
-        // Nothing is kept: a document created by this request is rolled back with it.
-        return Ok(head_changed(id, entry, content));
+        let (entry, _) = content_of(ctx, &e, head).await?;
+        return Ok(Commit::HeadChanged {
+            head: entry,
+            draft: content,
+        });
     }
     if content == head_sha {
-        return Err(Problem::CodedConflict(
-            "artifact_edit_unchanged",
-            format!("The text is the same as revision {head}. Nothing was saved."),
-            None,
-        ));
+        let (entry, _) = content_of(ctx, &e, head).await?;
+        return Ok(Commit::Unchanged {
+            document: (head > 0).then_some(document),
+            head: entry,
+        });
     }
     let next = head + 1;
     let row = sqlx::query(concat!(
@@ -322,10 +384,10 @@ async fn inner(
     .bind(head)
     .bind(&head_sha)
     .bind(&content)
-    .bind(b.content.len() as i32)
-    .bind(b.content.as_bytes())
+    .bind(text.len() as i32)
+    .bind(text.as_bytes())
     .bind(&ctx.user)
-    .bind(&idem)
+    .bind(idem)
     .bind(&request)
     .fetch_one(&mut *ctx.tx)
     .await?;
@@ -341,8 +403,11 @@ async fn inner(
     .bind(head)
     .execute(&mut *ctx.tx)
     .await?;
-    ctx.tx.commit().await?;
-    Ok(saved(&document, entry, false))
+    Ok(Commit::Saved {
+        document,
+        entry,
+        replayed: false,
+    })
 }
 
 async fn content_of(

@@ -93,7 +93,13 @@ function Status({ title, detail }: { title: string; detail: string }) {
   );
 }
 
-function DiffView({ c, label }: { c: EditComparison; label: string }) {
+export function DiffView({
+  c,
+  label,
+}: {
+  c: Pick<EditComparison, 'identical' | 'diff'>;
+  label: string;
+}) {
   if (c.identical || !c.diff || c.diff.hunks.length === 0)
     return <p className="m-0 text-muted-foreground">No change: both revisions are identical.</p>;
   return (

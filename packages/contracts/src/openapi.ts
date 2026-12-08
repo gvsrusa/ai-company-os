@@ -100,6 +100,20 @@ import {
   ArtifactEditSave,
   ArtifactEditSaved,
 } from './artifact-edits.js';
+import {
+  ArtifactWorkbench,
+  ArtifactWorkbenchDraft,
+  ArtifactWorkbenchDraftWrite,
+  ArtifactWorkbenchLayoutChanged,
+  ArtifactWorkbenchRestore,
+  ArtifactWorkbenchRestoreReceipt,
+  ArtifactWorkbenchSnapshot,
+  ArtifactWorkbenchSnapshotComparison,
+  ArtifactWorkbenchSnapshotContent,
+  ArtifactWorkbenchSnapshotCreate,
+  ArtifactWorkbenchSnapshotList,
+  ArtifactWorkbenchUpdate,
+} from './artifact-workbench.js';
 import { EmployeeMcpGrantUpdate, EmployeeMcpGrantView } from './employee-mcp-grants.js';
 import {
   AssistantDuplicate,
@@ -1106,6 +1120,16 @@ export const API_ROUTES = [
   ['post', '/v1/tasks/:taskId/artifact-edits/revisions'],
   ['get', '/v1/tasks/:taskId/artifact-edits/revisions/:revision'],
   ['get', '/v1/tasks/:taskId/artifact-edits/compare'],
+  // Cowork 22d (ADR-0233): the personal artifact workbench of one project.
+  ['get', '/v1/projects/:projectId/artifact-workbench'],
+  ['put', '/v1/projects/:projectId/artifact-workbench'],
+  ['put', '/v1/projects/:projectId/artifact-workbench/tabs/:tabId/draft'],
+  ['delete', '/v1/projects/:projectId/artifact-workbench/tabs/:tabId/draft'],
+  ['get', '/v1/projects/:projectId/artifact-workbench/snapshots'],
+  ['post', '/v1/projects/:projectId/artifact-workbench/snapshots'],
+  ['get', '/v1/projects/:projectId/artifact-workbench/snapshots/:snapshotId'],
+  ['get', '/v1/projects/:projectId/artifact-workbench/snapshots/:snapshotId/compare'],
+  ['post', '/v1/projects/:projectId/artifact-workbench/snapshots/:snapshotId/restore'],
   ['get', '/v1/artifacts/:artifactId'],
   ['post', '/v1/projects/:projectId/design-briefs'],
   ['get', '/v1/projects/:projectId/design-briefs'],
@@ -4729,6 +4753,125 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/tasks/{taskId}/artifact-edits/compare': {
         get: tenantGet({ taskId: Uuid }, ArtifactEditComparison, ArtifactEditCompareQuery),
+      },
+      '/v1/projects/{projectId}/artifact-workbench': {
+        get: op({
+          requestParams: { path: z.object({ projectId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': {
+              description: 'The caller’s workbench, every tab re-resolved now (no-store)',
+              headers: etag,
+              ...json(ArtifactWorkbench),
+            },
+            ...errors,
+          },
+        }),
+        put: op({
+          requestParams: {
+            path: z.object({ projectId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: { content: { 'application/json': { schema: ArtifactWorkbenchUpdate } } },
+          responses: {
+            '200': { description: 'The updated layout', headers: etag, ...json(ArtifactWorkbench) },
+            ...errors,
+            '409': problem('A closed tab holds a draft, or a tab is not available here'),
+            '412': {
+              description: 'The layout changed since it was loaded; nothing was changed',
+              content: {
+                'application/problem+json': { schema: ArtifactWorkbenchLayoutChanged },
+              },
+            },
+            '428': problem('If-Match is required'),
+          },
+        }),
+      },
+      '/v1/projects/{projectId}/artifact-workbench/tabs/{tabId}/draft': {
+        put: op({
+          requestParams: {
+            path: z.object({ projectId: Uuid, tabId: Uuid }),
+            header: tenantHeader,
+          },
+          requestBody: {
+            content: { 'application/json': { schema: ArtifactWorkbenchDraftWrite } },
+          },
+          responses: {
+            '200': { description: 'The stored draft (no-store)', ...json(ArtifactWorkbenchDraft) },
+            ...errors,
+            '409': problem('The tab cannot be edited now'),
+            '413': problem('The text is too large'),
+          },
+        }),
+        delete: op({
+          requestParams: {
+            path: z.object({ projectId: Uuid, tabId: Uuid }),
+            header: tenantHeader,
+          },
+          responses: { '204': { description: 'Draft discarded (or there was none)' }, ...errors },
+        }),
+      },
+      '/v1/projects/{projectId}/artifact-workbench/snapshots': {
+        get: tenantGet({ projectId: Uuid }, ArtifactWorkbenchSnapshotList),
+        post: op({
+          requestParams: { path: z.object({ projectId: Uuid }), header: tenantHeader },
+          requestBody: {
+            content: { 'application/json': { schema: ArtifactWorkbenchSnapshotCreate } },
+          },
+          responses: {
+            '201': { description: 'The snapshot reference', ...json(ArtifactWorkbenchSnapshot) },
+            ...errors,
+            '409': problem('The tab cannot be read now'),
+          },
+        }),
+      },
+      '/v1/projects/{projectId}/artifact-workbench/snapshots/{snapshotId}': {
+        get: tenantGet({ projectId: Uuid, snapshotId: Uuid }, ArtifactWorkbenchSnapshotContent),
+      },
+      '/v1/projects/{projectId}/artifact-workbench/snapshots/{snapshotId}/compare': {
+        get: op({
+          requestParams: {
+            path: z.object({ projectId: Uuid, snapshotId: Uuid }),
+            header: tenantHeader,
+          },
+          responses: {
+            '200': {
+              description: 'The snapshot compared with the current head (ETag: the head)',
+              headers: etag,
+              ...json(ArtifactWorkbenchSnapshotComparison),
+            },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/projects/{projectId}/artifact-workbench/snapshots/{snapshotId}/restore': {
+        post: op({
+          requestParams: {
+            path: z.object({ projectId: Uuid, snapshotId: Uuid }),
+            header: tenantHeader.extend({
+              'if-match': z.string(),
+              'idempotency-key': z.string().min(8).max(128),
+            }),
+          },
+          requestBody: { content: { 'application/json': { schema: ArtifactWorkbenchRestore } } },
+          responses: {
+            '200': {
+              description: 'The head already held these bytes (or a replay of that)',
+              ...json(ArtifactWorkbenchRestoreReceipt),
+            },
+            '201': {
+              description: 'Restored as a new successor, now or replayed',
+              ...json(ArtifactWorkbenchRestoreReceipt),
+            },
+            ...errors,
+            '409': problem('Not editable now, or not this snapshot’s bytes'),
+            '412': {
+              description: 'The head changed since it was compared; nothing was written',
+              content: { 'application/problem+json': { schema: ArtifactEditHeadChanged } },
+            },
+            '422': problem('Idempotency-Key reused with a different request'),
+            '428': problem('If-Match is required'),
+          },
+        }),
       },
       '/v1/artifacts/{artifactId}': {
         get: op({
