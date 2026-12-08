@@ -553,3 +553,180 @@ fn an_import_places_only_the_pinned_bytes_and_a_copy_keeps_its_source() {
     assert!(w.root.join("folder/a.csv").exists());
     assert_eq!(tree(&other), before_other);
 }
+
+// ------------------------------------------------------------------ 10b: survivor guard
+
+fn dup_world() -> (World, SurvivorGuard) {
+    let w = world();
+    fs::write(w.root.join("keep.csv"), "same\n").unwrap();
+    fs::write(w.root.join("folder/copy one.csv"), "same\n").unwrap();
+    fs::write(w.root.join("folder/copy two.csv"), "same\n").unwrap();
+    // Same name as the survivor, different bytes: never a duplicate.
+    fs::write(w.root.join("folder/keep.csv"), "other\n").unwrap();
+    fs::hard_link(w.root.join("keep.csv"), w.root.join("folder/alias.csv")).unwrap();
+    let g = SurvivorGuard {
+        handle: w.roots[0].handle.clone(),
+        generation: 1,
+        path: "keep.csv".into(),
+        digest: sha(b"same\n"),
+        size_bytes: 5,
+    };
+    (w, g)
+}
+
+fn guarded_stage(w: &World, g: &SurvivorGuard, ops: Vec<Value>) -> Finish {
+    let mut input = stage_input(w, ops);
+    input["survivorGuard"] = json!(g);
+    stage(&w.roots, &w.state, &input)
+}
+
+fn guarded_publication(w: &World, g: &SurvivorGuard, m: &Value, picks: &[(u8, &str)]) -> Value {
+    let digest = m["manifestDigest"].as_str().unwrap();
+    let sel: Vec<(String, Option<String>)> = picks
+        .iter()
+        .map(|(id, c)| {
+            (
+                format!("00000000-0000-4000-8000-0000000000{id:02}"),
+                Some((*c).to_owned()),
+            )
+        })
+        .collect();
+    json!({
+        "kind": "publish", "batchId": BATCH, "handle": w.roots[0].handle, "generation": 1,
+        "manifestDigest": digest, "survivorGuard": g,
+        "selectionDigest": reviewed_ops::guarded_selection_digest(BATCH, digest, g, &sel),
+        "operations": sel.iter().map(|(id, c)| json!({"operationId": id, "confirmation": c})).collect::<Vec<_>>(),
+    })
+}
+
+fn dup_ops() -> Vec<Value> {
+    vec![
+        op(1, "delete", &["folder/copy one.csv"], None),
+        op(2, "delete", &["folder/copy two.csv"], None),
+        op(3, "delete", &["folder/keep.csv"], None),
+        op(4, "delete", &["folder/alias.csv"], None),
+        op(5, "delete", &["keep.csv"], None),
+    ]
+}
+
+fn staged_guarded(w: &World, g: &SurvivorGuard) -> Value {
+    match guarded_stage(w, g, dup_ops()) {
+        Finish::Result(m) => m,
+        Finish::Fail(r) => panic!("stage refused: {r}"),
+    }
+}
+
+#[test]
+fn a_guarded_stage_admits_only_true_copies_of_a_holding_survivor() {
+    let (w, g) = dup_world();
+    let before = tree(&w.root);
+    let m = staged_guarded(&w, &g);
+    // Identical bytes under other names are removable; same name with other bytes, a hard
+    // link of the survivor and the survivor itself are refused.
+    assert_eq!(
+        checks(&m),
+        ["delete", "delete", "refused", "refused", "refused"]
+    );
+    assert_eq!(tree(&w.root), before);
+    // A guarded cleanup only removes.
+    let refused = guarded_stage(
+        &w,
+        &g,
+        vec![op(1, "move", &["folder/a.csv"], Some("folder/z.csv"))],
+    );
+    assert!(matches!(refused, Finish::Fail(_)));
+    // A changed survivor at stage time leaves nothing removable.
+    fs::write(w.root.join("keep.csv"), "edited\n").unwrap();
+    let m = staged_guarded(&w, &g);
+    assert!(checks(&m).iter().all(|c| c == "refused"));
+}
+
+#[test]
+fn a_guarded_publication_rechecks_the_survivor_before_each_removal() {
+    let (w, g) = dup_world();
+    let m = staged_guarded(&w, &g);
+    let input = guarded_publication(&w, &g, &m, &[(1, "copy one.csv"), (2, "copy two.csv")]);
+    // The survivor changes after the first removal: the second is refused, not forced.
+    let mut got = Vec::new();
+    let f = answer(&w.roots, &w.state, &input, &mut |r| {
+        got.push(r.clone());
+        if got.len() == 1 {
+            fs::write(w.root.join("keep.csv"), "edited\n").unwrap();
+        }
+        true
+    });
+    assert_eq!(f, Finish::Result(json!({})));
+    assert_eq!(statuses(&got), ["applied", "refused"]);
+    assert!(!w.root.join("folder/copy one.csv").exists());
+    assert_eq!(
+        fs::read(w.root.join("folder/copy two.csv")).unwrap(),
+        b"same\n"
+    );
+}
+
+#[test]
+fn a_changed_target_is_not_removed() {
+    let (w, g) = dup_world();
+    let m = staged_guarded(&w, &g);
+    fs::write(w.root.join("folder/copy one.csv"), "replaced\n").unwrap();
+    let (_, r) = run(&w, &guarded_publication(&w, &g, &m, &[(1, "copy one.csv")]));
+    assert_eq!(statuses(&r), ["changed_source"]);
+    assert_eq!(
+        fs::read(w.root.join("folder/copy one.csv")).unwrap(),
+        b"replaced\n"
+    );
+}
+
+#[test]
+fn a_guarded_batch_is_never_published_without_its_guard() {
+    let (w, g) = dup_world();
+    let before = tree(&w.root);
+    let m = staged_guarded(&w, &g);
+    // A direct, unguarded publish request.
+    let (f, r) = run(&w, &publication(&w, &m, &[(1, Some("copy one.csv"))]));
+    assert!(matches!(f, Finish::Fail(_)) && r.is_empty());
+    // Another survivor than the one staged.
+    let mut other = g.clone();
+    other.path = "folder/copy two.csv".into();
+    let (f, _) = run(
+        &w,
+        &guarded_publication(&w, &other, &m, &[(1, "copy one.csv")]),
+    );
+    assert!(matches!(f, Finish::Fail(_)));
+    // The guard's v2 selection digest under a v1 check (an older worker) never matches.
+    let input = guarded_publication(&w, &g, &m, &[(1, "copy one.csv")]);
+    let sel = vec![(
+        "00000000-0000-4000-8000-000000000001".to_owned(),
+        Some("copy one.csv".to_owned()),
+    )];
+    assert_ne!(
+        input["selectionDigest"].as_str().unwrap(),
+        selection_digest(BATCH, m["manifestDigest"].as_str().unwrap(), &sel)
+    );
+    // A missing kept guard (journal lost) blocks publication.
+    let dir = batch_dir(&w.state, &w.roots[0], BATCH).unwrap();
+    fs::remove_file(dir.join("survivor.json")).unwrap();
+    let (f, r) = run(&w, &input);
+    assert!(matches!(f, Finish::Fail(_)) && r.is_empty());
+    assert_eq!(tree(&w.root), before);
+}
+
+#[test]
+fn a_crash_after_one_removal_reconciles_without_removing_again() {
+    let (w, g) = dup_world();
+    let m = staged_guarded(&w, &g);
+    let input = guarded_publication(&w, &g, &m, &[(1, "copy one.csv"), (2, "copy two.csv")]);
+    let crashed = publish_with(&w.roots, &w.state, &input, &mut |_| true, &mut |_| {
+        Err(Crash)
+    });
+    assert!(crashed.is_err());
+    assert!(!w.root.join("folder/copy one.csv").exists());
+    let mut rec = input.clone();
+    rec["kind"] = json!("reconcile");
+    let (_, r) = run(&w, &rec);
+    assert_eq!(statuses(&r), ["applied", "untouched"]);
+    let (f, r) = run(&w, &input);
+    assert_eq!(f, Finish::Result(json!({})));
+    assert_eq!(statuses(&r), ["applied", "applied"]);
+    assert_eq!(fs::read(w.root.join("keep.csv")).unwrap(), b"same\n");
+}
