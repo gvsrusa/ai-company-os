@@ -10,6 +10,7 @@
 //! the change and its acknowledgement is recovered by comparing the journal with what is on disk
 //! instead of applying anything twice. Reconciliation changes nothing: it reports what landed.
 use crate::folder_roots::{CAPTURE_BYTES, Root, components, directory, openat, sha};
+use crate::reviewed_ops::{self, SurvivorGuard};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -485,6 +486,13 @@ pub fn stage(roots: &[Root], state: &Path, input: &Value) -> Finish {
     let Ok(proposed) = serde_json::from_value::<Vec<Proposed>>(input["operations"].clone()) else {
         return refuse("The batch does not describe its operations.");
     };
+    let guard = match survivor_guard(input) {
+        Ok(g) => g,
+        Err(f) => return f,
+    };
+    if guard.is_some() && proposed.iter().any(|p| p.kind != "delete") {
+        return refuse("A duplicate cleanup removes files only; nothing was staged.");
+    }
     // Every name the batch touches, folded to lower case, with how often it is used.
     let mut destinations: HashMap<String, usize> = HashMap::new();
     let mut sources: HashMap<String, usize> = HashMap::new();
@@ -690,6 +698,21 @@ pub fn stage(roots: &[Root], state: &Path, input: &Value) -> Finish {
                 outputs.push((d, joined));
             }
         }
+        // 10b: a removal of a duplicate must be an identical copy of a survivor that holds now.
+        if let Some(g) = &guard
+            && check.is_none()
+            && let Some(s) = found.first()
+        {
+            if s.digest.as_deref() != Some(g.digest.as_str()) {
+                flag(
+                    "refused",
+                    "Not an identical copy of the file to keep.",
+                    &mut check,
+                );
+            } else if let Err((_, why)) = reviewed_ops::check_survivor(roots, g, root, &s.path) {
+                flag("refused", &why, &mut check);
+            }
+        }
         let (check, reason) = match check {
             Some((c, r)) => (c.to_owned(), Some(r)),
             None if p.kind == "delete" => ("delete".to_owned(), None),
@@ -729,6 +752,10 @@ pub fn stage(roots: &[Root], state: &Path, input: &Value) -> Finish {
             if !path.exists() {
                 persist(&path, bytes)?;
             }
+        }
+        // The guard is kept with the immutable staged manifest, before the manifest itself.
+        if let Some(g) = &guard {
+            reviewed_ops::keep_guard(&dir, g)?;
         }
         persist(
             &dir.join("stage.json"),
@@ -776,6 +803,16 @@ fn load(state: &Path, root: &Root, input: &Value) -> Result<(PathBuf, StageRecor
         ));
     }
     Ok((dir, record))
+}
+
+/// The survivor guard an instruction carries (10b), if any.
+fn survivor_guard(input: &Value) -> Result<Option<SurvivorGuard>, Finish> {
+    match input.get("survivorGuard") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => serde_json::from_value(v.clone())
+            .map(Some)
+            .map_err(|_| refuse("The copy to keep is not described completely.")),
+    }
 }
 
 fn selection(input: &Value) -> Option<Vec<(String, Option<String>)>> {
@@ -912,13 +949,28 @@ pub fn publish_with(
     let Some(selected) = selection(input) else {
         return Ok(refuse("The publication does not name its operations."));
     };
-    if input["selectionDigest"].as_str()
-        != Some(&selection_digest(
+    // 10b: a guarded batch publishes only with the guard it staged, and an unguarded one never
+    // with a guard; either mismatch (including a missing kept guard) changes nothing.
+    let guard = match (survivor_guard(input), reviewed_ops::kept_guard(&dir)) {
+        (Err(f), _) => return Ok(f),
+        (Ok(None), None) => None,
+        (Ok(Some(g)), Some(kept)) if g == kept => Some(g),
+        _ => {
+            return Ok(refuse(
+                "The copy to keep is not the one this installation staged; nothing was changed.",
+            ));
+        }
+    };
+    let expected = match &guard {
+        None => selection_digest(&record.batch_id, &record.manifest_digest, &selected),
+        Some(g) => reviewed_ops::guarded_selection_digest(
             &record.batch_id,
             &record.manifest_digest,
+            g,
             &selected,
-        ))
-    {
+        ),
+    };
+    if input["selectionDigest"].as_str() != Some(&expected) {
         return Ok(refuse(
             "The selection does not match its digest; nothing was changed.",
         ));
@@ -979,7 +1031,14 @@ pub fn publish_with(
                     }
                     receipt(op, "applied", None, root)
                 } else {
-                    match before_ok(roots, root, op) {
+                    let checked = before_ok(roots, root, op).and_then(|()| match &guard {
+                        // The survivor is rechecked immediately before every removal.
+                        Some(g) => op.sources.first().map_or(Ok(()), |s| {
+                            reviewed_ops::check_survivor(roots, g, root, &s.path)
+                        }),
+                        None => Ok(()),
+                    });
+                    match checked {
                         // An interrupted change left the paths neither as reviewed nor as
                         // published: never apply over it.
                         Err((_, reason)) if step == Some("intent") => receipt(

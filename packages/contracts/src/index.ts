@@ -86,6 +86,7 @@ export * from './harness-certification.js';
 export * from './folder-grants.js';
 export * from './file-batches.js';
 export * from './folder-intake.js';
+export * from './reviewed-operations.js';
 export * from './admission-reservations.js';
 export * from './admission-status.js';
 export * from './assistant-defaults.js';

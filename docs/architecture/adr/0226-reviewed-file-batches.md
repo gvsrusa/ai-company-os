@@ -79,3 +79,40 @@ path by path, including when the worker dies halfway.
   the binary has no test hooks.
 - Not yet: rename-in-place of directories, copy, a structured batch editor (the web form takes one
   operation per line), employees proposing batches from runs, and production qualification.
+
+## Addendum (Cowork 10b/10c): the shared reviewed operation and per-path receipt
+
+- **Status:** Proposed (format frozen; delivery to the worker not yet wired)
+- **Date:** 2026-12-08
+- **Source:** docs/design/cowork/BATCH5.md §10b, §10c and its worktree agreement ("freeze the
+  private-worker reviewed operation and per-path receipt for 10b/10c first")
+
+Both slices confirm a _reviewed operation_ on one installation and account for it path by path.
+The format is fixed in `crates/worker-execution/src/reviewed_ops.rs` and mirrored in
+`packages/contracts/src/reviewed-operations.ts`:
+
+1. **Reviewed digest.** `sha256` of `aicos reviewed operation v1\n{kind}\n{installation}\n{handle}\n{generation}\n{key}\n`,
+   then an optional `survivor {handle} {generation} {digest} {size} {path}` line, then
+   `path {reference} {before} {after} {path}` per path, sorted by reference. A state is `absent`,
+   a `sha256:` file digest or a mode-qualified Git blob (`100644 sha1:<hex>`).
+2. **Per-path receipt.** `{reference, outcome, status, observed, reason}` where `outcome` is
+   `confirmed`, `refused` or `reconciliation` and `status` keeps the slice's own word. Every
+   ADR-0226 receipt status maps to exactly one outcome (`applied` → confirmed;
+   `untouched`/`changed_source`/`changed_destination`/`refused` → refused; `needs_inspection` →
+   reconciliation).
+3. **Survivor guard (10b).** `{handle, generation, path, digest, sizeBytes}`. Before each removal
+   the worker reopens the survivor without following links, requires a regular file at the
+   reviewed generation, size and digest, and refuses a target that is the same file (same device
+   and inode: a hard link) or the survivor itself.
+4. **No silent downgrade.** A guarded publication binds its selection with
+   `aicos file batch selection v2` (guard line included). A worker that predates the guard
+   recomputes v1, finds a mismatch and changes nothing.
+5. **Installation journal key.** `<state>/<area>/<key>/<manifest hex>`: a changed review never
+   reuses an older journal.
+
+**Open prerequisite.** Every instruction reaches a private worker through a SQL-built lease
+(`auth.file_batch_lease`, `auth.folder_read_lease`), and the API's machine path cannot read tenant
+rows (RLS needs an active member). Carrying a survivor guard to the worker, or any Git job, needs
+either a replaced lease function or a new leased table, i.e. a migration. 10b and 10c were briefed
+as "no migration"; that decision is returned to the integrator before either slice's dispatch,
+API routes or UI is built.
