@@ -1,5 +1,5 @@
 import type { z } from 'zod';
-import { AgentList, ArtifactProductionList, TaskDetail } from '@aicos/contracts';
+import { AgentList, ProductionJobList, TaskDetail } from '@aicos/contracts';
 import type { ArtifactProduction } from '@aicos/contracts';
 import { api } from '@/server/api';
 import { when } from '@/components/chrome';
@@ -132,7 +132,7 @@ export async function ArtifactProductionPanel({
 }) {
   const t = { tenantId };
   const [list, detail] = await Promise.all([
-    api(ArtifactProductionList, `/v1/tasks/${encodeURIComponent(taskId)}/artifact-productions`, t),
+    api(ProductionJobList, `/v1/tasks/${encodeURIComponent(taskId)}/artifact-productions`, t),
     api(TaskDetail, `/v1/tasks/${encodeURIComponent(taskId)}`, t),
   ]);
   const agents = detail.ok
@@ -147,7 +147,11 @@ export async function ArtifactProductionPanel({
         .filter((a) => a.status === 'active' && !a.workerPoolId)
         .map((a) => ({ id: a.id, name: a.name }))
     : [];
-  const jobs = list.ok ? list.data.items.filter((j) => j.criterion.position === position) : [];
+  const jobs = list.ok
+    ? list.data.items.filter(
+        (j): j is Job => j.format === 'xlsx' && j.criterion.position === position,
+      )
+    : [];
   return (
     <section aria-labelledby="produce-spreadsheet-h" className="mt-4">
       <h4 id="produce-spreadsheet-h" className="m-0 text-sm font-medium">

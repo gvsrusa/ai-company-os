@@ -8,9 +8,12 @@
 //! Inputs are re-read and re-hashed by the attempt; output bytes and their validation are recorded
 //! separately; a validated workbook is offered through the existing evidence review as task
 //! evidence. Reads of a job and its bytes go through the task, never the raw artifact route.
+pub(in crate::resources) mod decks;
+pub(in crate::resources) mod image;
 pub(in crate::resources) mod request;
 pub(in crate::resources) mod run;
 pub(in crate::resources) mod spreadsheet;
+pub(in crate::resources) mod word;
 
 use super::artifact_derivatives::source::digest;
 use super::*;
@@ -41,6 +44,8 @@ pub fn router() -> axum::Router<App> {
             "/v1/tasks/{task_id}/artifact-productions/{job_id}/outputs/{role}",
             get(download),
         )
+        .route("/v1/tasks/{task_id}/artifact-productions/image-operations", get(image::operations))
+        .route("/v1/tasks/{task_id}/artifact-productions/{job_id}/outputs/{role}/{output_id}", get(image::download))
         .route(
             "/v1/tasks/{task_id}/artifact-productions/{job_id}/reader-receipts",
             post(receipt),
@@ -67,6 +72,12 @@ fn parse_json(s: &str) -> Result<Value, Problem> {
 
 /// The job as the API presents it (`ArtifactProduction`), read in the caller's transaction.
 pub(super) async fn job_dto(ctx: &mut TenantScope, task: &str, job: &str) -> Result<Value, Problem> {
+    if image::is_image_job(ctx, task, job).await? {
+        return image::job_dto(ctx, task, job).await;
+    }
+    if let Some(deck) = decks::flow::dto(ctx, task, job).await? {
+        return Ok(deck);
+    }
     let row = sqlx::query(concat!(
         "SELECT j.id::text,j.task_id::text,j.task_version,j.criterion_position,j.criterion,j.format,
                 j.agent_id::text,a.name,j.skill_key,j.skill_version_id::text,j.location,j.producer_build,
@@ -87,6 +98,7 @@ pub(super) async fn job_dto(ctx: &mut TenantScope, task: &str, job: &str) -> Res
     .fetch_optional(&mut *ctx.tx)
     .await?
     .ok_or(Problem::Missing)?;
+    if row.try_get::<&str, _>(5)? == "docx" { return word::handlers::job_dto(ctx, task, job).await; }
     let state: String = row.try_get(16)?;
     let lost: bool = row.try_get(18)?;
     let inputs = sqlx::query(
@@ -248,10 +260,18 @@ async fn preview(
     req: Request,
 ) -> Response {
     let (headers, obj) = split(req);
+    if image::requested(&obj) {
+        return image::preview(app, id, key, headers, obj).await;
+    }
+    if word::handlers::claims(&obj) { return word::handlers::preview(app, &id, key, headers, obj).await; }
     let result = async {
         let mut ctx = scope(&app, &headers, None, "task.write").await?;
         let task = uuid_param("taskId", &key)?;
-        let r = parse_body(&obj?, false)?;
+        let obj = obj?;
+        if obj.contains_key("deck") {
+            return decks::flow::preview(ctx, &task, &obj).await;
+        }
+        let r = parse_body(&obj, false)?;
         let p = plan(&mut ctx, &task, &r).await?;
         ctx.tx.commit().await?;
         let mut dto = p.preview;
@@ -291,11 +311,19 @@ async fn confirm(
     req: Request,
 ) -> Response {
     let (headers, obj) = split(req);
+    if image::requested(&obj) {
+        return image::confirm(app, id, key, headers, obj).await;
+    }
+    if word::handlers::claims(&obj) { return word::handlers::confirm(app, &id, key, headers, obj).await; }
     let result = async {
         let mut ctx = scope(&app, &headers, None, "task.write").await?;
         let task = uuid_param("taskId", &key)?;
+        let obj = obj?;
+        if obj.contains_key("deck") {
+            return decks::flow::confirm(&app, &headers, ctx, &task, &obj).await;
+        }
         let idem = idempotency_key(&headers)?;
-        let r = parse_body(&obj?, true)?;
+        let r = parse_body(&obj, true)?;
         let canonical = serde_json::to_string(&r).map_err(|_| Problem::Internal)?;
         let request_sha = digest(format!("{task}\n{canonical}").as_bytes());
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('artifact_production:' || $1 || ':' || $2, 0))")
@@ -457,7 +485,11 @@ async fn retry(
     let result = async {
         let task = uuid_param("taskId", &key)?;
         let job = uuid_param("jobId", &job)?;
-        if !run::attempt(&app, &headers, &task, &job).await? {
+        let ran = match image::attempt_if_image(&app, &headers, &task, &job).await? {
+            Some(ran) => ran,
+            None => run::attempt(&app, &headers, &task, &job).await?,
+        };
+        if !ran {
             return Err(Problem::CodedConflict(
                 "artifact_production_inactive",
                 "This job is not waiting for a worker: it is producing under a live lease or has finished.".into(),
@@ -481,11 +513,12 @@ async fn download(
     Path((key, job, role)): Path<(String, String, String)>,
     headers: HeaderMap,
 ) -> Response {
+    if matches!(role.as_str(), "document" | "form") { return word::handlers::download(app, &id, key, job, role, headers).await; }
     let result = async {
         let mut ctx = scope(&app, &headers, None, "project.read").await?;
         let task = uuid_param("taskId", &key)?;
         let job = uuid_param("jobId", &job)?;
-        if !matches!(role.as_str(), "workbook" | "csv") {
+        if !matches!(role.as_str(), "workbook" | "csv" | "deck") {
             return Err(Problem::Missing);
         }
         let row: Option<(String, String, Vec<u8>)> = sqlx::query_as(
@@ -526,6 +559,8 @@ async fn download(
         let short = &job[..8];
         let (ty, name) = if mime == XLSX_MIME {
             (XLSX_MIME, format!("workbook-{short}.xlsx"))
+        } else if mime == decks::PPTX_MIME {
+            (decks::PPTX_MIME, format!("deck-{short}.pptx"))
         } else {
             (CSV_MIME, format!("workbook-{short}-summary.csv"))
         };
@@ -580,10 +615,19 @@ async fn receipt(
     req: Request,
 ) -> Response {
     let (headers, obj) = split(req);
+    // A deck receipt (23d) shares Word's body shape; its observation names slides or presentation mode.
+    let deck_body = decks::flow::claims_receipt(&obj);
+    if !deck_body && word::handlers::claims_receipt(&obj) { return word::handlers::receipt(app, &id, key, job, headers, obj).await; }
+    if !deck_body && image::receipt_requested(&obj) {
+        return image::receipt(app, id, key, job, headers, obj).await;
+    }
     let result = async {
         let mut ctx = scope(&app, &headers, None, "task.review").await?;
         let task = uuid_param("taskId", &key)?;
         let job = uuid_param("jobId", &job)?;
+        if deck_body || decks::flow::is_deck(&mut ctx, &task, &job).await? {
+            return decks::flow::receipt(ctx, &task, &job, obj?).await;
+        }
         let b: ReceiptIn = serde_json::from_value(Value::Object(obj?)).map_err(|e| {
             Problem::InvalidInput("Request validation failed", json!([crate::tenants::issue("(body)", &e.to_string())]))
         })?;

@@ -101,12 +101,12 @@ Consumes ADR-0237's frozen turn identity and tool revision.
 3. **Fence, then configure; content-free receipts.** Under the session's advisory lock the
    change first fences every receipt of older generations, then records one receipt per backend
    for the new generation (`cowork_session_mcp_backend_receipts`): tool identities, connection
-   ids, aliases and credential *references* only, a config digest, the acknowledgement, fence
+   ids, aliases and credential _references_ only, a config digest, the acknowledgement, fence
    and cleanup state. The hosted execution worker is configured by reference (it reads the
    committed selection on every call), so its receipt is `applied` and acknowledged by the
    commit. `codex_exec` (ADR-0229) is never configured: its mediated MCP transport is stdio, so
    Streamable HTTP servers are `incompatible`; any compatible server would be `skipped:
-   external_sync_disabled` until a qualified slice 12 backend, its acknowledgement and the
+external_sync_disabled` until a qualified slice 12 backend, its acknowledgement and the
    broker fence exist. External cleanup (`pending`, observed `removed`) is reserved for that path.
 4. **Checked again before every invocation.** `auth.cowork_session_mcp_invocation(tool)` runs in
    the execution worker's transaction (as `aicos_worker`, run context) before every MCP call of a
