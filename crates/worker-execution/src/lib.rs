@@ -12,6 +12,7 @@ pub mod pages;
 pub mod publication;
 pub mod publish;
 pub mod repository;
+pub mod reviewed_ops;
 pub mod search;
 pub mod state;
 pub mod worktree;
