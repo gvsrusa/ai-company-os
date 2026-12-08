@@ -291,6 +291,7 @@ async fn stream(
         return Ok(Entity(out).into_response());
     };
     let items = events_after(&mut ctx.tx, &tid, after, q.limit).await?;
+    let usage = super::super::usage::watermark(&mut ctx.tx, &sid, &tid).await?;
     ctx.tx.commit().await?;
     let next = items
         .last()
@@ -300,6 +301,7 @@ async fn stream(
     out["result"] = json!(result(next < t.last, &state, run["state"].as_str()));
     out["items"] = Value::Array(items);
     out["cursor"] = json!(seal(app, &scope_key, next));
+    out["usageWatermark"] = json!(usage);
     Ok(Entity(out).into_response())
 }
 

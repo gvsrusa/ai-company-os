@@ -373,6 +373,8 @@ export const TurnEventPage = z
     result: TurnStreamResult,
     items: z.array(TurnEvent).max(TURN_EVENTS_PAGE_MAX),
     cursor: z.string().nullable(),
+    /** 08c: the turn's usage watermark; refetch `…/usage` when it differs from the one shown. */
+    usageWatermark: Digest.nullable().optional(),
   })
   .strict()
   .meta({ id: 'TurnEventPage' });
