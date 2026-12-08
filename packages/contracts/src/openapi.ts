@@ -77,6 +77,7 @@ import {
 } from './run-files.js';
 import { ChangeReviewCreate, ChangeReviewResult, ChangesPage, ChangesQuery } from './changes.js';
 import { CoworkRosterPage, CoworkRosterQuery } from './cowork-roster.js';
+import { EmployeeMcpGrantUpdate, EmployeeMcpGrantView } from './employee-mcp-grants.js';
 import { CoworkWorkPage, CoworkWorkQuery } from './cowork-work.js';
 import {
   RunAbandonmentReview,
@@ -587,6 +588,9 @@ export const API_ROUTES = [
   ['get', '/v1/agents/:agentId/runs'],
   // Cowork 02: the company roster (working now, waiting for a person, eligible to start).
   ['get', '/v1/companies/:companyId/cowork/roster'],
+  // Cowork 07b: one employee's grant to one MCP server.
+  ['get', '/v1/agents/:agentId/mcp-grants/:connectionId'],
+  ['put', '/v1/agents/:agentId/mcp-grants/:connectionId'],
   ['get', '/v1/companies/:companyId/execution-policy'],
   ['put', '/v1/companies/:companyId/execution-policy'],
   ['post', '/v1/companies/:companyId/model-endpoints'],
@@ -1771,6 +1775,14 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/companies/{companyId}/cowork/roster': {
         get: tenantGet({ companyId: Uuid }, CoworkRosterPage, CoworkRosterQuery),
+      },
+      '/v1/agents/{agentId}/mcp-grants/{connectionId}': {
+        get: tenantGet({ agentId: Uuid, connectionId: Uuid }, EmployeeMcpGrantView),
+        put: tenantIfMatch(
+          { agentId: Uuid, connectionId: Uuid },
+          EmployeeMcpGrantUpdate,
+          EmployeeMcpGrantView,
+        ),
       },
       '/v1/companies/{companyId}/model-endpoints': {
         post: tenantCreate({ companyId: Uuid }, ModelEndpointCreate, ModelEndpoint),
