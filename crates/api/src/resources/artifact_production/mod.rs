@@ -12,6 +12,7 @@ pub(in crate::resources) mod image;
 pub(in crate::resources) mod request;
 pub(in crate::resources) mod run;
 pub(in crate::resources) mod spreadsheet;
+pub(in crate::resources) mod word;
 
 use super::artifact_derivatives::source::digest;
 use super::*;
@@ -93,6 +94,7 @@ pub(super) async fn job_dto(ctx: &mut TenantScope, task: &str, job: &str) -> Res
     .fetch_optional(&mut *ctx.tx)
     .await?
     .ok_or(Problem::Missing)?;
+    if row.try_get::<&str, _>(5)? == "docx" { return word::handlers::job_dto(ctx, task, job).await; }
     let state: String = row.try_get(16)?;
     let lost: bool = row.try_get(18)?;
     let inputs = sqlx::query(
@@ -257,6 +259,7 @@ async fn preview(
     if image::requested(&obj) {
         return image::preview(app, id, key, headers, obj).await;
     }
+    if word::handlers::claims(&obj) { return word::handlers::preview(app, &id, key, headers, obj).await; }
     let result = async {
         let mut ctx = scope(&app, &headers, None, "task.write").await?;
         let task = uuid_param("taskId", &key)?;
@@ -303,6 +306,7 @@ async fn confirm(
     if image::requested(&obj) {
         return image::confirm(app, id, key, headers, obj).await;
     }
+    if word::handlers::claims(&obj) { return word::handlers::confirm(app, &id, key, headers, obj).await; }
     let result = async {
         let mut ctx = scope(&app, &headers, None, "task.write").await?;
         let task = uuid_param("taskId", &key)?;
@@ -497,6 +501,7 @@ async fn download(
     Path((key, job, role)): Path<(String, String, String)>,
     headers: HeaderMap,
 ) -> Response {
+    if matches!(role.as_str(), "document" | "form") { return word::handlers::download(app, &id, key, job, role, headers).await; }
     let result = async {
         let mut ctx = scope(&app, &headers, None, "project.read").await?;
         let task = uuid_param("taskId", &key)?;
@@ -596,6 +601,7 @@ async fn receipt(
     req: Request,
 ) -> Response {
     let (headers, obj) = split(req);
+    if word::handlers::claims_receipt(&obj) { return word::handlers::receipt(app, &id, key, job, headers, obj).await; }
     if image::receipt_requested(&obj) {
         return image::receipt(app, id, key, job, headers, obj).await;
     }

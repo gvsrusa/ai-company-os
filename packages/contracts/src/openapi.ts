@@ -115,6 +115,12 @@ import {
   ProductionJobList,
 } from './image-production.js';
 import {
+  WordProductionConfirm,
+  WordProductionPreview,
+  WordProductionRequest,
+  WordReaderReceiptCreate,
+} from './word-production.js';
+import {
   ArtifactEditCompareQuery,
   ArtifactEditComparison,
   ArtifactEditContent,
@@ -7374,8 +7380,8 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/tasks/{taskId}/artifact-productions/preview': {
         post: tenantPost(
           { taskId: Uuid },
-          z.union([ArtifactProductionRequest, ImageProductionRequest]),
-          z.union([ArtifactProductionPreview, ImageProductionPreview]),
+          z.union([ArtifactProductionRequest, ImageProductionRequest, WordProductionRequest]),
+          z.union([ArtifactProductionPreview, ImageProductionPreview, WordProductionPreview]),
         ),
       },
       '/v1/tasks/{taskId}/artifact-productions/image-operations': {
@@ -7391,7 +7397,11 @@ export function buildOpenApi(): OpenApiDocument {
           requestBody: {
             content: {
               'application/json': {
-                schema: z.union([ArtifactProductionConfirm, ImageProductionConfirm]),
+                schema: z.union([
+                  ArtifactProductionConfirm,
+                  ImageProductionConfirm,
+                  WordProductionConfirm,
+                ]),
               },
             },
           },
@@ -7436,7 +7446,11 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/tasks/{taskId}/artifact-productions/{jobId}/outputs/{role}': {
         get: op({
           requestParams: {
-            path: z.object({ taskId: Uuid, jobId: Uuid, role: z.enum(['workbook', 'csv']) }),
+            path: z.object({
+              taskId: Uuid,
+              jobId: Uuid,
+              role: z.enum(['workbook', 'csv', 'document', 'form']),
+            }),
             header: tenantHeader,
           },
           responses: {
@@ -7447,6 +7461,9 @@ export function buildOpenApi(): OpenApiDocument {
                   schema: { type: 'string', format: 'binary' },
                 },
                 'text/csv': { schema: { type: 'string' } },
+                'application/vnd.openxmlformats-officedocument.wordprocessingml.document': {
+                  schema: { type: 'string', format: 'binary' },
+                },
               },
             },
             ...errors,
@@ -7456,7 +7473,11 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/tasks/{taskId}/artifact-productions/{jobId}/reader-receipts': {
         post: tenantPost(
           { taskId: Uuid, jobId: Uuid },
-          z.union([ArtifactProductionReaderReceiptCreate, ImageReaderReceiptCreate]),
+          z.union([
+            ArtifactProductionReaderReceiptCreate,
+            ImageReaderReceiptCreate,
+            WordReaderReceiptCreate,
+          ]),
           ProductionJob,
           '201',
         ),

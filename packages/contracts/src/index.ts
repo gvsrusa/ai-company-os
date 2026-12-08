@@ -52,6 +52,7 @@ export * from './artifact-derivatives.js';
 export * from './workbench-viewers.js';
 export * from './artifact-production.js';
 export * from './image-production.js';
+export * from './word-production.js';
 export * from './artifact-edits.js';
 export * from './artifact-workbench.js';
 export * from './file-start.js';

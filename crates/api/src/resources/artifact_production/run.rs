@@ -26,6 +26,7 @@ struct Leased {
 
 /// Run the next attempt of `job` if it is waiting for a worker; false when it is not.
 pub(super) async fn attempt(app: &App, headers: &HeaderMap, task: &str, job: &str) -> Result<bool, Problem> {
+    if super::word::run::owns(app, headers, task, job).await? { return super::word::run::attempt(app, headers, task, job).await; }
     let Some(l) = lease(app, headers, task, job).await? else {
         return Ok(false);
     };

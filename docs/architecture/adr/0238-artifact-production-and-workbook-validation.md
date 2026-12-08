@@ -118,3 +118,37 @@ Built on the shared job contract above and the output-custody schema of migratio
 Qualifying a model operation later needs schema that 0239 does not have: an output role and MIME
 for recognized text (format `image` admits only roles `image` and `display` and image MIMEs),
 and a spend ledger keyed per job, attempt, item and model call for image model charges.
+
+## Addendum: Word documents and fillable forms (Cowork 23c, 2026-12-08)
+
+The same reviewed job (preview, confirm with Idempotency-Key and preview digest, leased attempt
+with input rehash, fenced completion) now also produces DOCX. No new migration: migration 0239
+part 2 (ADR-0245) already admits format `docx`, output roles `document`/`form`, `output_key`,
+`ordinal`, `losses`, and receipt `operation`/`observation`/`losses`.
+
+- **Request.** A body with a `word` member (`WordProductionRequest`) instead of `spreadsheet`: a
+  document or form with sections (stable id, heading level 1–3, paragraphs, optional `fromSource`
+  heading and table) and, for a form, typed fields (text, multiline, date, checkbox, dropdown)
+  with stable ids, labels, defaults and constraints. Ids are unique across sections and fields.
+  Inputs are at most one text source (Markdown headings) and one DOCX template, each the
+  criterion's evidence. `missing_section` and `join_not_supported` are refused at preview.
+- **Templates.** Only the template's styles (and numbering) are carried, byte for byte, and its
+  body is replaced; headers, footers, theme and page setup are dropped and stated as losses. A
+  macro-bearing (`vbaProject`, macro content types) or externally linked (`TargetMode="External"`)
+  template is refused, as are malformed or over-expanding archives.
+- **Producer** (`word/producer.rs`) writes WordprocessingML with the already-pinned `zip` crate at
+  a fixed timestamp. Headings use Heading1–3 with bookmark `sec_<id>`; fields are content controls
+  (`w:sdt`) tagged with their id. `required` and `maxLength` are not enforceable in Word and are
+  stated as losses; the reader receipt checks them.
+- **Validator** (`word/validator.rs`, `word/docx.rs`) is independent of the producer: its own ZIP
+  central-directory reader (CRC and expansion checked), its own XML scanner and its own reading of
+  the source. It checks archive safety, package types, styles (template digest), title, sections,
+  paragraphs, tables, form controls and editability against values expected from the request and
+  pinned input bytes only.
+- **Reader receipts** for a Word output name an operation (`edit_reopen` for a document,
+  `fill_form` for a form) and an observation (opened, edit, fill, after reopen); the API compares
+  it with the job and records `passed` or `failed` with mismatches. `scripts/independent-docx-reader.py`
+  (Python standard library only) is a standards-based reader, not an Office application. Word and
+  LibreOffice qualification was not run for this slice.
+- Word outputs are served only through the job's download route (and the BFF), never the raw
+  artifact route.
