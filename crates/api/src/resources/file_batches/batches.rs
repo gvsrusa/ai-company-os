@@ -827,7 +827,12 @@ pub(super) async fn publish(
             .iter()
             .map(|o| (o.clone(), confirmations.get(o).cloned()))
             .collect();
-        let digest = selection_digest(&batch, &manifest, &pairs);
+        // 10b: a duplicate removal publishes only under its survivor guard (selection v2).
+        let guard = super::duplicates::batch_guard(&mut ctx.tx, &batch).await?;
+        let digest = match &guard {
+            Some((g, _, _)) => super::duplicates::guarded_selection_digest(&batch, &manifest, g, &pairs),
+            None => selection_digest(&batch, &manifest, &pairs),
+        };
         // A replay of the same publication answers with the batch as it is now.
         let replay: Option<String> = sqlx::query_scalar(
             "SELECT selection_digest FROM file_batch_attempts WHERE batch_id=$1::text::uuid AND idempotency_key=$2",
@@ -862,6 +867,17 @@ pub(super) async fn publish(
                 "file_batch_manifest_changed",
                 "The manifest you reviewed is not the batch's staged manifest; reload and review it again. Nothing was published.",
             ));
+        }
+        if let Some((_, bound, capable)) = &guard {
+            if !capable {
+                return Err(super::duplicates::guard_unavailable());
+            }
+            if bound.as_deref() != Some(manifest.as_str()) {
+                return Err(coded(
+                    "file_batch_manifest_changed",
+                    "The survivor guard is not bound to this manifest; nothing was published.",
+                ));
+            }
         }
         root_current(&mut ctx.tx, &b).await?;
         let Some((grant, grant_version)) = current_grant(&mut ctx.tx, &b.project, &b.root, "publish").await? else {

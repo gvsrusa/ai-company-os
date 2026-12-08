@@ -30,15 +30,20 @@ struct Lease {
     input: Input,
 }
 
-/// What this installation supports: intake always (with an identity), import/copy batches only
-/// when it serves write-back.
+/// What this installation supports: intake and duplicate scans always (with an identity), and
+/// import/copy batches only when it serves write-back. `dedup-guard-v1` (10b) also says that
+/// this worker's batch publication enforces a survivor guard. `git-index-v1` (10c): this host
+/// runs Git, inspects worktrees and changes an index only on roots it serves writable.
 pub async fn report_capabilities(api: &Platform, write_back: bool) -> Result<()> {
     let Some(installation) = api.installation.as_ref().map(|i| i.id) else {
         return Ok(());
     };
-    let mut capabilities = vec!["intake-v1"];
+    let mut capabilities = vec!["intake-v1", "dedup-guard-v1"];
     if write_back {
         capabilities.push("batch-ops-v2");
+    }
+    if crate::git_index::available() {
+        capabilities.push("git-index-v1");
     }
     let res = api
         .http

@@ -353,6 +353,17 @@ export const FileBatchLease = z
         /** Stage: `{operationId, kind, sources, destination}`; publish/reconcile:
          * `{operationId, confirmation}`. */
         operations: z.array(z.record(z.string(), z.unknown())),
+        /** Cowork 10b: duplicate removals carry the copy to keep, rechecked before each one. */
+        survivorGuard: z
+          .object({
+            handle: Uuid,
+            generation: z.number().int(),
+            path: z.string().min(1),
+            digest: Digest,
+            sizeBytes: z.number().int().min(1),
+          })
+          .strict()
+          .optional(),
       })
       .strict(),
     attempt: z.number().int().min(1),

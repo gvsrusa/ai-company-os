@@ -516,6 +516,7 @@ async fn main() -> Result<()> {
         .merge(resources::acp_registration::router())
         .merge(resources::folder_grants::router())
         .merge(resources::file_batches::router())
+        .merge(resources::git_changes::router())
         .merge(resources::team_mail::router())
         .merge(resources::team_assignments::router())
         .merge(resources::folder_intake::router())

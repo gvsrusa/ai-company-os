@@ -328,6 +328,24 @@ export const ERROR_CODES = {
   file_batch_operation_blocked: 409,
   /** ADR-0226: an overwrite or delete was not confirmed by its exact file name. */
   file_batch_confirmation_required: 409,
+  /** Cowork 10b: an installation of a selected folder cannot hash for duplicates. */
+  file_duplicate_scan_unsupported: 409,
+  /** Cowork 10b: the selection is not distinct identical copies of the survivor in one scan. */
+  file_duplicate_selection_invalid: 409,
+  /** Cowork 10b: the scan, a folder or a grant changed since the cleanup was reviewed. */
+  file_duplicate_review_changed: 409,
+  /** Cowork 10b: the installation does not prove the survivor guard (`dedup-guard-v1`). */
+  file_duplicate_guard_unavailable: 409,
+  /** Cowork 10c: the folder's installation does not inspect or change Git indexes. */
+  git_inspection_unsupported: 409,
+  /** Cowork 10c: changes are reviewed from a completed inspection only. */
+  git_inspection_not_ready: 409,
+  /** Cowork 10c: a selected path has no exact reviewable diff or no such change. */
+  git_change_unsupported: 409,
+  /** Cowork 10c: the inspection, worktree or a grant changed since the change was reviewed. */
+  git_change_review_changed: 409,
+  /** Cowork 10c: removing an untracked file was not confirmed by its exact name. */
+  git_change_confirmation_required: 409,
   /** ADR-0230: the client message id was used for a different message from this assignment. */
   team_mail_key_reused: 409,
   /** ADR-0230: an attachment or related approval does not come from the sender (or recipient)
