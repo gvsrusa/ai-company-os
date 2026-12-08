@@ -271,14 +271,19 @@ interface RunTimes {
   ended: Date | null;
   queued: Date | null;
   admitted: Date | null;
+  /** run_dispatches.settled_at: the API recorded Temporal's start acknowledgement. */
+  acked: Date | null;
+  workflow_id: string | null;
 }
 async function runTimes(ids: string[]) {
   return sql<RunTimes>(
     `SELECT r.id::text, r.state, r.failure_reason, r.created_at AS created, r.ended_at AS ended,
             (SELECT min(created_at) FROM run_events e WHERE e.run_id = r.id AND e.type = 'RUN_STARTED') AS started,
             (SELECT min(created_at) FROM run_events e WHERE e.run_id = r.id AND e.type = 'MODEL_REQUESTED') AS model,
-            a.queued_at AS queued, a.admitted_at AS admitted
+            a.queued_at AS queued, a.admitted_at AS admitted,
+            d.settled_at AS acked, d.workflow_id
        FROM agent_runs r LEFT JOIN admission_requests a ON a.run_id = r.id
+       LEFT JOIN run_dispatches d ON d.run_id = r.id AND d.state = 'started'
       WHERE r.id = ANY($1::uuid[])`,
     [ids],
   );
@@ -298,6 +303,96 @@ const admitWait = (rs: RunTimes[]) =>
     .map((r) => r.admitted!.getTime() - r.queued!.getTime());
 const firstModel = (rs: RunTimes[]) =>
   rs.filter((r) => r.model).map((r) => r.model!.getTime() - r.created.getTime());
+/**
+ * ADR-0221 addendum: where the time between admission and RUN_STARTED goes, per run, from the
+ * database (admission, start acknowledgement, RUN_STARTED) and the workflow's Temporal history
+ * (execution started, first workflow task picked up, startRun scheduled / picked up / completed).
+ * Postgres and Temporal run in the same Docker VM, so their clocks agree.
+ */
+interface Stages {
+  queued: number | null;
+  admitted: number | null;
+  temporalStarted: number | null;
+  acked: number | null;
+  firstTask: number | null;
+  scheduled: number | null;
+  pickup: number | null;
+  runStarted: number | null;
+  completed: number | null;
+  startQueue: string | null;
+}
+type Ts = { seconds?: unknown; nanos?: number | null } | null | undefined;
+const tsMs = (t: Ts) => (t ? Number(t.seconds ?? 0) * 1000 + (t.nanos ?? 0) / 1e6 : null);
+async function stages(rs: RunTimes[], limit = 300): Promise<Stages[]> {
+  const step = Math.max(1, Math.ceil(rs.length / limit));
+  const sample = rs.filter((r, i) => r.workflow_id && r.started && i % step === 0);
+  return bounded(sample, 8, async (r) => {
+    const st: Stages = {
+      queued: r.queued?.getTime() ?? null,
+      admitted: r.admitted?.getTime() ?? null,
+      temporalStarted: null,
+      acked: r.acked?.getTime() ?? null,
+      firstTask: null,
+      scheduled: null,
+      pickup: null,
+      runStarted: r.started?.getTime() ?? null,
+      completed: null,
+      startQueue: null,
+    };
+    try {
+      const events = (await tclient.workflow.getHandle(r.workflow_id!).fetchHistory()).events ?? [];
+      let id: unknown = null;
+      for (const e of events) {
+        const t = tsMs(e.eventTime as Ts);
+        if (e.workflowExecutionStartedEventAttributes) st.temporalStarted ??= t;
+        else if (e.workflowTaskStartedEventAttributes) st.firstTask ??= t;
+        else if (
+          e.activityTaskScheduledEventAttributes?.activityType?.name === 'startRun' &&
+          id === null
+        ) {
+          id = String(e.eventId);
+          st.scheduled = t;
+          st.startQueue = e.activityTaskScheduledEventAttributes.taskQueue?.name ?? null;
+        } else if (String(e.activityTaskStartedEventAttributes?.scheduledEventId) === id)
+          st.pickup ??= t;
+        else if (String(e.activityTaskCompletedEventAttributes?.scheduledEventId) === id)
+          st.completed ??= t;
+      }
+    } catch (e) {
+      log(`history of ${r.workflow_id}: ${String(e).slice(0, 120)}`);
+    }
+    return st;
+  });
+}
+const STAGES: [string, keyof Stages, keyof Stages][] = [
+  ['queued→admitted', 'queued', 'admitted'],
+  ['admitted→Temporal execution started', 'admitted', 'temporalStarted'],
+  ['Temporal started→start ack recorded', 'temporalStarted', 'acked'],
+  ['Temporal started→first workflow task', 'temporalStarted', 'firstTask'],
+  ['first workflow task→startRun scheduled', 'firstTask', 'scheduled'],
+  ['startRun scheduled→picked up', 'scheduled', 'pickup'],
+  ['startRun picked up→RUN_STARTED', 'pickup', 'runStarted'],
+  ['RUN_STARTED→startRun completed (committed)', 'runStarted', 'completed'],
+  ['admitted→RUN_STARTED', 'admitted', 'runStarted'],
+];
+function stageLines(label: string, st: Stages[]) {
+  const queues: Record<string, number> = {};
+  for (const x of st) {
+    const k = (x.startQueue ?? 'unknown').replace(queue, '<queue>');
+    queues[k] = (queues[k] ?? 0) + 1;
+  }
+  out(
+    `- ${label} (${st.length} histories; startRun queues: ${Object.entries(queues)
+      .map(([k, v]) => `${k} ${v}`)
+      .join(', ')})`,
+  );
+  for (const [name, a, b] of STAGES) {
+    const d = st
+      .filter((x) => x[a] !== null && x[b] !== null)
+      .map((x) => (x[b] as number) - (x[a] as number));
+    out(`  - ${name} s ${qs(q(d))}`);
+  }
+}
 const stateCounts = (rs: { state: string }[]) => {
   const c: Record<string, number> = {};
   for (const r of rs) c[r.state] = (c[r.state] ?? 0) + 1;
@@ -333,7 +428,13 @@ async function waitTerminal(ids: string[], timeout = TIMEOUT) {
 
 /** Samples model calls in flight, run states and the model queue backlog. */
 function sampler(tenant?: string, exclude: string[] = []) {
-  const s: { inflight: number; running: number; queued: number; backlog: number | null }[] = [];
+  const s: {
+    inflight: number;
+    running: number;
+    queued: number;
+    backlog: number | null;
+    startBacklog: number | null;
+  }[] = [];
   let stop = false;
   let backlogOk = true;
   const loop = (async () => {
@@ -345,15 +446,22 @@ function sampler(tenant?: string, exclude: string[] = []) {
         [tenant ?? null, exclude],
       );
       let backlog: number | null = null;
+      let startBacklog: number | null = null;
       if (backlogOk) {
         try {
-          const r = await temporal.workflowService.describeTaskQueue({
-            namespace: 'aicos',
-            taskQueue: { name: `${queue}-model-activities-v1`, kind: 1 },
-            taskQueueType: 2,
-            reportStats: true,
-          });
-          backlog = Number(r.stats?.approximateBacklogCount ?? 0);
+          const depth = async (name: string) =>
+            Number(
+              (
+                await temporal.workflowService.describeTaskQueue({
+                  namespace: 'aicos',
+                  taskQueue: { name, kind: 1 },
+                  taskQueueType: 2,
+                  reportStats: true,
+                })
+              ).stats?.approximateBacklogCount ?? 0,
+            );
+          backlog = await depth(`${queue}-model-activities-v1`);
+          startBacklog = await depth(`${queue}-start-activities-v1`);
         } catch {
           backlogOk = false;
         }
@@ -363,6 +471,7 @@ function sampler(tenant?: string, exclude: string[] = []) {
         running: Number(row!.running),
         queued: Number(row!.queued),
         backlog,
+        startBacklog,
       });
       await sleep(250);
     }
@@ -374,6 +483,7 @@ function sampler(tenant?: string, exclude: string[] = []) {
       const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
       const inflight = s.map((x) => x.inflight);
       const bl = s.map((x) => x.backlog).filter((x): x is number => x !== null);
+      const sbl = s.map((x) => x.startBacklog).filter((x): x is number => x !== null);
       return {
         samples: s.length,
         inflightMax: Math.max(0, ...inflight),
@@ -381,6 +491,7 @@ function sampler(tenant?: string, exclude: string[] = []) {
         runningMax: Math.max(0, ...s.map((x) => x.running)),
         queuedMax: Math.max(0, ...s.map((x) => x.queued)),
         backlogMax: bl.length ? String(Math.max(...bl)) : 'n/a',
+        startBacklogMax: sbl.length ? String(Math.max(...sbl)) : 'n/a',
       };
     },
   };
@@ -686,6 +797,8 @@ try {
     await waitTerminal(bs.ids, 300_000);
     const aRuns = await runTimes(ids);
     const bRuns = await runTimes(bs.ids);
+    const bStages = await stages(bRuns);
+    const aStages = await stages(aRuns, 200);
     const created = aRuns.map((r) => r.created.getTime());
     const ended = aRuns.filter((r) => r.ended).map((r) => r.ended!.getTime());
     const span = ended.length ? (Math.max(...ended) - Math.min(...created)) / 1000 : NaN;
@@ -709,6 +822,8 @@ try {
       bModel: q(firstModel(bRuns)),
       bStates: stateCounts(bRuns),
       bErrors: bs.errors,
+      bStages,
+      aStages,
       occ,
       peak: model.peak,
       cpuUse,
@@ -944,6 +1059,8 @@ try {
     const dupPasses = await Promise.all([settleOnce(), settleOnce()]);
     const fupRuns = await runTimes(fups);
     const wbRuns = await runTimes(wb.ids);
+    const wbStages = await stages(wbRuns);
+    const fupStages = await stages(fupRuns, 200);
     const parkedOnce = await exactlyOnce(parkedItems);
     parkedResults.push({
       M,
@@ -961,6 +1078,8 @@ try {
       fupsDoneMs,
       fupRuns,
       wbRuns,
+      wbStages,
+      fupStages,
       wakeOcc,
       dupPasses,
       parkedOnce,
@@ -1053,7 +1172,7 @@ try {
     `- binaries: debug builds (${API_BIN?.replace(process.cwd() + '/', '')}, ${WORKER_BIN?.replace(process.cwd() + '/', '')})`,
   );
   out(
-    `- worker capacity (fixed): one Rust hosted workflow worker (Temporal Rust SDK default tuner: 100 workflow-task and 100 activity slots per queue, 8 DB connections) + one in-process TypeScript activity host for the scripted model: 8 activity slots on \`<queue>-model-activities-v1\` (startRun + modelStep)`,
+    `- worker capacity (fixed): one Rust hosted workflow worker (Temporal Rust SDK default tuner: 100 workflow-task and 100 activity slots per queue, 8 DB connections) + one in-process TypeScript activity host for the scripted model: 8 activity slots, 7 on \`<queue>-model-activities-v1\` (modelStep) and 1 reserved on \`<queue>-start-activities-v1\` (startRun; ADR-0221 addendum)`,
   );
   out(
     `- model: ScriptedModel, ${DELAY} ms per call, one call per run (final answer at once), free`,
@@ -1102,15 +1221,23 @@ try {
   );
   out();
   out(
-    '| N (A runs) | A submitted / submit errors | A submit wall s | A drained s | A states | A throughput runs/s (first queued → last ended) | A pickup s n: p50/p95/max | A held arrivals | B request→start s n: p50/p95/max | B queue→start s n: p50/p95/max | B held arrivals | B held: queue→admitted s | B first model s | B states | model calls in flight max / mean (8 slots) | runs running max | queued max | model-queue backlog max |',
+    '| N (A runs) | A submitted / submit errors | A submit wall s | A drained s | A states | A throughput runs/s (first queued → last ended) | A pickup s n: p50/p95/max | A held arrivals | B request→start s n: p50/p95/max | B queue→start s n: p50/p95/max | B held arrivals | B held: queue→admitted s | B first model s | B states | model calls in flight max / mean (7 model slots) | runs running max | queued max | model-queue backlog max | start-queue backlog max |',
   );
-  out('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|');
+  out('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|');
   for (const b of skippedBursts) out(`| ${b.n} | skipped: ${b.reason} |||||||||||||||||`);
   for (const b of bursts) {
     out(
-      `| ${b.n} | ${b.submitted} / ${b.submitErrors.length} | ${(b.submitMs / 1000).toFixed(1)} | ${(b.drainedMs / 1000).toFixed(1)}${b.completed ? '' : ' (timeout)'} | ${b.aStates} | ${b.throughput} (${b.span} s) | ${qs(b.aPickup)} | ${b.aHeld} | ${qs(b.bPickup)} | ${qs(b.bQueue)} | ${b.bHeld} | ${qs(b.bAdmitWait)} | ${qs(b.bModel)} | ${b.bStates} | ${b.occ.inflightMax} / ${b.occ.inflightMean} | ${b.occ.runningMax} | ${b.occ.queuedMax} | ${b.occ.backlogMax} |`,
+      `| ${b.n} | ${b.submitted} / ${b.submitErrors.length} | ${(b.submitMs / 1000).toFixed(1)} | ${(b.drainedMs / 1000).toFixed(1)}${b.completed ? '' : ' (timeout)'} | ${b.aStates} | ${b.throughput} (${b.span} s) | ${qs(b.aPickup)} | ${b.aHeld} | ${qs(b.bPickup)} | ${qs(b.bQueue)} | ${b.bHeld} | ${qs(b.bAdmitWait)} | ${qs(b.bModel)} | ${b.bStates} | ${b.occ.inflightMax} / ${b.occ.inflightMean} | ${b.occ.runningMax} | ${b.occ.queuedMax} | ${b.occ.backlogMax} | ${b.occ.startBacklogMax} |`,
     );
   }
+  out();
+  out('Admission → RUN_STARTED stages (n: p50 / p95 / max):');
+  out();
+  for (const b of bursts) {
+    stageLines(`N=${b.n} tenant B`, b.bStages);
+    stageLines(`N=${b.n} tenant A (sampled)`, b.aStages);
+  }
+  out();
   for (const b of bursts) {
     out(`- N=${b.n} CPU during the burst: ${b.cpuUse}`);
     if (b.aFail || b.submitErrors.length || b.bErrors.length)
@@ -1129,6 +1256,8 @@ try {
     out(
       `| ${r.M} | ${r.hs.passes} / ${r.hs.claimed} / ${(r.handoffSettleMs / 1000).toFixed(1)} | ${stateCounts(r.kidRuns)} | ${(r.kidsDoneMs / 1000).toFixed(1)} | ${r.parkedState.parked} / ${r.parkedState.active_runs} / ${r.parkedState.woken} | ${r.parkedOpenWf} | ${r.parkedOcc.inflightMax}, ${r.parkedOcc.runningMax}, ${r.parkedOcc.queuedMax}, ${r.parkedIdle[0]?.modelCalls ?? '-'} | ${r.ws.passes} / ${r.ws.claimed} / ${(r.wakeSettleMs / 1000).toFixed(1)} | ${stateCounts(r.fupRuns)} | ${r.allStartedMs === null ? 'not reached' : (r.allStartedMs / 1000).toFixed(1)} | ${(r.fupsDoneMs / 1000).toFixed(1)} | ${qs(q(pickups(r.fupRuns)))} | ${qs(q(pickups(r.wbRuns)))} | ${qs(q(queueToStart(r.wbRuns)))} | ${held(r.wbRuns)} | ${held(r.fupRuns)} | ${r.wakeOcc.inflightMax} / ${r.wakeOcc.inflightMean} | ${r.dupPasses.map((d) => d.claimed).join(' + ')} | ${r.parkedOnce.handoffs} handoffs for ${r.parkedOnce.handoff_parents} parents, ${r.parkedOnce.review_children} children, ${r.parkedOnce.wakes} wakes, ${r.parkedOnce.implementing_runs} implementing runs, mandates without exactly 2: ${r.parkedOnce.mandates_not_two}, duplicated lifecycle events: ${r.parkedOnce.duplicated_lifecycle_events} |`,
     );
+    stageLines(`M=${r.M} tenant B during wake`, r.wbStages);
+    stageLines(`M=${r.M} follow-ups (sampled)`, r.fupStages);
     const f = [...r.hs.failed, ...r.ws.failed];
     if (f.length) out(`- M=${r.M} settle failures: ${f.slice(0, 5).join(' | ')}`);
   }

@@ -1,5 +1,5 @@
 use super::AgentRun;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::time::Duration;
 use temporalio_common::protos::temporal::api::failure::v1::failure::FailureInfo;
 use temporalio_common::{
@@ -91,10 +91,33 @@ impl From<ActivityExecutionError> for Failure {
     }
 }
 
+/// Patch marker: workflows that record it schedule `startRun` on the start queue; histories
+/// without it replay with `startRun` on the model queue, as they were recorded (ADR-0221 addendum).
+pub(super) const START_QUEUE: &str = "start-run-queue-v1";
+
+/// Schedules `startRun`, on its own queue for workflows started after the split.
+pub(super) async fn start(ctx: &WorkflowContext<AgentRun>, token: &str) -> Result<Value, Failure> {
+    let queue = if ctx.patched(START_QUEUE) {
+        crate::hosted::start_queue(ctx.task_queue())
+    } else {
+        crate::hosted::model::queue(ctx.task_queue())
+    };
+    call_on(ctx, "startRun", json!(token), Some(queue)).await
+}
+
 pub(super) async fn call(
     ctx: &WorkflowContext<AgentRun>,
     name: &'static str,
     input: Value,
+) -> Result<Value, Failure> {
+    call_on(ctx, name, input, None).await
+}
+
+async fn call_on(
+    ctx: &WorkflowContext<AgentRun>,
+    name: &'static str,
+    input: Value,
+    queue: Option<String>,
 ) -> Result<Value, Failure> {
     let (timeout, heartbeat, initial, attempts, errors) = match name {
         "modelStep" => (180, Some(20), 2, 3, MODEL_ERRORS),
@@ -104,11 +127,11 @@ pub(super) async fn call(
         _ => (180, None, 1, 6, STORE_ERRORS),
     };
     let options = ActivityOptions::with_start_to_close_timeout(Duration::from_secs(timeout))
-        .maybe_task_queue(match name {
+        .maybe_task_queue(queue.or(match name {
             "prepareWorkspace" | "publishChanges" | "runTool" => {
                 Some(crate::hosted::repository_queue(ctx.task_queue()))
             }
-            "modelStep" | "startRun" => Some(crate::hosted::model::queue(ctx.task_queue())),
+            "modelStep" => Some(crate::hosted::model::queue(ctx.task_queue())),
             "finishRun"
             | "poolJob"
             | "poolWorkspacePlan"
@@ -120,7 +143,7 @@ pub(super) async fn call(
             | "poolPublishRecord"
             | "poolRecoveryPlan" => Some(crate::hosted::activity_queue(ctx.task_queue())),
             _ => None,
-        })
+        }))
         .maybe_heartbeat_timeout(heartbeat.map(Duration::from_secs))
         .maybe_cancellation_token((name == "finishRun").then(WorkflowCancellationToken::new))
         .retry_policy(
