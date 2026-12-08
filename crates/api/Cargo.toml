@@ -20,6 +20,8 @@ base64 = "0.22"
 flate2 = "=1.1.11"
 rust_xlsxwriter = { version = "=0.104.0", default-features = false }
 zip = { version = "=9.8.2", default-features = false, features = ["deflate"] }
+pulldown-cmark = { version = "=0.13.6", default-features = false }
+lopdf = { version = "=0.47.0", default-features = false }
 aicos-temporal = { path = "../temporal" }
 aicos-js-json = { path = "../js-json", features = ["collation"] }
 aicos-render = { path = "../render" }

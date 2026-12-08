@@ -15,13 +15,13 @@ use super::request::{SpreadsheetIn, limits_of, spec_of};
 use super::spreadsheet::{CSV_MIME, PRODUCER_BUILD, XLSX_MIME, producer, validator};
 use super::*;
 
-struct Leased {
-    company: String,
-    attempt: i32,
-    owner: String,
-    spec_json: String,
-    limits: String,
-    source: Vec<u8>,
+pub(super) struct Leased {
+    pub(super) company: String,
+    pub(super) attempt: i32,
+    pub(super) owner: String,
+    pub(super) spec_json: String,
+    pub(super) limits: String,
+    pub(super) source: Vec<u8>,
 }
 
 /// Run the next attempt of `job` if it is waiting for a worker; false when it is not.
@@ -29,6 +29,9 @@ pub(super) async fn attempt(app: &App, headers: &HeaderMap, task: &str, job: &st
     let Some(l) = lease(app, headers, task, job).await? else {
         return Ok(false);
     };
+    if let Some(spec) = super::conversion::stored_spec(&l.spec_json) {
+        return super::conversion::attempt(app, headers, task, job, l, spec).await;
+    }
     let si: SpreadsheetIn = serde_json::from_str(&l.spec_json).map_err(|_| Problem::Internal)?;
     let spec = spec_of(&si).map_err(|_| Problem::Internal)?;
     let limits_in: super::request::LimitsIn = serde_json::from_str(&l.limits).map_err(|_| Problem::Internal)?;
@@ -152,7 +155,7 @@ async fn lease(app: &App, headers: &HeaderMap, task: &str, job: &str) -> Result<
     }))
 }
 
-async fn fail(ctx: &mut TenantScope, job: &str, attempt: i32, reason: &str, detail: &str) -> Result<(), Problem> {
+pub(super) async fn fail(ctx: &mut TenantScope, job: &str, attempt: i32, reason: &str, detail: &str) -> Result<(), Problem> {
     let detail: String = detail.chars().take(1000).collect();
     sqlx::query(
         "UPDATE artifact_production_jobs SET state='production_failed',lease_owner=NULL,lease_expires_at=NULL,

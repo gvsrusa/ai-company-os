@@ -8,6 +8,7 @@
 //! Inputs are re-read and re-hashed by the attempt; output bytes and their validation are recorded
 //! separately; a validated workbook is offered through the existing evidence review as task
 //! evidence. Reads of a job and its bytes go through the task, never the raw artifact route.
+pub(in crate::resources) mod conversion;
 pub(in crate::resources) mod request;
 pub(in crate::resources) mod run;
 pub(in crate::resources) mod spreadsheet;
@@ -67,6 +68,9 @@ fn parse_json(s: &str) -> Result<Value, Problem> {
 
 /// The job as the API presents it (`ArtifactProduction`), read in the caller's transaction.
 pub(super) async fn job_dto(ctx: &mut TenantScope, task: &str, job: &str) -> Result<Value, Problem> {
+    if let Some(dto) = conversion::job_dto(ctx, task, job).await? {
+        return Ok(dto);
+    }
     let row = sqlx::query(concat!(
         "SELECT j.id::text,j.task_id::text,j.task_version,j.criterion_position,j.criterion,j.format,
                 j.agent_id::text,a.name,j.skill_key,j.skill_version_id::text,j.location,j.producer_build,
@@ -249,6 +253,9 @@ async fn preview(
 ) -> Response {
     let (headers, obj) = split(req);
     let result = async {
+        if let Some(o) = obj.as_ref().ok().filter(|o| conversion::claims(o)) {
+            return conversion::preview(&app, &headers, &key, o.clone()).await;
+        }
         let mut ctx = scope(&app, &headers, None, "task.write").await?;
         let task = uuid_param("taskId", &key)?;
         let r = parse_body(&obj?, false)?;
@@ -292,6 +299,9 @@ async fn confirm(
 ) -> Response {
     let (headers, obj) = split(req);
     let result = async {
+        if let Some(o) = obj.as_ref().ok().filter(|o| conversion::claims(o)) {
+            return conversion::confirm(&app, &headers, &key, o.clone()).await;
+        }
         let mut ctx = scope(&app, &headers, None, "task.write").await?;
         let task = uuid_param("taskId", &key)?;
         let idem = idempotency_key(&headers)?;
@@ -482,6 +492,9 @@ async fn download(
     headers: HeaderMap,
 ) -> Response {
     let result = async {
+        if matches!(role.as_str(), "pdf" | "markdown") {
+            return conversion::download(&app, &headers, &key, &job, &role).await;
+        }
         let mut ctx = scope(&app, &headers, None, "project.read").await?;
         let task = uuid_param("taskId", &key)?;
         let job = uuid_param("jobId", &job)?;
@@ -581,6 +594,9 @@ async fn receipt(
 ) -> Response {
     let (headers, obj) = split(req);
     let result = async {
+        if let Some(o) = obj.as_ref().ok().filter(|o| conversion::claims_receipt(o)) {
+            return conversion::receipt(&app, &headers, &key, &job, o.clone()).await;
+        }
         let mut ctx = scope(&app, &headers, None, "task.review").await?;
         let task = uuid_param("taskId", &key)?;
         let job = uuid_param("jobId", &job)?;
