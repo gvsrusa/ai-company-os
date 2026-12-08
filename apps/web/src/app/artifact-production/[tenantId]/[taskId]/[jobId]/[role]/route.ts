@@ -18,10 +18,10 @@ const HEADERS = {
 };
 
 /**
- * Cowork 23a (ADR-0238): a produced workbook or CSV, through the BFF, always as an attachment. The
+ * Cowork 23a/23d (ADR-0238): a produced workbook, CSV or deck, through the BFF, always as an attachment. The
  * API rechecks the job, the caller's access to every input and the stored digest; the BFF checks
- * the type, the bound and the digest the API stated (ETag) again. Workbook outputs are never served by
- * the raw artifact route.
+ * the type, the bound and the digest the API stated (ETag) again. These outputs are never served by the
+ * raw artifact route.
  */
 export async function GET(
   _req: Request,
