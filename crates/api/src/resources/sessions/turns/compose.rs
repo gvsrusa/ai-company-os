@@ -383,11 +383,71 @@ async fn confirm(
     else {
         return Err(Problem::Internal);
     };
-    let key = app.work_key.as_deref().ok_or_else(|| {
+    let send = ReviewedSend {
+        client,
+        expected,
+        body: body.to_owned(),
+        cmd,
+        pins,
+        reviewed,
+    };
+    let done = commit(app, &mut ctx, id, &sid, &send).await?;
+    ctx.tx.commit().await?;
+    handoff(app, &ctx.tenant, &ctx.user, id, &done.run).await?;
+    Ok(match done.sequence {
+        None => Entity(done.dto).into_response(),
+        Some(sequence) => (
+            StatusCode::CREATED,
+            [(axum::http::header::ETAG, format!("\"{sequence}\""))],
+            Entity(done.dto),
+        )
+            .into_response(),
+    })
+}
+
+/// A reviewed executable send (14c). Cowork 14d submits a queued executable draft through the
+/// same path, with the draft's stable client send ID.
+pub(in crate::resources::sessions) struct ReviewedSend {
+    pub client: String,
+    pub expected: i32,
+    pub body: String,
+    pub cmd: Command,
+    pub pins: Vec<Pin>,
+    pub reviewed: String,
+}
+
+/// A recorded turn: `{turn, message, session, replayed}`, its run, and the new message sequence
+/// (`None` for a replay). The caller commits, then hands the run off.
+pub(in crate::resources::sessions) struct Committed {
+    pub dto: Value,
+    pub run: String,
+    pub sequence: Option<i32>,
+}
+
+/// Records one reviewed send in the caller's transaction (not committed): the replay of the same
+/// client send ID, or the message, the run (with its dispatch intent) and the turn.
+pub(in crate::resources::sessions) async fn commit(
+    app: &App,
+    ctx: &mut TenantScope,
+    id: &RequestId,
+    sid: &str,
+    send: &ReviewedSend,
+) -> Result<Committed, Problem> {
+    let ReviewedSend {
+        client,
+        expected,
+        body,
+        cmd,
+        pins,
+        reviewed,
+    } = send;
+    let (expected, body) = (*expected, body.as_str());
+    app.work_key.as_deref().ok_or_else(|| {
         Problem::NotReadyDetail(
             "The worker envelope signing key is not configured on this deployment.".into(),
         )
     })?;
+    let sid = sid.to_owned();
     let s = records::session(&mut ctx.tx, &sid, true).await?;
     if role(&mut ctx.tx, &ctx.tenant, &sid).await?.is_none() {
         return Err(Problem::Missing);
@@ -395,7 +455,7 @@ async fn confirm(
     let request = sha256(&format!(
         "aicos session turn request v1\n{}",
         json!({"actor":ctx.user,"body":body,"command":{"name":"run","taskId":cmd.task,
-               "agentId":cmd.agent,"planDraftId":cmd.plan},"pins":pins_json(&pins),
+               "agentId":cmd.agent,"planDraftId":cmd.plan},"pins":pins_json(pins),
                "effectDigest":reviewed})
     ));
     let prior: Option<(String, String, String)> = sqlx::query_as(
@@ -405,7 +465,7 @@ async fn confirm(
     )
     .bind(&sid)
     .bind(&ctx.user)
-    .bind(&client)
+    .bind(client)
     .fetch_optional(&mut *ctx.tx)
     .await?;
     if let Some((turn_id, stored, run)) = prior {
@@ -416,11 +476,13 @@ async fn confirm(
                 "This send ID was already used for a different message, command or reviewed effect. Nothing ran; the original turn stands.".into(),
             ));
         }
-        let dto = created(&mut ctx, &sid, &turn_id, true).await?;
-        ctx.tx.commit().await?;
-        // A lost hand-off is retried; a run already handed over is skipped.
-        handoff(app, &ctx.tenant, &ctx.user, id, key, &run).await?;
-        return Ok(Entity(dto).into_response());
+        let dto = created(ctx, &sid, &turn_id, true).await?;
+        // A lost hand-off is retried by the caller; a run already handed over is skipped.
+        return Ok(Committed {
+            dto,
+            run,
+            sequence: None,
+        });
     }
     if expected != s.revision {
         return Err(Problem::PreconditionFailed(
@@ -428,8 +490,8 @@ async fn confirm(
             Some(s.revision),
         ));
     }
-    let effect = evaluate(app, &mut ctx, &s, &sid, &cmd, &pins).await?;
-    if effect.digest != reviewed {
+    let effect = evaluate(app, ctx, &s, &sid, cmd, pins).await?;
+    if &effect.digest != reviewed {
         return Err(Problem::Refused(
             StatusCode::PRECONDITION_FAILED,
             "session_turn_preview_stale",
@@ -448,7 +510,7 @@ async fn confirm(
     }
     let dto = tasks::start_plan_task(
         app,
-        &mut ctx,
+        ctx,
         id,
         &cmd.task,
         &json!({"agentId": cmd.agent}),
@@ -475,7 +537,7 @@ async fn confirm(
     .bind(&sid)
     .bind(sequence)
     .bind(&ctx.user)
-    .bind(&client)
+    .bind(client)
     .bind(body)
     .bind(&digest)
     .fetch_one(&mut *ctx.tx)
@@ -518,7 +580,7 @@ async fn confirm(
     )
     .bind(&sid)
     .bind(&ctx.user)
-    .bind(&client)
+    .bind(client)
     .execute(&mut *ctx.tx)
     .await?;
     let turn_id: String = sqlx::query_scalar(
@@ -537,7 +599,7 @@ async fn confirm(
     .bind(&sid)
     .bind(&mid)
     .bind(&ctx.user)
-    .bind(&client)
+    .bind(client)
     .bind(&request)
     .bind(&effect.digest)
     .bind(&cmd.task)
@@ -545,22 +607,19 @@ async fn confirm(
     .bind(&run)
     .bind(effect.plan.as_ref().map(|p| p.0.as_str()))
     .bind(effect.plan.as_ref().map(|p| p.1))
-    .bind(pins_json(&pins).to_string())
+    .bind(pins_json(pins).to_string())
     .bind(effect.max_charge)
     .bind(&effect.tools)
     .bind(tool_revision(&effect.tools))
     .fetch_one(&mut *ctx.tx)
     .await?;
     sync(&mut ctx.tx, &ctx.tenant, &turn_id).await?;
-    let out = created(&mut ctx, &sid, &turn_id, false).await?;
-    ctx.tx.commit().await?;
-    handoff(app, &ctx.tenant, &ctx.user, id, key, &run).await?;
-    Ok((
-        StatusCode::CREATED,
-        [(axum::http::header::ETAG, format!("\"{sequence}\""))],
-        Entity(out),
-    )
-        .into_response())
+    let dto = created(ctx, &sid, &turn_id, false).await?;
+    Ok(Committed {
+        dto,
+        run,
+        sequence: Some(sequence),
+    })
 }
 
 /// `{turn, message, session, replayed}` of a recorded turn.
@@ -584,14 +643,14 @@ async fn created(
 
 /// Hands a committed run to the execution service (as a direct start does). The dispatch intent
 /// is durable: when this hand-off is lost, the dispatch reconciler delivers it.
-async fn handoff(
+pub(in crate::resources::sessions) async fn handoff(
     app: &App,
     tenant: &str,
     user: &str,
     id: &RequestId,
-    key: &str,
     run: &str,
 ) -> Result<(), Problem> {
+    let key = app.work_key.as_deref().ok_or(Problem::Internal)?;
     dispatch::Dispatcher {
         db: &app.db,
         execution: &app.execution,
