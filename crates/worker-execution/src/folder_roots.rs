@@ -31,6 +31,10 @@ pub struct Root {
     pub label: String,
     pub path: PathBuf,
     pub generation: i32,
+    /// ADR-0226: this root accepts reviewed file-batch publication on this (dedicated) host.
+    /// Absent: read-only.
+    #[serde(default)]
+    pub write: bool,
 }
 
 /// Roots from the operator's JSON file: `[{"handle","label","path","generation"}]`.
@@ -84,7 +88,7 @@ fn io_fail(e: &std::io::Error) -> Answer {
 }
 
 /// A relative path the platform sent: non-empty components, no `.`/`..`, backslash or NUL.
-fn components(rel: &str) -> Option<Vec<&str>> {
+pub(crate) fn components(rel: &str) -> Option<Vec<&str>> {
     if rel.is_empty() {
         return Some(vec![]);
     }
@@ -95,7 +99,7 @@ fn components(rel: &str) -> Option<Vec<&str>> {
         .then_some(parts)
 }
 
-fn openat(dir: &OwnedFd, name: &str, flags: i32) -> std::io::Result<OwnedFd> {
+pub(crate) fn openat(dir: &OwnedFd, name: &str, flags: i32) -> std::io::Result<OwnedFd> {
     let c = CString::new(name).map_err(|_| std::io::Error::from_raw_os_error(libc::ENOENT))?;
     // SAFETY: valid descriptor and NUL-terminated name; the result is checked before use.
     let fd = unsafe { libc::openat(dir.as_raw_fd(), c.as_ptr(), flags | libc::O_CLOEXEC) };
@@ -124,7 +128,7 @@ fn openat(dir: &OwnedFd, name: &str, flags: i32) -> std::io::Result<OwnedFd> {
 }
 
 /// The directory at `parts` under the root, every step without following links.
-fn directory(root: &Root, parts: &[&str]) -> std::io::Result<OwnedFd> {
+pub(crate) fn directory(root: &Root, parts: &[&str]) -> std::io::Result<OwnedFd> {
     let mut fd: OwnedFd = fs::File::open(&root.path)?.into();
     for part in parts {
         fd = openat(
@@ -238,7 +242,7 @@ fn preview(bytes: &[u8], digest_text: String) -> Answer {
     }))
 }
 
-fn sha(bytes: &[u8]) -> String {
+pub(crate) fn sha(bytes: &[u8]) -> String {
     format!("sha256:{}", hex::encode(digest(&SHA256, bytes).as_ref()))
 }
 
@@ -388,6 +392,7 @@ mod tests {
             label: "Docs".into(),
             path: dir.path().to_owned(),
             generation: 1,
+            write: false,
         };
         std::mem::forget(outside);
         (dir, state, vec![root])

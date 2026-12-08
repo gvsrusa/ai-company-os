@@ -1,6 +1,7 @@
 mod cli_inventory;
 mod client;
 mod config;
+mod folder_batches;
 mod folder_reads;
 mod installation;
 mod logger;
@@ -36,6 +37,7 @@ async fn health(State(stopping): State<CancellationToken>) -> (StatusCode, Json<
 async fn main() -> Result<()> {
     let config = Arc::new(Config::load()?);
     let folders = folder_reads::configured()?;
+    let write_back = folder_batches::enabled()?;
     logger::init(&config.log);
     let http = http_client()?;
     let installation = match &config.identity {
@@ -105,6 +107,11 @@ async fn main() -> Result<()> {
     for _ in 0..config.concurrency {
         loops.spawn(worker.clone().run());
     }
+    // ADR-0226: a dedicated host also stages and publishes reviewed batches on writable roots.
+    let batch_task = folders
+        .clone()
+        .filter(|_| write_back)
+        .map(|roots| tokio::spawn(folder_batches::serve(api.clone(), roots, leasing.clone())));
     let folder_task =
         folders.map(|roots| tokio::spawn(folder_reads::serve(api.clone(), roots, leasing.clone())));
     let heartbeat = tokio::spawn({
@@ -150,6 +157,9 @@ async fn main() -> Result<()> {
     while loops.join_next().await.is_some() {}
     heartbeat.abort();
     if let Some(t) = folder_task {
+        t.abort();
+    }
+    if let Some(t) = batch_task {
         t.abort();
     }
     server.await??;

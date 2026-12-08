@@ -162,6 +162,26 @@ import {
   TaskFolderPinCreate,
   TaskFolderPinList,
 } from './folder-grants.js';
+import {
+  FileBatch,
+  FileBatchAnswer,
+  FileBatchCreate,
+  FileBatchEmpty,
+  FileBatchFailure,
+  FileBatchLease,
+  FileBatchLeaseRequest,
+  FileBatchList,
+  FileBatchPublish,
+  FileBatchReceiptAck,
+  FileBatchReceiptReport,
+  FileBatchRenew,
+  FileBatchRenewed,
+  FolderWriteGrant,
+  FolderWriteGrantUpdate,
+  FolderWriteOptIn,
+  FolderWriteOptInResult,
+  FolderWriteSettings,
+} from './file-batches.js';
 import { CoworkWorkPage, CoworkWorkQuery } from './cowork-work.js';
 import {
   CoworkSessionCreate,
@@ -780,6 +800,23 @@ export const API_ROUTES = [
   ['get', '/v1/folder-reads/:readId'],
   ['post', '/v1/tasks/:taskId/folder-pins'],
   ['get', '/v1/tasks/:taskId/folder-pins'],
+  // ADR-0226: reviewed file batches (dedicated installation opt-in, stage/publish grants,
+  // staged manifests, publication with per-path receipts, reconciliation).
+  ['post', '/v1/worker-pools/installations/:installationId/file-batch-jobs/lease'],
+  ['post', '/v1/worker-pools/installations/:installationId/file-batch-jobs/:attemptId/renew'],
+  ['post', '/v1/worker-pools/installations/:installationId/file-batch-jobs/:attemptId/receipts'],
+  ['post', '/v1/worker-pools/installations/:installationId/file-batch-jobs/:attemptId/result'],
+  ['post', '/v1/worker-pools/installations/:installationId/file-batch-jobs/:attemptId/fail'],
+  ['get', '/v1/companies/:companyId/folder-write'],
+  ['put', '/v1/companies/:companyId/folder-write/installations/:installationId'],
+  ['put', '/v1/projects/:projectId/folder-grants/:rootHandle/write/:capability'],
+  ['delete', '/v1/projects/:projectId/folder-grants/:rootHandle/write/:capability'],
+  ['post', '/v1/projects/:projectId/folder-grants/:rootHandle/file-batches'],
+  ['get', '/v1/companies/:companyId/file-batches'],
+  ['get', '/v1/file-batches/:batchId'],
+  ['post', '/v1/file-batches/:batchId/publish'],
+  ['post', '/v1/file-batches/:batchId/reconcile'],
+  ['post', '/v1/file-batches/:batchId/discard'],
   ['post', '/v1/projects/:projectId/tasks'],
   ['get', '/v1/projects/:projectId/tasks'],
   ['get', '/v1/tasks/:taskId'],
@@ -1243,6 +1280,182 @@ const tenantIfMatch = (
   });
 
 const op = (o: ZodOpenApiOperationObject) => ({ security: [{ bearer: [] }], ...o });
+
+/** ADR-0226: the file-batch routes (installation transport and people's endpoints). */
+function fileBatchPaths() {
+  const base = '/v1/worker-pools/installations/{installationId}/file-batch-jobs';
+  const attempt = z.object({ installationId: Uuid, attemptId: Uuid });
+  const transport = (params: z.ZodObject, body: z.ZodType, ok: Record<string, unknown>) => ({
+    post: {
+      security: [{ bearer: [] }],
+      requestParams: { path: params },
+      requestBody: json(body),
+      responses: {
+        ...ok,
+        '400': errors['400'],
+        '401': errors['401'],
+        '403': problem(
+          'The shared pool token cannot answer file batches (`installation_required`)',
+        ),
+        '404': errors['404'],
+        '409': problem(
+          'Ended, expired, lease lost, the grant changed (`folder_grant_changed`) or another installation (`installation_mismatch`)',
+        ),
+        '429': problem('Rate limited'),
+      },
+    },
+  });
+  const ifMatch = tenantHeader.extend({ 'if-match': z.string() });
+  const batchChange = (body: z.ZodType, ok: Record<string, unknown>, header = ifMatch) =>
+    op({
+      requestParams: { path: z.object({ batchId: Uuid }), header },
+      requestBody: json(body),
+      responses: {
+        ...ok,
+        ...errors,
+        '403': problem('Wrong role, or no current publish grant (`folder_write_grant_required`)'),
+        '409': problem(
+          'Not publishable (`file_batch_not_publishable`), manifest changed (`file_batch_manifest_changed`), blocked operation (`file_batch_operation_blocked`), missing confirmation (`file_batch_confirmation_required`), folder changed (`folder_grant_changed`), not dedicated (`folder_write_not_dedicated`) or write-back unavailable (`folder_write_unavailable`)',
+        ),
+        '412': problem('The batch changed since it was reviewed'),
+        '428': problem('If-Match required'),
+      },
+    });
+  const writeGrant = z.object({
+    projectId: Uuid,
+    rootHandle: Uuid,
+    capability: z.enum(['stage', 'publish']),
+  });
+  return {
+    [`${base}/lease`]: transport(z.object({ installationId: Uuid }), FileBatchLeaseRequest, {
+      '200': { description: 'An attempt leased for 60 seconds', ...json(FileBatchLease) },
+      '204': { description: 'No attempt for this installation within the wait' },
+    }),
+    [`${base}/{attemptId}/renew`]: transport(attempt, FileBatchRenew, {
+      '200': { description: 'Renewed; `proceed` false means stop', ...json(FileBatchRenewed) },
+    }),
+    [`${base}/{attemptId}/receipts`]: transport(attempt, FileBatchReceiptReport, {
+      '200': { description: 'Receipt recorded', ...json(FileBatchReceiptAck) },
+    }),
+    [`${base}/{attemptId}/result`]: transport(attempt, FileBatchAnswer, {
+      '204': { description: 'Answer recorded' },
+    }),
+    [`${base}/{attemptId}/fail`]: transport(attempt, FileBatchFailure, {
+      '204': { description: 'Refusal recorded; nothing was changed' },
+    }),
+    '/v1/companies/{companyId}/folder-write': {
+      get: tenantGet({ companyId: Uuid }, FolderWriteSettings),
+    },
+    '/v1/companies/{companyId}/folder-write/installations/{installationId}': {
+      put: op({
+        requestParams: {
+          path: z.object({ companyId: Uuid, installationId: Uuid }),
+          header: tenantHeader.extend({
+            'if-match': z.string().meta({ description: 'Opt-in version; "0" before the first' }),
+          }),
+        },
+        requestBody: json(FolderWriteOptIn),
+        responses: {
+          '200': { description: 'Saved', headers: etag, ...json(FolderWriteOptInResult) },
+          ...errors,
+          '409': problem('The installation is revoked (`folder_root_inactive`)'),
+          '412': problem('Someone changed the setting since it was read'),
+          '428': problem('If-Match required'),
+        },
+      }),
+    },
+    '/v1/projects/{projectId}/folder-grants/{rootHandle}/write/{capability}': {
+      put: op({
+        requestParams: {
+          path: writeGrant,
+          header: tenantHeader.extend({
+            'if-match': z.string().meta({ description: 'Grant version; "0" before the first' }),
+          }),
+        },
+        requestBody: json(FolderWriteGrantUpdate),
+        responses: {
+          '200': { description: 'Granted', headers: etag, ...json(FolderWriteGrant) },
+          ...errors,
+          '409': problem(
+            'Not dedicated (`folder_write_not_dedicated`), no read grant (`folder_grant_revoked`), revoked installation (`folder_root_inactive`) or another installation (`installation_mismatch`)',
+          ),
+          '412': problem('Someone changed the grant since it was read'),
+          '428': problem('If-Match required'),
+        },
+      }),
+      delete: op({
+        requestParams: { path: writeGrant, header: ifMatch },
+        responses: {
+          '200': { description: 'Revoked', headers: etag, ...json(FolderWriteGrant) },
+          ...errors,
+          '409': problem('Already revoked (`folder_grant_revoked`)'),
+          '412': problem('Someone changed the grant since it was read'),
+          '428': problem('If-Match required'),
+        },
+      }),
+    },
+    '/v1/projects/{projectId}/folder-grants/{rootHandle}/file-batches': {
+      post: op({
+        requestParams: {
+          path: z.object({ projectId: Uuid, rootHandle: Uuid }),
+          header: tenantHeader.extend({ 'idempotency-key': z.string().min(8).max(128) }),
+        },
+        requestBody: json(FileBatchCreate),
+        responses: {
+          '200': { description: 'Replay of the same proposal', headers: etag, ...json(FileBatch) },
+          '202': {
+            description: 'Proposed; the installation stages it',
+            headers: etag,
+            ...json(FileBatch),
+          },
+          ...errors,
+          '403': problem('Wrong role, or no current stage grant (`folder_write_grant_required`)'),
+          '409': problem(
+            'Not dedicated (`folder_write_not_dedicated`), revoked installation (`folder_root_inactive`) or write-back unavailable (`folder_write_unavailable`)',
+          ),
+          '422': problem('Idempotency key reused with a different proposal'),
+        },
+      }),
+    },
+    '/v1/companies/{companyId}/file-batches': {
+      get: tenantGet({ companyId: Uuid }, FileBatchList),
+    },
+    '/v1/file-batches/{batchId}': {
+      get: op({
+        requestParams: { path: z.object({ batchId: Uuid }), header: tenantHeader },
+        responses: {
+          '200': { description: 'The batch', headers: etag, ...json(FileBatch) },
+          ...errors,
+        },
+      }),
+    },
+    '/v1/file-batches/{batchId}/publish': {
+      post: batchChange(
+        FileBatchPublish,
+        {
+          '200': {
+            description: 'Replay of the same publication',
+            headers: etag,
+            ...json(FileBatch),
+          },
+          '202': { description: 'Publication queued', headers: etag, ...json(FileBatch) },
+          '422': problem('Idempotency key reused with a different selection'),
+        },
+        ifMatch.extend({ 'idempotency-key': z.string().min(8).max(128) }),
+      ),
+    },
+    '/v1/file-batches/{batchId}/reconcile': {
+      post: batchChange(FileBatchEmpty, {
+        '202': { description: 'Reconciliation queued', headers: etag, ...json(FileBatch) },
+      }),
+    },
+    '/v1/file-batches/{batchId}/discard': {
+      post: batchChange(FileBatchEmpty, {
+        '200': { description: 'Discarded', headers: etag, ...json(FileBatch) },
+      }),
+    },
+  };
+}
 
 export function buildOpenApi(): OpenApiDocument {
   return createDocument({
@@ -2684,6 +2897,7 @@ export function buildOpenApi(): OpenApiDocument {
         }),
         get: tenantGet({ taskId: Uuid }, TaskFolderPinList),
       },
+      ...fileBatchPaths(),
       '/v1/companies/{companyId}/execution-policy': {
         get: tenantGet({ companyId: Uuid }, ExecutionPolicy),
         put: op({
