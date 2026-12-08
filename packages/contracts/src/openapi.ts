@@ -97,6 +97,23 @@ import {
   ResolvedPickerDefaults,
 } from './assistant-defaults.js';
 import {
+  McpConfigIntakeOptIn,
+  McpConfigIntakeOptInResult,
+  McpConfigReceipt,
+  McpConfigReport,
+  McpConnectionOAuth,
+  McpIntakeApply,
+  McpIntakeApplyReceipt,
+  McpIntakePreviewRequest,
+  McpIntakeReview,
+  McpIntakeSources,
+  McpOAuthCallback,
+  McpOAuthGranted,
+  McpOAuthStart,
+  McpOAuthState,
+  McpRevocationResult,
+} from './mcp-intake.js';
+import {
   ModelRouteVerificationList,
   ModelRouteVerificationRequest,
   ModelRouteVerificationResult,
@@ -665,6 +682,17 @@ export const API_ROUTES = [
   // Cowork 07b: one employee's grant to one MCP server.
   ['get', '/v1/agents/:agentId/mcp-grants/:connectionId'],
   ['put', '/v1/agents/:agentId/mcp-grants/:connectionId'],
+  // Cowork 07c (ADR-0224): MCP intake, connection-bound OAuth and revocation.
+  ['post', '/v1/companies/:companyId/mcp-intake/preview'],
+  ['get', '/v1/companies/:companyId/mcp-intake/sources'],
+  ['get', '/v1/companies/:companyId/mcp-intake/:reviewId'],
+  ['post', '/v1/companies/:companyId/mcp-intake/:reviewId/apply'],
+  ['get', '/v1/connections/:connectionId/oauth'],
+  ['post', '/v1/connections/:connectionId/oauth/start'],
+  ['post', '/v1/connections/:connectionId/oauth/callback'],
+  ['post', '/v1/connections/:connectionId/oauth/revoke'],
+  ['put', '/v1/worker-pools/:poolId/installations/:installationId/mcp-config-intake'],
+  ['post', '/v1/worker-pools/installations/:installationId/mcp-config'],
   // Cowork 05b (ADR-0222): installed assistant settings, order, duplicates and picker defaults.
   ['get', '/v1/agents/:agentId/assistant-settings'],
   ['patch', '/v1/agents/:agentId/assistant-settings'],
@@ -2197,6 +2225,59 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/worker-pools/{poolId}/installations/{installationId}/cli-inventory': {
         get: tenantGet({ poolId: Uuid, installationId: Uuid }, InstallationCliInventory),
+      },
+      // Cowork 07c (ADR-0224): MCP intake, connection-bound OAuth and revocation.
+      '/v1/companies/{companyId}/mcp-intake/preview': {
+        post: tenantPost({ companyId: Uuid }, McpIntakePreviewRequest, McpIntakeReview, '201'),
+      },
+      '/v1/companies/{companyId}/mcp-intake/sources': {
+        get: tenantGet({ companyId: Uuid }, McpIntakeSources),
+      },
+      '/v1/companies/{companyId}/mcp-intake/{reviewId}': {
+        get: tenantGet({ companyId: Uuid, reviewId: Uuid }, McpIntakeReview),
+      },
+      '/v1/companies/{companyId}/mcp-intake/{reviewId}/apply': {
+        post: tenantPost(
+          { companyId: Uuid, reviewId: Uuid },
+          McpIntakeApply,
+          McpIntakeApplyReceipt,
+          '201',
+        ),
+      },
+      '/v1/connections/{connectionId}/oauth': {
+        get: tenantGet({ connectionId: Uuid }, McpConnectionOAuth),
+      },
+      '/v1/connections/{connectionId}/oauth/start': {
+        post: tenantPost({ connectionId: Uuid }, McpOAuthStart, McpOAuthState, '201'),
+      },
+      '/v1/connections/{connectionId}/oauth/callback': {
+        post: tenantPost({ connectionId: Uuid }, McpOAuthCallback, McpOAuthGranted),
+      },
+      '/v1/connections/{connectionId}/oauth/revoke': {
+        post: tenantPost({ connectionId: Uuid }, null, McpRevocationResult),
+      },
+      '/v1/worker-pools/{poolId}/installations/{installationId}/mcp-config-intake': {
+        put: tenantPost(
+          { poolId: Uuid, installationId: Uuid },
+          McpConfigIntakeOptIn,
+          McpConfigIntakeOptInResult,
+        ),
+      },
+      '/v1/worker-pools/installations/{installationId}/mcp-config': {
+        post: {
+          security: [{ bearer: [] }],
+          requestParams: { path: z.object({ installationId: Uuid }) },
+          requestBody: json(McpConfigReport),
+          responses: {
+            '200': { description: 'Recorded or replayed', ...json(McpConfigReceipt) },
+            '400': errors['400'],
+            '401': errors['401'],
+            '409': problem(
+              'Another installation or the shared token (`installation_mismatch`), not opted in (`mcp_intake_not_opted_in`), a reused report ID (`mcp_config_report_conflict`) or an older sequence (`mcp_config_out_of_order`)',
+            ),
+            '429': problem('Rate limited'),
+          },
+        },
       },
       '/v1/worker-pools/heartbeat': {
         post: {
