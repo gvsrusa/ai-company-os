@@ -45,12 +45,21 @@ export const ERROR_CODES = {
   /** ADR-0230 (17c): only an owner, admin, a steward of the leader or of the seat's assignment
    * controls a seat. Listed before forbidden. */
   team_seat_control_forbidden: 403,
+  /** ADR-0246 (18): only an owner, admin or the parent task's reviewer selects a comparison
+   * result. Listed before forbidden. */
+  comparison_selector_required: 403,
+  /** ADR-0246 (18): only an eligible selector or the person who started the group stops it.
+   * Listed before forbidden. */
+  comparison_stop_forbidden: 403,
   /** ADR-0231: only an owner approves a routine with positive unattended spend. Listed before
    * forbidden. */
   routine_owner_required: 403,
   /** ADR-0231: only the sponsor, an owner or an admin cancels a routine. Listed before
    * forbidden. */
   routine_cancel_forbidden: 403,
+  /** ADR-0231 addendum 2 (19c): only the sponsor, an owner or an admin runs a routine now. Listed
+   * before forbidden. */
+  routine_run_now_forbidden: 403,
   /** ADR-0227 (13b): the address is outside the browser session's approved destinations, or is
    * not a public http(s) address. Nothing was sent. Listed before forbidden. */
   browser_destination_denied: 403,
@@ -432,6 +441,28 @@ export const ERROR_CODES = {
   team_seat_removed: 409,
   /** ADR-0230 (17c): a result comes from a superseded generation or a removed seat. */
   team_seat_result_superseded: 409,
+  /** ADR-0246 (18): the joint headroom does not cover both attempts' reservations. */
+  comparison_headroom_insufficient: 409,
+  /** ADR-0246 (18): the task already has a running comparison group. */
+  comparison_group_running: 409,
+  /** ADR-0246 (18): a different request already used this client request id. */
+  comparison_key_reused: 409,
+  /** ADR-0246 (18): the task or an attempt's employee cannot take part in a comparison. */
+  comparison_unavailable: 409,
+  /** ADR-0246 (18): another result of this group was already selected. */
+  comparison_already_selected: 409,
+  /** ADR-0246 (18): the comparison group was stopped; it admits no further effect. */
+  comparison_group_stopped: 409,
+  /** ADR-0246 (18): the selector has not opened this attempt's evidence at this digest. */
+  comparison_evidence_unopened: 409,
+  /** ADR-0246 (18): the attempt has not ended or its files cannot be selected. */
+  comparison_output_ineligible: 409,
+  /** ADR-0246 (18): only the selected attempt's result enters publication. */
+  comparison_not_selected: 409,
+  /** ADR-0246 (18): an attempt's task and files stay isolated from other tasks and attempts. */
+  comparison_attempt_isolated: 409,
+  /** ADR-0246 (18): an attempt run never publishes itself. */
+  comparison_attempt_unpublished: 409,
   /** ADR-0219 (09b): no approved private path for intake bytes; nothing was sent or requested. */
   folder_intake_unavailable: 409,
   /** ADR-0219 (09b): the folder's installation runs a worker without that capability. */
@@ -621,6 +652,9 @@ export const ERROR_CODES = {
   /** ADR-0231: what the routine would run changed since the preview being approved. Listed
    * before precondition_failed. */
   routine_preview_stale: 412,
+  /** ADR-0231 addendum 2 (19c): the routine's terms revision changed since it was shown. Listed
+   * before precondition_failed. */
+  routine_terms_changed: 412,
   /** ADR-0233 (22c): someone saved a successor since the head the person edited; nothing was
    * saved. Listed before precondition_failed (see above). */
   artifact_edit_head_changed: 412,

@@ -12,13 +12,13 @@ use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 use serde_json::{Value, json};
 
 #[derive(Clone, Debug)]
-pub(super) enum Rule {
+pub(in crate::resources::routines) enum Rule {
     Cron(Cron),
     Interval { seconds: i64, anchor: DateTime<Utc> },
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct Schedule {
+pub(in crate::resources::routines) struct Schedule {
     pub rule: Rule,
     pub zone: String,
     pub fold: Fold,
@@ -26,7 +26,7 @@ pub(super) struct Schedule {
 
 /// One instant the schedule names, with how the zone's clock reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Instant {
+pub(in crate::resources::routines) struct Instant {
     pub at: DateTime<Utc>,
     pub local: NaiveDateTime,
     pub offset: i32,
@@ -44,7 +44,7 @@ impl Instant {
 
 /// What a search found: instants in order, and cron wall times the zone skipped on the way.
 #[derive(Debug, Default)]
-pub(super) struct Found {
+pub(in crate::resources::routines) struct Found {
     pub instants: Vec<Instant>,
     pub gaps: Vec<NaiveDateTime>,
     /// The search stopped at its limit before reaching `through`.
@@ -150,7 +150,7 @@ pub(super) fn interval_after(
 }
 
 /// Instants strictly after `after` and at or before `through` (if given), at most `limit`.
-pub(super) async fn instants(
+pub(in crate::resources::routines) async fn instants(
     tx: &mut Tx,
     s: &Schedule,
     after: DateTime<Utc>,

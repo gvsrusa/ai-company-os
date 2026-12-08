@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  ArtifactProductionList,
+  ProductionJobList,
   WordProductionConfirm,
   WordProductionRequest,
   WordReaderReceiptCreate,
@@ -129,7 +129,7 @@ describe('word production contracts (ADR-0238 addendum)', () => {
   });
 
   it('lists jobs of both lanes', () => {
-    expect(ArtifactProductionList.safeParse({ items: [] }).success).toBe(true);
-    expect(ArtifactProductionList.safeParse({ items: [{ format: 'docx' }] }).success).toBe(false);
+    expect(ProductionJobList.safeParse({ items: [] }).success).toBe(true);
+    expect(ProductionJobList.safeParse({ items: [{ format: 'docx' }] }).success).toBe(false);
   });
 });

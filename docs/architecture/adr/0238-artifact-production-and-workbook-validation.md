@@ -72,6 +72,53 @@ wrote it, and the record of who produced it from what.
   platform asserts. At the time of this slice only a non-Office engine (Python `formulas`) was
   exercised against the sample, by `scripts/independent-workbook-reader.py`.
 
+## Addendum: 23b image production (2026-12-08)
+
+Built on the shared job contract above and the output-custody schema of migration 0239 part 2
+(ADR-0245); no migration and no new ADR.
+
+1. **Spec and routes.** An image job is the same job with format `image` and an `image` spec
+   (`operation` is `process`, `generate`, `edit` or `recognize`). Preview, confirm, retry and
+   reader receipt use the existing routes (dispatched by the body's `image` key, or a receipt's
+   `operation`). Two routes are added: `GET …/artifact-productions/image-operations` (which
+   operations are qualified, and why not) and `GET …/{job}/outputs/{role}/{output}` (one
+   identified output, digest-checked, with every input reauthorized; only role `image` today).
+2. **Only deterministic processing is qualified.** `process` (crop, resize with `fit` exact or
+   inside, convert to PNG or JPEG with a stated quality) runs in the API process with no network
+   access. `generate`, `edit` and `recognize` need a model that returns or reads images; no model
+   route is qualified for image input or output (`Operation::ImageInput` is not sendable), so they
+   are refused with 409 `artifact_production_route_unqualified` and reasons
+   `image_generation_unavailable`, `image_edit_unavailable`, `image_recognition_unavailable`.
+   Nothing is generated, faked or charged. The request shape for them (instruction, masks,
+   consent per input, per-image and batch spend caps, model route) is validated so that the
+   person sees exactly what is missing.
+3. **Producer.** `image =0.25.10` (png and jpeg only, Triangle filter, fixed encoder settings).
+   Inputs are PNG or JPEG only (WebP and anything else is `unsupported_input`), at most
+   8192 px a side and the job's pixel limit; a non-identity EXIF orientation is refused rather
+   than applied. Outputs carry no metadata. Each output states its losses (`exif_removed`,
+   `color_profile_removed`, `bit_depth_reduced`, `alpha_dropped`, `resampled`,
+   `lossy_compression`), shown at preview and kept on the output row.
+4. **Independent validator.** Outputs are decoded by `zune-png =0.5.2` and `zune-jpeg =0.5.15`,
+   not by the producer's decoders or encoders (a JPEG _source_ is decoded by zune-jpeg on both
+   sides; the check says so). Seven checks per image: source digest, independent decode, format,
+   dimensions (against the planned and any person-expected size), pixels (rebuilt from the
+   source with the validator's own area-average/bilinear sampler, mean and max tolerances per
+   lossless, resized and lossy cases), metadata removed (PNG chunk and JPEG segment walk), and
+   output size.
+5. **Batches are all or nothing.** Up to four inputs, one output (role `image`, key `item-N`,
+   ordinal N) and one validation each. The job is `validated` only when every item passes, and
+   only then is each image offered as task evidence. A task closed while an attempt runs fences
+   it (`task_closed`).
+6. **Custody.** Images are artifacts of kind `production_image`, never served by the raw
+   artifact URL. Reader receipts for images record `open_render` (format, width, height, losses
+   seen) and are compared with the passed validation's expectation.
+
+### Gaps in 0239 for the unqualified operations
+
+Qualifying a model operation later needs schema that 0239 does not have: an output role and MIME
+for recognized text (format `image` admits only roles `image` and `display` and image MIMEs),
+and a spend ledger keyed per job, attempt, item and model call for image model charges.
+
 ## Addendum: Word documents and fillable forms (Cowork 23c, 2026-12-08)
 
 The same reviewed job (preview, confirm with Idempotency-Key and preview digest, leased attempt

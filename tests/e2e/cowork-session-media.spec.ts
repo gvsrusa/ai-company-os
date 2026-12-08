@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { apiOrigin as API, atApp } from './origins.js';
 import { OIDC } from '../support/env.js';
-import { png, wav } from '../support/session-media.js';
+import { png, wav } from '../support/media-bytes.js';
 
 /**
  * Cowork 14g (ADR-0245): from a session a person attaches an image, reviews where it goes

@@ -24,7 +24,7 @@ pub async fn read(
         let key=uuid_param("artifactId",&raw)?;
         let (mime,kind,sha,bytes):(String,String,String,Vec<u8>)=sqlx::query_as(
             "SELECT content_type,kind,sha256,bytes FROM artifacts WHERE id=$1::text::uuid AND tenant_id=$2::text::uuid
-             AND (kind <> 'data_export' OR $3) AND kind NOT IN ('workbook','workbook_csv','document','form')"
+             AND (kind <> 'data_export' OR $3) AND kind NOT IN ('workbook','workbook_csv','production_image','document','form')"
         ).bind(&key).bind(&ctx.tenant).bind(matches!(ctx.role.as_str(),"owner"|"admin")).fetch_optional(&mut *ctx.tx).await?.ok_or(Problem::Missing)?;
         ctx.tx.commit().await?;
         let export=kind=="data_export";

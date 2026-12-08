@@ -199,6 +199,8 @@ export const TaskSource = z.enum([
   'tracker',
   'blueprint',
   'plan_draft',
+  // ADR-0246 (Cowork 18): a comparison attempt's child task.
+  'comparison',
 ]);
 export const Task = z
   .object({

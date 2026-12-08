@@ -1,5 +1,5 @@
 import type { z } from 'zod';
-import { AgentList, ArtifactProductionList, TaskDetail } from '@aicos/contracts';
+import { AgentList, ProductionJobList, TaskDetail } from '@aicos/contracts';
 import type { ArtifactProduction } from '@aicos/contracts';
 import { api } from '@/server/api';
 import { when } from '@/components/chrome';
@@ -132,7 +132,7 @@ export async function ArtifactProductionPanel({
 }) {
   const t = { tenantId };
   const [list, detail] = await Promise.all([
-    api(ArtifactProductionList, `/v1/tasks/${encodeURIComponent(taskId)}/artifact-productions`, t),
+    api(ProductionJobList, `/v1/tasks/${encodeURIComponent(taskId)}/artifact-productions`, t),
     api(TaskDetail, `/v1/tasks/${encodeURIComponent(taskId)}`, t),
   ]);
   const agents = detail.ok

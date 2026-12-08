@@ -15,7 +15,9 @@ pub(in crate::resources) fn claims(obj: &Result<serde_json::Map<String, Value>, 
 
 /// Whether a reader-receipt body is a Word receipt.
 pub(in crate::resources) fn claims_receipt(obj: &Result<serde_json::Map<String, Value>, Problem>) -> bool {
-    obj.as_ref().is_ok_and(|o| o.contains_key("operation"))
+    // Word receipts name a Word operation; image receipts (23b) name their own.
+    obj.as_ref()
+        .is_ok_and(|o| matches!(o.get("operation").and_then(Value::as_str), Some("edit_reopen" | "fill_form")))
 }
 
 macro_rules! ts {

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ArtifactProductionList, WordProduction, WordProductionPreview } from '@aicos/contracts';
+import { ProductionJobList, WordProduction, WordProductionPreview } from '@aicos/contracts';
 import type { ApiClient } from './api.js';
 import { artifact, CRITERIA, evidence, sha, type PreviewWorld } from './criterion-preview.js';
 
@@ -190,7 +190,7 @@ export async function produceWord(
 }
 
 export async function wordJobs(w: PreviewWorld, who: ApiClient, task: string) {
-  const list = ArtifactProductionList.parse((await who.get(base(task), w.h).expect(200)).body);
+  const list = ProductionJobList.parse((await who.get(base(task), w.h).expect(200)).body);
   return list.items;
 }
 

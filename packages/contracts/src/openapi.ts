@@ -91,15 +91,30 @@ import {
   ArtifactDerivativeQuery,
 } from './artifact-derivatives.js';
 import {
-  ArtifactProduction,
+  HtmlExcerptAttach,
+  HtmlExcerptAttached,
+  HtmlExcerptPreview,
+  HtmlExcerptPreviewRequest,
+  WorkbenchViewerDerivative,
+  WorkbenchViewerPage,
+  WorkbenchViewerProfile,
+} from './workbench-viewers.js';
+import {
   ArtifactProductionConfirm,
-  ArtifactProductionList,
   ArtifactProductionPreview,
   ArtifactProductionReaderReceiptCreate,
   ArtifactProductionRequest,
 } from './artifact-production.js';
 import {
-  WordProduction,
+  ImageProductionConfirm,
+  ImageProductionOperations,
+  ImageProductionPreview,
+  ImageProductionRequest,
+  ImageReaderReceiptCreate,
+  ProductionJob,
+  ProductionJobList,
+} from './image-production.js';
+import {
   WordProductionConfirm,
   WordProductionPreview,
   WordProductionRequest,
@@ -539,6 +554,16 @@ import {
   TeamUpdate,
 } from './team-seats.js';
 import {
+  ComparisonAttemptEvidence,
+  ComparisonGroup,
+  ComparisonGroupCreate,
+  ComparisonGroupList,
+  ComparisonGroupPreview,
+  ComparisonGroupPreviewRequest,
+  ComparisonSelect,
+  ComparisonStop,
+} from './comparison-groups.js';
+import {
   OneShotRoutine,
   OneShotRoutineApproval,
   OneShotRoutineList,
@@ -556,6 +581,16 @@ import {
   RecurringRoutineResume,
   RecurringRoutineTerms,
 } from './routine-recurrence.js';
+import {
+  ConversationRoutineList,
+  RoutineDraftApproval,
+  RoutineDraftPreview,
+  RoutineDraftTerms,
+  RoutineOccurrencePage,
+  RoutinePresetList,
+  RoutineRunNow,
+  RoutineRunNowResult,
+} from './routine-presets.js';
 import {
   CliInventoryReceipt,
   CliInventoryReport,
@@ -1406,6 +1441,12 @@ export const API_ROUTES = [
   ['post', '/v1/tasks/:taskId/artifact-derivatives'],
   ['get', '/v1/tasks/:taskId/artifact-derivatives/pages/:page'],
   ['get', '/v1/tasks/:taskId/artifact-derivatives/pages/:page/image'],
+  // Cowork 22e (ADR-0233 addendum): qualified viewer profiles and a reviewed HTML excerpt.
+  ['get', '/v1/tasks/:taskId/artifact-derivatives/profiles/:profile'],
+  ['post', '/v1/tasks/:taskId/artifact-derivatives/profiles/:profile'],
+  ['get', '/v1/tasks/:taskId/artifact-derivatives/profiles/:profile/pages/:page'],
+  ['post', '/v1/tasks/:taskId/html-excerpts/preview'],
+  ['post', '/v1/cowork-sessions/:sessionId/html-excerpts'],
   // Cowork 22c (ADR-0233): edit criterion evidence as successor revisions.
   ['get', '/v1/tasks/:taskId/artifact-edits'],
   ['post', '/v1/tasks/:taskId/artifact-edits/revisions'],
@@ -1418,6 +1459,9 @@ export const API_ROUTES = [
   ['post', '/v1/tasks/:taskId/artifact-productions/:jobId/attempts'],
   ['get', '/v1/tasks/:taskId/artifact-productions/:jobId/outputs/:role'],
   ['post', '/v1/tasks/:taskId/artifact-productions/:jobId/reader-receipts'],
+  // Cowork 23b (ADR-0238 addendum): image operations and identified batch outputs.
+  ['get', '/v1/tasks/:taskId/artifact-productions/image-operations'],
+  ['get', '/v1/tasks/:taskId/artifact-productions/:jobId/outputs/:role/:outputId'],
   ['get', '/v1/tasks/:taskId/artifact-edits/compare'],
   // Cowork 22d (ADR-0233): the personal artifact workbench of one project.
   ['get', '/v1/projects/:projectId/artifact-workbench'],
@@ -1829,6 +1873,14 @@ export const API_ROUTES = [
   ['post', '/v1/teams/:teamId/seats'],
   ['patch', '/v1/teams/:teamId/seats/:seatId'],
   ['post', '/v1/teams/:teamId/seats/:seatId/controls'],
+  // ADR-0246 (Cowork 18): comparison groups, single-result selection and stop.
+  ['get', '/v1/tasks/:taskId/comparison-groups'],
+  ['post', '/v1/tasks/:taskId/comparison-groups'],
+  ['post', '/v1/tasks/:taskId/comparison-groups/preview'],
+  ['get', '/v1/comparison-groups/:groupId'],
+  ['get', '/v1/comparison-groups/:groupId/attempts/:attemptId/evidence'],
+  ['post', '/v1/comparison-groups/:groupId/selection'],
+  ['post', '/v1/comparison-groups/:groupId/stop'],
   // ADR-0231 (Cowork 19a): one-shot routines.
   ['post', '/v1/companies/:companyId/routines/preview'],
   ['get', '/v1/companies/:companyId/routines'],
@@ -1847,6 +1899,13 @@ export const API_ROUTES = [
   ['post', '/v1/recurring-routines/:routineId/resume'],
   ['post', '/v1/recurring-routines/:routineId/cancel'],
   ['post', '/v1/agent-runs/:runId/routine-proposals'],
+  // ADR-0231 addendum 2 (Cowork 19c): presets, conversation drafts, Run now and the ledger.
+  ['get', '/v1/companies/:companyId/routine-presets'],
+  ['post', '/v1/cowork-sessions/:sessionId/routine-drafts/preview'],
+  ['post', '/v1/cowork-sessions/:sessionId/routine-drafts'],
+  ['get', '/v1/cowork-sessions/:sessionId/routines'],
+  ['get', '/v1/recurring-routines/:routineId/occurrences'],
+  ['post', '/v1/recurring-routines/:routineId/run-now'],
   // ADR-0232 (Cowork 20): Telegram chat bindings, chat drafts and the web sign-in handoff.
   ['get', '/v1/companies/:companyId/channels/telegram'],
   ['put', '/v1/companies/:companyId/channels/telegram'],
@@ -2603,6 +2662,101 @@ function oneShotRoutinePaths() {
   };
 }
 
+/** ADR-0231 addendum 2 (19c): presets, conversation drafts, Run now and the ledger. */
+function routinePresetPaths() {
+  const session = z.object({ sessionId: Uuid });
+  const routine = z.object({ routineId: Uuid });
+  const required = tenantHeader.extend({ 'idempotency-key': z.string().min(8).max(128) });
+  return {
+    '/v1/companies/{companyId}/routine-presets': {
+      get: op({
+        requestParams: { path: z.object({ companyId: Uuid }), header: tenantHeader },
+        responses: {
+          '200': { description: 'The schedule presets', ...json(RoutinePresetList) },
+          ...errors,
+        },
+      }),
+    },
+    '/v1/cowork-sessions/{sessionId}/routine-drafts/preview': {
+      post: op({
+        requestParams: { path: session, header: tenantHeader },
+        requestBody: json(RoutineDraftTerms),
+        responses: {
+          '200': {
+            description: 'What would run; nothing is written',
+            ...json(RoutineDraftPreview),
+          },
+          ...errors,
+        },
+      }),
+    },
+    '/v1/cowork-sessions/{sessionId}/routine-drafts': {
+      post: op({
+        requestParams: { path: session, header: required },
+        requestBody: json(RoutineDraftApproval),
+        responses: {
+          '201': { description: 'Approved', headers: etag, ...json(RecurringRoutine) },
+          ...errors,
+          '403': problem('Positive caps without an owner (`routine_owner_required`)'),
+          '409': problem(
+            'The employee, policy or project no longer allows the run (`routine_terms_unavailable`)',
+          ),
+          '412': problem('The preview changed (`routine_preview_stale`)'),
+          '422': problem('Idempotency-Key reused with another body (`idempotency_key_reuse`)'),
+        },
+      }),
+    },
+    '/v1/cowork-sessions/{sessionId}/routines': {
+      get: op({
+        requestParams: { path: session, header: tenantHeader },
+        responses: {
+          '200': {
+            description: 'The routines of the conversation, newest first',
+            ...json(ConversationRoutineList),
+          },
+          ...errors,
+        },
+      }),
+    },
+    '/v1/recurring-routines/{routineId}/occurrences': {
+      get: op({
+        requestParams: {
+          path: routine,
+          header: tenantHeader,
+          query: z.object({
+            before: Uuid.optional(),
+            limit: z.coerce.number().int().min(1).max(50).optional(),
+          }),
+        },
+        responses: {
+          '200': { description: 'The ledger, newest first', ...json(RoutineOccurrencePage) },
+          ...errors,
+        },
+      }),
+    },
+    '/v1/recurring-routines/{routineId}/run-now': {
+      post: op({
+        requestParams: { path: routine, header: required },
+        requestBody: json(RoutineRunNow),
+        responses: {
+          '200': { description: 'The earlier request with this key', ...json(RoutineRunNowResult) },
+          '201': {
+            description: 'One manual occurrence, fired or denied with why',
+            ...json(RoutineRunNowResult),
+          },
+          ...errors,
+          '403': problem(
+            'Not the sponsor, an owner or an admin (`routine_run_now_forbidden`); paid terms need an owner (`routine_owner_required`)',
+          ),
+          '409': problem('Not enabled, expired or fleet stopped (`routine_authority_conflict`)'),
+          '412': problem('The terms revision changed (`routine_terms_changed`)'),
+          '422': problem('Idempotency-Key reused with another body (`idempotency_key_reuse`)'),
+        },
+      }),
+    },
+  };
+}
+
 /** ADR-0231 addendum (19b): recurring routines. */
 function recurringRoutinePaths() {
   const company = z.object({ companyId: Uuid });
@@ -3061,6 +3215,105 @@ function teamSeatPaths() {
             'Not offered in the seat state (`team_seat_control_unavailable`), key reused (`team_key_reused`) or the start path refused',
           ),
           '412': problem('Stale seat version'),
+          '428': problem('If-Match required'),
+        },
+      }),
+    },
+  };
+}
+
+/** ADR-0246 (Cowork 18): comparison groups, single-result selection and stop. */
+function comparisonGroupPaths() {
+  const task = z.object({ taskId: Uuid });
+  const group = z.object({ groupId: Uuid });
+  const attempt = z.object({ groupId: Uuid, attemptId: Uuid });
+  const ifMatch = tenantHeader.extend({ 'if-match': z.string() });
+  return {
+    '/v1/tasks/{taskId}/comparison-groups': {
+      get: op({
+        requestParams: { path: task, header: tenantHeader },
+        responses: {
+          '200': { description: "The task's comparison groups", ...json(ComparisonGroupList) },
+          ...errors,
+        },
+      }),
+      post: op({
+        requestParams: { path: task, header: tenantHeader },
+        requestBody: json(ComparisonGroupCreate),
+        responses: {
+          '200': { description: 'Replay', ...json(ComparisonGroup) },
+          '201': { description: 'Both attempts reserved and started', ...json(ComparisonGroup) },
+          ...errors,
+          '409': problem(
+            'Insufficient joint headroom (`comparison_headroom_insufficient`), a running group (`comparison_group_running`), key reused (`comparison_key_reused`), not comparable (`comparison_unavailable`) or the start path refused',
+          ),
+          '412': problem('The brief changed since the preview'),
+        },
+      }),
+    },
+    '/v1/tasks/{taskId}/comparison-groups/preview': {
+      post: op({
+        requestParams: { path: task, header: tenantHeader },
+        requestBody: json(ComparisonGroupPreviewRequest),
+        responses: {
+          '200': {
+            description: 'Pinned brief, reservations and headroom',
+            ...json(ComparisonGroupPreview),
+          },
+          ...errors,
+        },
+      }),
+    },
+    '/v1/comparison-groups/{groupId}': {
+      get: op({
+        requestParams: { path: group, header: tenantHeader },
+        responses: {
+          '200': { description: 'Both attempts side by side', ...json(ComparisonGroup) },
+          ...errors,
+        },
+      }),
+    },
+    '/v1/comparison-groups/{groupId}/attempts/{attemptId}/evidence': {
+      get: op({
+        requestParams: { path: attempt, header: tenantHeader },
+        responses: {
+          '200': {
+            description: "The attempt's final files (the open is recorded)",
+            ...json(ComparisonAttemptEvidence),
+          },
+          ...errors,
+        },
+      }),
+    },
+    '/v1/comparison-groups/{groupId}/selection': {
+      post: op({
+        requestParams: { path: group, header: ifMatch },
+        requestBody: json(ComparisonSelect),
+        responses: {
+          '200': { description: 'Replay', ...json(ComparisonGroup) },
+          '201': { description: 'Result selected', ...json(ComparisonGroup) },
+          ...errors,
+          '403': problem(
+            'Not an owner, admin or the task reviewer (`comparison_selector_required`)',
+          ),
+          '409': problem(
+            'Already selected (`comparison_already_selected`), stopped (`comparison_group_stopped`), unopened evidence (`comparison_evidence_unopened`), not selectable (`comparison_output_ineligible`) or key reused (`comparison_key_reused`)',
+          ),
+          '412': problem('Stale group revision or output digest'),
+          '428': problem('If-Match required'),
+        },
+      }),
+    },
+    '/v1/comparison-groups/{groupId}/stop': {
+      post: op({
+        requestParams: { path: group, header: ifMatch },
+        requestBody: json(ComparisonStop),
+        responses: {
+          '200': { description: 'Group stopped', ...json(ComparisonGroup) },
+          ...errors,
+          '403': problem('Not allowed to stop this group (`comparison_stop_forbidden`)'),
+          '409': problem('Already stopped (`comparison_group_stopped`)'),
+          '412': problem('Stale group revision'),
           '428': problem('If-Match required'),
         },
       }),
@@ -6224,9 +6477,11 @@ export function buildOpenApi(): OpenApiDocument {
       ...teamMailPaths(),
       ...teamAssignmentPaths(),
       ...teamSeatPaths(),
+      ...comparisonGroupPaths(),
       ...folderIntakePaths(),
       ...oneShotRoutinePaths(),
       ...recurringRoutinePaths(),
+      ...routinePresetPaths(),
       ...channelBindingPaths(),
       ...channelPairingPaths(),
       ...channelAdapterPaths(),
@@ -6890,6 +7145,77 @@ export function buildOpenApi(): OpenApiDocument {
           },
         }),
       },
+      '/v1/tasks/{taskId}/artifact-derivatives/profiles/{profile}': {
+        get: tenantGet(
+          { taskId: Uuid, profile: WorkbenchViewerProfile },
+          WorkbenchViewerDerivative,
+          ArtifactDerivativeQuery,
+        ),
+        post: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid, profile: WorkbenchViewerProfile }),
+            header: tenantHeader,
+            query: ArtifactDerivativeQuery,
+          },
+          responses: {
+            '200': {
+              description: 'The viewer derivative, rendered now or found (no-store)',
+              ...json(WorkbenchViewerDerivative),
+            },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/tasks/{taskId}/artifact-derivatives/profiles/{profile}/pages/{page}': {
+        get: tenantGet(
+          {
+            taskId: Uuid,
+            profile: WorkbenchViewerProfile,
+            page: z.coerce.number().int().min(0).max(199),
+          },
+          WorkbenchViewerPage,
+          ArtifactDerivativePageQuery,
+        ),
+      },
+      '/v1/tasks/{taskId}/html-excerpts/preview': {
+        post: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid }),
+            header: tenantHeader,
+            query: ArtifactDerivativeQuery,
+          },
+          requestBody: json(HtmlExcerptPreviewRequest),
+          responses: {
+            '200': {
+              description: 'Exactly the text that would be attached, where and to whom',
+              ...json(HtmlExcerptPreview),
+            },
+            ...errors,
+            '409': problem('The source or the destination is unavailable'),
+            '412': problem('The evidence is no longer the selected revision'),
+            '422': problem('The source is not HTML, or the selection is empty or too long'),
+          },
+        }),
+      },
+      '/v1/cowork-sessions/{sessionId}/html-excerpts': {
+        post: op({
+          requestParams: { path: z.object({ sessionId: Uuid }), header: tenantHeader },
+          requestBody: json(HtmlExcerptAttach),
+          responses: {
+            '201': { description: 'Attached once as your message', ...json(HtmlExcerptAttached) },
+            '200': {
+              description: 'The message this request ID attached',
+              ...json(HtmlExcerptAttached),
+            },
+            ...errors,
+            '409': problem('The source or the destination is unavailable'),
+            '412': problem(
+              'The review expired, or the source, text or recipients changed; nothing was attached',
+            ),
+            '422': problem('The selection is empty or too long, or the request ID was reused'),
+          },
+        }),
+      },
       '/v1/tasks/{taskId}/artifact-edits': {
         get: tenantGet({ taskId: Uuid }, ArtifactEditDocument, ArtifactEditQuery),
       },
@@ -7054,12 +7380,15 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/tasks/{taskId}/artifact-productions/preview': {
         post: tenantPost(
           { taskId: Uuid },
-          z.union([ArtifactProductionRequest, WordProductionRequest]),
-          z.union([ArtifactProductionPreview, WordProductionPreview]),
+          z.union([ArtifactProductionRequest, ImageProductionRequest, WordProductionRequest]),
+          z.union([ArtifactProductionPreview, ImageProductionPreview, WordProductionPreview]),
         ),
       },
+      '/v1/tasks/{taskId}/artifact-productions/image-operations': {
+        get: tenantGet({ taskId: Uuid }, ImageProductionOperations),
+      },
       '/v1/tasks/{taskId}/artifact-productions': {
-        get: tenantGet({ taskId: Uuid }, ArtifactProductionList),
+        get: tenantGet({ taskId: Uuid }, ProductionJobList),
         post: op({
           requestParams: {
             path: z.object({ taskId: Uuid }),
@@ -7068,18 +7397,19 @@ export function buildOpenApi(): OpenApiDocument {
           requestBody: {
             content: {
               'application/json': {
-                schema: z.union([ArtifactProductionConfirm, WordProductionConfirm]),
+                schema: z.union([
+                  ArtifactProductionConfirm,
+                  ImageProductionConfirm,
+                  WordProductionConfirm,
+                ]),
               },
             },
           },
           responses: {
-            '200': {
-              description: 'Replayed (no-store)',
-              ...json(z.union([ArtifactProduction, WordProduction])),
-            },
+            '200': { description: 'Replayed (no-store)', ...json(ProductionJob) },
             '201': {
               description: 'Confirmed; first attempt run (no-store)',
-              ...json(z.union([ArtifactProduction, WordProduction])),
+              ...json(ProductionJob),
             },
             ...errors,
             '409': problem('Unavailable, unqualified route or closed task'),
@@ -7089,17 +7419,29 @@ export function buildOpenApi(): OpenApiDocument {
         }),
       },
       '/v1/tasks/{taskId}/artifact-productions/{jobId}': {
-        get: tenantGet(
-          { taskId: Uuid, jobId: Uuid },
-          z.union([ArtifactProduction, WordProduction]),
-        ),
+        get: tenantGet({ taskId: Uuid, jobId: Uuid }, ProductionJob),
       },
       '/v1/tasks/{taskId}/artifact-productions/{jobId}/attempts': {
-        post: tenantPost(
-          { taskId: Uuid, jobId: Uuid },
-          null,
-          z.union([ArtifactProduction, WordProduction]),
-        ),
+        post: tenantPost({ taskId: Uuid, jobId: Uuid }, null, ProductionJob),
+      },
+      '/v1/tasks/{taskId}/artifact-productions/{jobId}/outputs/{role}/{outputId}': {
+        get: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid, jobId: Uuid, role: z.enum(['image']), outputId: Uuid }),
+            header: tenantHeader,
+          },
+          responses: {
+            '200': {
+              description:
+                'One identified, digest-checked output of a batch, as an attachment (no-store)',
+              content: {
+                'image/png': { schema: { type: 'string', format: 'binary' } },
+                'image/jpeg': { schema: { type: 'string', format: 'binary' } },
+              },
+            },
+            ...errors,
+          },
+        }),
       },
       '/v1/tasks/{taskId}/artifact-productions/{jobId}/outputs/{role}': {
         get: op({
@@ -7131,8 +7473,12 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/tasks/{taskId}/artifact-productions/{jobId}/reader-receipts': {
         post: tenantPost(
           { taskId: Uuid, jobId: Uuid },
-          z.union([ArtifactProductionReaderReceiptCreate, WordReaderReceiptCreate]),
-          z.union([ArtifactProduction, WordProduction]),
+          z.union([
+            ArtifactProductionReaderReceiptCreate,
+            ImageReaderReceiptCreate,
+            WordReaderReceiptCreate,
+          ]),
+          ProductionJob,
           '201',
         ),
       },

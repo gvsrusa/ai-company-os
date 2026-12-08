@@ -214,6 +214,50 @@ fn selection(obj: &Map<String, Value>, errors: &mut Vec<Value>) -> Vec<(String, 
     out
 }
 
+/// One selected message after its redactions (Cowork 19c reuses this selection contract).
+pub(crate) struct Selected {
+    pub id: String,
+    pub sequence: i32,
+    pub digest: String,
+    pub redactions: Value,
+    pub excerpt: String,
+}
+
+/// Cowork 19c: resolve `{messages: [{messageId, redactions}]}` of `session` under the caller's
+/// own access (06c's selection/redaction contract), in conversation order.
+pub(crate) async fn select_history(
+    tx: &mut Tx,
+    session: &str,
+    obj: &Map<String, Value>,
+) -> Result<Vec<Selected>, Problem> {
+    let mut errors = vec![];
+    input::check_keys(obj, &["messages"], &mut errors);
+    let selected = selection(obj, &mut errors);
+    if !errors.is_empty() {
+        return Err(input::invalid(errors));
+    }
+    let ids: Vec<String> = selected.iter().map(|(id, _)| id.clone()).collect();
+    let found = messages(tx, session, &ids).await?;
+    let mut out = vec![];
+    for (i, (m, (_, ranges))) in found.into_iter().zip(selected).enumerate() {
+        match package::redact(&m.body, &ranges) {
+            Ok(excerpt) => out.push(Selected {
+                id: m.id,
+                sequence: m.sequence,
+                digest: m.digest,
+                redactions: package::ranges_json(&ranges),
+                excerpt,
+            }),
+            Err(why) => errors.push(issue(&format!("messages.{i}.redactions"), why)),
+        }
+    }
+    if !errors.is_empty() {
+        return Err(input::invalid(errors));
+    }
+    out.sort_by_key(|s| s.sequence);
+    Ok(out)
+}
+
 fn parse(raw: &str) -> Result<Value, Problem> {
     serde_json::from_str(raw).map_err(|_| Problem::Internal)
 }
