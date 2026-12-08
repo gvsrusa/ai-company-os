@@ -187,6 +187,9 @@ export default async function Skills({
     <>
       {importer}
       <IntakeDialog tenantId={tenantId} company={company} />
+      <Link href={`/t/${tenantId}/c/${companyId}/agents/skills/chat-drafts`}>
+        Drafts from conversations
+      </Link>
     </>
   ) : undefined;
   const listError = !cat && (

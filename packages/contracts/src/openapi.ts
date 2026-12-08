@@ -194,6 +194,16 @@ import {
   SkillVersionFileQuery,
 } from './skill-intake.js';
 import {
+  SkillChatDraft,
+  SkillChatDraftCreate,
+  SkillChatDraftEdit,
+  SkillChatDraftList,
+  SkillChatDraftPreview,
+  SkillChatDraftSelection,
+  SkillChatDraftSubmission,
+  SkillChatDraftSubmit,
+} from './skill-chat-drafts.js';
+import {
   ModelRouteVerificationList,
   ModelRouteVerificationRequest,
   ModelRouteVerificationResult,
@@ -1041,6 +1051,13 @@ export const API_ROUTES = [
   ['post', '/v1/companies/:companyId/skill-revocation-previews'],
   ['post', '/v1/companies/:companyId/skill-revocation-batches'],
   ['get', '/v1/plan-drafts/:draftId/skills'],
+  // Cowork 06c (ADR-0223): draft or revise a skill from selected conversation history.
+  ['post', '/v1/cowork-sessions/:sessionId/skill-drafts/preview'],
+  ['post', '/v1/cowork-sessions/:sessionId/skill-drafts'],
+  ['get', '/v1/companies/:companyId/skill-drafts'],
+  ['get', '/v1/companies/:companyId/skill-drafts/:draftId'],
+  ['patch', '/v1/companies/:companyId/skill-drafts/:draftId'],
+  ['post', '/v1/companies/:companyId/skill-drafts/:draftId/submit'],
   // Cowork 25 (ADR-0234): read-only public skill registry search, versions and import.
   ['get', '/v1/companies/:companyId/skill-registry/search'],
   ['get', '/v1/companies/:companyId/skill-registry/versions'],
@@ -4528,6 +4545,78 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/plan-drafts/{draftId}/skills': {
         get: tenantGet({ draftId: Uuid }, PlanDraftSkillReceipt),
+      },
+      // Cowork 06c (ADR-0223): draft or revise a skill from selected conversation history.
+      '/v1/cowork-sessions/{sessionId}/skill-drafts/preview': {
+        post: op({
+          requestParams: { path: z.object({ sessionId: Uuid }), header: tenantHeader },
+          requestBody: json(SkillChatDraftSelection),
+          responses: {
+            '200': {
+              description: 'Each passage before and after redaction and the seeded files',
+              ...json(SkillChatDraftPreview),
+            },
+            ...errors,
+            '413': problem('The seeded files would exceed a package ceiling'),
+          },
+        }),
+      },
+      '/v1/cowork-sessions/{sessionId}/skill-drafts': {
+        post: op({
+          requestParams: {
+            path: z.object({ sessionId: Uuid }),
+            header: tenantHeader.extend({ 'idempotency-key': z.string().min(8).max(128) }),
+          },
+          requestBody: json(SkillChatDraftCreate),
+          responses: {
+            '201': { description: 'The private draft', ...json(SkillChatDraft) },
+            ...errors,
+            '412': problem('The selection changed since it was previewed; nothing saved'),
+            '413': problem('The seeded files would exceed a package ceiling'),
+            '422': problem('Idempotency key reused with different body'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/skill-drafts': {
+        get: tenantGet({ companyId: Uuid }, SkillChatDraftList),
+      },
+      '/v1/companies/{companyId}/skill-drafts/{draftId}': {
+        get: tenantGet({ companyId: Uuid, draftId: Uuid }, SkillChatDraft),
+        patch: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid, draftId: Uuid }),
+            header: tenantHeader,
+          },
+          requestBody: json(SkillChatDraftEdit),
+          responses: {
+            '200': { description: 'The edited draft', ...json(SkillChatDraft) },
+            ...errors,
+            '409': problem('The draft was submitted; its package is frozen'),
+            '412': problem('The draft changed since it was opened; nothing saved'),
+            '413': problem('The files exceed a package ceiling'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/skill-drafts/{draftId}/submit': {
+        post: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid, draftId: Uuid }),
+            header: tenantHeader.extend({ 'idempotency-key': z.string().min(8).max(128) }),
+          },
+          requestBody: json(SkillChatDraftSubmit),
+          responses: {
+            '201': {
+              description: 'An unapproved company skill version; approval is a separate action',
+              ...json(SkillChatDraftSubmission),
+            },
+            ...errors,
+            '409': problem(
+              'Already submitted, not the reviewed digest, a source unavailable, taken',
+            ),
+            '412': problem('The draft or the installed version changed; nothing submitted'),
+            '422': problem('Idempotency key reused with different body'),
+          },
+        }),
       },
       // Cowork 25 (ADR-0234): read-only public skill registry search, versions and import.
       '/v1/companies/{companyId}/skill-registry/search': {

@@ -184,9 +184,16 @@ export default async function CoworkSessionPage({
               </>
             }
             actions={
-              <Link href={`${cowork}`} prefetch={false}>
-                Draft a plan in the Cowork composer
-              </Link>
+              <>
+                <Link href={`${cowork}`} prefetch={false}>
+                  Draft a plan in the Cowork composer
+                </Link>
+                {canWrite && (
+                  <Link href={`${base}/skill-draft?session=${encodeURIComponent(sessionId)}`}>
+                    Draft a skill from these messages
+                  </Link>
+                )}
+              </>
             }
           />
           <Strip
