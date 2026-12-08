@@ -84,7 +84,7 @@ test('search finds an old message, Back keeps results, a reviewed group archives
   const base = `/t/${tenant}/c/${company}/cowork/sessions`;
   await page.goto(base);
   await page.getByLabel('Words to find').fill('tariff');
-  await page.getByRole('button', { name: 'Search' }).click();
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
   const hits = page.getByRole('list', { name: 'Matching messages' });
   await expect(hits.getByRole('link')).toHaveCount(2);
   expect(
@@ -103,6 +103,8 @@ test('search finds an old message, Back keeps results, a reviewed group archives
   // Pins are the viewer's own and survive reload.
   await page.goto(base);
   await page.getByRole('button', { name: 'Pin Market sizing' }).click();
+  // Reload only once the pin is recorded, or the reload races the server action.
+  await expect(page.getByRole('button', { name: 'Unpin Market sizing' })).toBeVisible();
   await page.reload();
   await expect(page.getByRole('list', { name: /Pinned sessions/ })).toContainText('Market sizing');
 

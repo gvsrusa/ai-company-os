@@ -165,6 +165,8 @@ test('manage a key group, discover models and make one rotating call', async ({ 
   await expect(
     page.getByText(/#1 vault:KEY_BAD: Invalid credential; #2 vault:KEY_GOOD: Answered/),
   ).toBeVisible();
+  // Axe below must see the page, not the dialog's closing overlay fading over it.
+  await expect(dialog).toBeHidden();
   expect(seen.slice(before).map((s) => s.auth)).toEqual([BAD, GOOD]);
 
   // No secret value is ever rendered.

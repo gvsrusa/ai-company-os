@@ -87,7 +87,7 @@ test('an owner sees the channel setup and hands off to another device', async ({
   // Used once: the same link is refused and grants nothing.
   await page.goto(url.pathname);
   await page.getByRole('button', { name: 'Continue' }).click();
-  await expect(page.getByRole('alert')).toContainText('already used');
+  await expect(page.locator('#main').getByRole('alert')).toContainText('already used');
 
   // A draft id that is not this person's is not found.
   const res = await page.goto(

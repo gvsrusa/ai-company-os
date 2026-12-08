@@ -84,7 +84,13 @@ test('Cowork skill intake: upload, inspect, install selected, used-by and batch 
 
   await expect(page.getByRole('heading', { name: 'Uploaded packages', level: 1 })).toBeVisible();
   await expect(page.getByText('1 of 2 accepted', { exact: false })).toBeVisible();
-  await expect(page.getByText(/Program or executable — deploy\/run\.sh/)).toBeVisible();
+  // Findings name the path inside their package, listed under that package.
+  await expect(
+    page
+      .getByRole('listitem')
+      .filter({ has: page.getByRole('link', { name: 'deploy', exact: true }) })
+      .getByText(/Program or executable — run\.sh:/),
+  ).toBeVisible();
 
   await page.getByRole('link', { name: 'Release Notes' }).first().click();
   const browser = page.getByRole('region', { name: /Files of Release Notes/ });
@@ -118,6 +124,8 @@ test('Cowork skill intake: upload, inspect, install selected, used-by and batch 
   await page.getByLabel('Reason').fill('Superseded');
   await page.getByRole('button', { name: 'Revoke 1 version' }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Revoke' }).click();
+  // A recorded revocation redirects off the review; leaving earlier would race the action.
+  await expect(page.getByRole('heading', { name: 'Review the revocation' })).toBeHidden();
   await page.goto(`${base}?skill=release-notes`);
   await expect(page.getByText(/Revoked · revision 2/)).toBeVisible();
 });

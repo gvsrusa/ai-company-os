@@ -153,7 +153,7 @@ test('Web sources: external link always, isolated session only where the deploym
   await signIn(page);
   await page.goto(`/t/${tenant}/run/${runId}`);
   const sources = page.getByRole('region', { name: /Web sources/ });
-  await expect(sources.getByText('Row security policies')).toBeVisible();
+  await expect(sources.getByText('Row security policies', { exact: true })).toBeVisible();
   const external = sources.getByRole('link', { name: /ddl-rowsecurity\.html/ });
   await expect(external).toHaveAttribute('target', '_blank');
   await expect(external).toHaveAttribute('rel', /noopener/);

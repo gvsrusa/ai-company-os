@@ -100,7 +100,8 @@ test.beforeAll(async () => {
     ]),
   );
   worker = spawn(
-    serverEnv.AICOS_PRIVATE_WORKER_BIN ?? resolve('target/debug/aicos-private-worker'),
+    // The binary `pnpm build` installs (as tests/e2e/private-worker.ts uses), not a stale debug one.
+    serverEnv.AICOS_PRIVATE_WORKER_BIN ?? resolve('apps/worker/dist/aicos-private-worker'),
     [],
     {
       env: {
@@ -190,17 +191,19 @@ test('member explores two roots, sends and saves a file, stages a copy', async (
   await expect(page.getByRole('region', { name: 'Find by name' })).toContainText('glossary.md');
 
   const send = page.getByRole('region', { name: 'Send files' });
-  await send.getByLabel('Folder').selectOption({ label: 'Customer docs' });
+  await send.getByLabel('Folder', { exact: true }).selectOption({ label: 'Customer docs' });
   await send.getByLabel('Save them into the folder after review').check();
   await send.getByLabel('Destination folder inside it').fill('inbox');
   await send.getByLabel('Files').setInputFiles(join(dir, 'upload.txt'));
   await send.getByRole('button', { name: 'Send files' }).click();
   await send.getByRole('link', { name: 'Open the sent files' }).click();
+  // The link is a client navigation: reloading before it lands would reload this page.
+  await expect(page).toHaveURL(/folders\/intakes\/[0-9a-f-]{36}$/);
   await expect
     .poll(
       async () => {
         await page.reload();
-        return page.getByRole('region', { name: 'Files' }).innerText();
+        return page.getByRole('region', { name: /^Files\b/ }).innerText();
       },
       { timeout: 30_000 },
     )
