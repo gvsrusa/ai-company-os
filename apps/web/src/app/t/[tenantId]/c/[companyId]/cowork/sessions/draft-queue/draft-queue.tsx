@@ -9,6 +9,7 @@ import {
   type DraftQueueCreate,
   type InterjectionTarget,
   type QueuedDraft,
+  type QueuedDraftResult,
   type TurnActions,
   type TurnPreview,
 } from '@aicos/contracts';
@@ -86,6 +87,15 @@ export function DraftQueuePane({
     document.getElementById(focusAfter.current)?.focus();
     focusAfter.current = null;
   }, [queue]);
+
+  /** Show a written draft at once, at its new revision: the next action on it must not wait for
+   *  the server refresh, or it would send the old revision and be refused as stale. */
+  const applyDraft = (r: QueuedDraftResult) =>
+    setQueue((q) => ({
+      ...q,
+      revision: r.queueRevision,
+      items: q.items.map((x) => (x.id === r.draft.id ? r.draft : x)),
+    }));
 
   const unsent = queue.items.filter(isUnsent);
   const sent = queue.items.filter((d) => !isUnsent(d));
@@ -183,35 +193,44 @@ export function DraftQueuePane({
       setReview({ draft: d.id, preview: r.data });
       return;
     }
-    await act(d.deliveryMode === 'interject' ? 'Sent to the turn.' : 'Sent as a message.', () =>
-      submitDraftAction(tenantId, companyId, sessionId, d.id, {
-        expectedRevision: d.revision,
-        ...(d.deliveryMode === 'queue' ? { sessionRevision: queue.sessionRevision } : {}),
-      }),
+    await act(
+      d.deliveryMode === 'interject' ? 'Sent to the turn.' : 'Sent as a message.',
+      () =>
+        submitDraftAction(tenantId, companyId, sessionId, d.id, {
+          expectedRevision: d.revision,
+          ...(d.deliveryMode === 'queue' ? { sessionRevision: queue.sessionRevision } : {}),
+        }),
+      applyDraft,
     );
   }
 
   async function confirm(d: QueuedDraft, p: TurnPreview) {
-    const ok = await act('Started as a run.', () =>
-      submitDraftAction(tenantId, companyId, sessionId, d.id, {
-        expectedRevision: d.revision,
-        sessionRevision: p.sessionRevision,
-        effectDigest: p.effectDigest,
-      }),
+    const ok = await act(
+      'Started as a run.',
+      () =>
+        submitDraftAction(tenantId, companyId, sessionId, d.id, {
+          expectedRevision: d.revision,
+          sessionRevision: p.sessionRevision,
+          effectDigest: p.effectDigest,
+        }),
+      applyDraft,
     );
     if (ok) setReview(null);
   }
 
   const retarget = (d: QueuedDraft, t: InterjectionTarget | null) =>
-    act(t ? 'Retargeted.' : 'Now queued as an ordinary message.', () =>
-      editDraftAction(
-        tenantId,
-        companyId,
-        sessionId,
-        d.id,
-        d.revision,
-        t ? { target: t.identity } : { deliveryMode: 'queue', target: null },
-      ),
+    act(
+      t ? 'Retargeted.' : 'Now queued as an ordinary message.',
+      () =>
+        editDraftAction(
+          tenantId,
+          companyId,
+          sessionId,
+          d.id,
+          d.revision,
+          t ? { target: t.identity } : { deliveryMode: 'queue', target: null },
+        ),
+      applyDraft,
     );
 
   const where = (d: QueuedDraft) => {
@@ -339,17 +358,18 @@ export function DraftQueuePane({
                             disabled={busy || !editText.trim()}
                             onClick={async () => {
                               if (
-                                await act('Draft saved.', () =>
-                                  editDraftAction(
-                                    tenantId,
-                                    companyId,
-                                    sessionId,
-                                    d.id,
-                                    d.revision,
-                                    {
-                                      body: editText,
-                                    },
-                                  ),
+                                await act(
+                                  'Draft saved.',
+                                  () =>
+                                    editDraftAction(
+                                      tenantId,
+                                      companyId,
+                                      sessionId,
+                                      d.id,
+                                      d.revision,
+                                      { body: editText },
+                                    ),
+                                  applyDraft,
                                 )
                               )
                                 setEditing(null);

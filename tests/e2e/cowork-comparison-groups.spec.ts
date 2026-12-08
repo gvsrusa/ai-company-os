@@ -252,6 +252,8 @@ test('Compare attempts: preview, start two, open evidence, select one, confirm p
   const pub = page.getByRole('alertdialog');
   await expect(pub.getByText(/Round totals to cents/)).toBeVisible();
   await pub.getByRole('button', { name: 'Cancel' }).click();
+  // The dialog fades out; wait until it has closed before measuring the page.
+  await expect(pub).toBeHidden();
 
   for (const width of [375, 768, 1440]) {
     await page.setViewportSize({ width, height: 900 });
