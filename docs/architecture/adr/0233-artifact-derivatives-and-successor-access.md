@@ -145,3 +145,57 @@ as successor**. Source: docs/design/cowork/BATCH4.md §22c.
    to its documents and revisions; every historical read is subject to the reader's current
    access to the source. Durable workbench tabs, split view, snapshots and dirty-close recovery
    belong to 22d; the editor keeps unsaved buffers only in the open page.
+
+## Addendum (22d, 2026-12-08): pinned workbench tabs, recoverable drafts and snapshots
+
+Migration 0227, api `artifact_workbench`, contracts `artifact-workbench.ts`, web criterion reader ›
+**Workbench**. Source: docs/design/cowork/BATCH5.md §22d.
+
+1. **A personal layout per project.** `artifact_workbenches` holds one layout per (tenant,
+   project, person) with a layout revision, split mode (`single`/`split`) and the active tab of
+   each pane. `GET /v1/projects/{projectId}/artifact-workbench` returns it (ETag: the revision);
+   `PUT` (`task.write`, like every workbench mutation; an auditor only reads) replaces it under
+   `If-Match` (`"0"` before the first save). A stale revision changes
+   nothing and is 412 `artifact_workbench_layout_changed` with the current layout. Every row is
+   personal: RLS on tenant, active membership **and** `auth.current_user_id()`, so another person
+   (or the same browser after an account switch) sees only their own workbench.
+2. **Tabs are addressed by their own ID.** A tab (at most 12) keeps for life the full 22a
+   selection (task, position, criterion text, task version or transition, evidence) and the
+   source identity it resolved to when opened (kind, artifact, run-file sequence, digest), so two
+   tabs of the same file name at distinct revisions are distinct. A new tab's task must be in the
+   workbench's project (composite tenant/company/project/task FK; another project is
+   `artifact_workbench_tab_unavailable`) and its evidence readable now. Every read re-runs
+   `locate` (22b `source::authorize` + 22c editable check); a selection that now resolves to other
+   bytes is `stale`, one the caller can no longer read is `inaccessible` and withholds its source and
+   draft. Nothing is served from the stored identity.
+3. **Drafts and dirty close.** `PUT …/tabs/{tabId}/draft` (`task.write`, editable tabs only)
+   stores one bounded draft (≤256 KiB UTF-8, no NUL) with its base revision and digest (re-read
+   and re-hashed now), the head seen and its own digest; `DELETE` is **Discard draft**. A layout
+   update that closes a tab holding a draft without naming it in `discardDrafts` is 409
+   `artifact_workbench_draft_pending` and changes nothing, so the client offers **Save**,
+   **Discard draft** or **Cancel close**. Save is the 22c save; its stale result returns the
+   current head and the client keeps the draft.
+4. **Snapshots are references.** `POST …/snapshots` names one revision of a tab (0 = the reviewed
+   source, else a 0219 successor) after re-reading and re-hashing it; no bytes are copied. Read,
+   compare (`…/compare`, against the current head, ETag: the head) and restore each re-resolve the
+   stored selection and identity and re-hash the revision.
+5. **Restore through the 22c save path.** `POST …/snapshots/{id}/restore` needs `task.write`,
+   `If-Match: "<head>"` (the head the person compared against), an `Idempotency-Key` and
+   `snapshotSha256` (the bytes compared). It calls the shared `artifact_edits::commit` (key lock,
+   receipt, document lock, head compare-and-swap, successor insert), so an intervening save or
+   restore is 412 `artifact_edit_head_changed` with the current head and requires a fresh
+   comparison. Bytes equal to the checked head are reported `unchanged` without a successor. The
+   content-free receipt (`artifact_workbench_restores`) binds the snapshot, historical revision and
+   digest, checked head and digest, outcome and new successor (FK, and `successor = head + 1`),
+   with the key and request digest; a lost reply replays it, a reused key is
+   `idempotency_key_reuse`. Restore never changes the reviewed bytes, evidence, receipts or
+   acceptance.
+6. **Retention.** Tabs, drafts and snapshots cascade from the source artifact (and snapshots of a
+   successor from its 0219 revision); a purged source therefore leaves no draft or snapshot, and an
+   old snapshot URL is 404. Because every use re-resolves and re-hashes, a restored backup that
+   still holds rows for a deleted source serves nothing from them. Owner-run
+   `artifact_workbench_purge(tenant)` deletes drafts untouched for 30 days, layouts unused for 30
+   days and restore receipts after 90 days.
+7. **Not offered.** No private-root publication, export or sharing of a workbench, draft or
+   snapshot; publication of a successor stays a separate reviewed 10 action. Office formats stay
+   out until 23a's independent validation.

@@ -10,6 +10,7 @@
 //! write sees the document read-only. Every revision's bytes are re-hashed before they are served.
 //! Saving ([`save`]) never publishes, cites, accepts or changes the reviewed bytes.
 mod save;
+pub(super) use save::{Commit, commit, head_changed};
 
 use super::artifact_derivatives::{
     inert,
@@ -96,7 +97,7 @@ macro_rules! revision_columns {
 }
 pub(super) use revision_columns;
 
-fn revision_entry(r: &sqlx::postgres::PgRow) -> Result<Value, sqlx::Error> {
+pub(super) fn revision_entry(r: &sqlx::postgres::PgRow) -> Result<Value, sqlx::Error> {
     Ok(json!({"revision":r.try_get::<i32,_>(0)?,"kind":"successor",
         "parentRevision":r.try_get::<i32,_>(1)?,"baseSha256":r.try_get::<String,_>(2)?,
         "sha256":r.try_get::<String,_>(3)?,"bytes":r.try_get::<i32,_>(4)?,
@@ -211,7 +212,11 @@ pub(super) async fn locate(
 }
 
 /// Revision `n` of an opened document (0 is the source), its bytes re-hashed against its digest.
-async fn content(ctx: &mut TenantScope, e: &Editable, n: i64) -> Result<(Value, String), Problem> {
+pub(super) async fn content(
+    ctx: &mut TenantScope,
+    e: &Editable,
+    n: i64,
+) -> Result<(Value, String), Problem> {
     if n == 0 {
         return Ok((source_entry(&e.rev, e.text.len()), e.text.clone()));
     }

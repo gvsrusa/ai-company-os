@@ -1323,6 +1323,7 @@ export default async function TaskRecord({
                         criterion={d.task.acceptanceCriteria[readerPos] ?? ''}
                         evidenceId={readerEv}
                         derivativePage={derivativePage}
+                        projectId={d.task.projectId}
                         choices={citable.map((e) => ({
                           id: e.id,
                           evidenceType: e.evidenceType,
@@ -1525,6 +1526,7 @@ export default async function TaskRecord({
                             criterion={d.acceptance.acceptanceCriteria[readerPos] ?? ''}
                             evidenceId={readerEv}
                             derivativePage={derivativePage}
+                            projectId={d.task.projectId}
                             choices={d.acceptance.evidence
                               .filter((e) =>
                                 d.acceptance?.criterionAssessments
