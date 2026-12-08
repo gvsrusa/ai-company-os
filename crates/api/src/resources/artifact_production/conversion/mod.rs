@@ -24,6 +24,7 @@ pub(in crate::resources) mod validator;
 use super::super::artifact_derivatives::source::{SourceRevision, authorize, digest, read_bytes};
 use super::super::tasks::criterion_evidence::Selection;
 use super::request::{CriterionRef, InputRef, LOCATION, LimitsIn, limits_json, limits_of, unavailable};
+#[cfg(test)]
 pub(in crate::resources) const DEFAULT_LIMITS: Limits = super::request::DEFAULT_LIMITS;
 pub(in crate::resources) use super::spreadsheet::Limits;
 use super::*;
@@ -1043,17 +1044,28 @@ struct ReceiptHead {
     reader: ReaderIn,
 }
 
-/// Whether a receipt body is a conversion receipt (it names an `operation`).
+/// Whether a receipt body may be a conversion receipt (it names one of its operations).
 pub(super) fn claims_receipt(obj: &serde_json::Map<String, Value>) -> bool {
-    obj.contains_key("operation")
+    matches!(obj.get("operation").and_then(Value::as_str), Some("compare_pages" | "edit_reopen"))
 }
 
 /// Record what an independent reader showed for the delivered output; the API compares it with
-/// the pinned source and the delivered bytes.
-pub(super) async fn receipt(app: &App, headers: &HeaderMap, key: &str, job: &str, obj: serde_json::Map<String, Value>) -> Result<Response, Problem> {
+/// the pinned source and the delivered bytes. `None` when `job` is not a conversion job (another
+/// format's receipt handler answers).
+pub(super) async fn receipt(app: &App, headers: &HeaderMap, key: &str, job: &str, obj: serde_json::Map<String, Value>) -> Result<Option<Response>, Problem> {
     let mut ctx = scope(app, headers, None, "task.review").await?;
     let task = uuid_param("taskId", key)?;
     let job = uuid_param("jobId", job)?;
+    let format: Option<String> =
+        sqlx::query_scalar("SELECT format FROM artifact_production_jobs WHERE tenant_id=$1::text::uuid AND id=$2::text::uuid AND task_id=$3::text::uuid")
+            .bind(&ctx.tenant)
+            .bind(&job)
+            .bind(&task)
+            .fetch_optional(&mut *ctx.tx)
+            .await?;
+    if format.as_deref() != Some("conversion") {
+        return Ok(None);
+    }
     let bad = |e: serde_json::Error| Problem::InvalidInput("Request validation failed", json!([issue("(body)", &e.to_string())]));
     let mut head_obj = obj.clone();
     let op_obj: serde_json::Map<String, Value> =
@@ -1105,14 +1117,6 @@ pub(super) async fn receipt(app: &App, headers: &HeaderMap, key: &str, job: &str
     .fetch_optional(&mut *ctx.tx)
     .await?;
     let Some((company, output, sha, spec_json, delivered)) = found else {
-        let exists: Option<String> =
-            sqlx::query_scalar("SELECT format FROM artifact_production_jobs WHERE tenant_id=$1::text::uuid AND id=$2::text::uuid AND task_id=$3::text::uuid")
-                .bind(&ctx.tenant)
-                .bind(&job)
-                .bind(&task)
-                .fetch_optional(&mut *ctx.tx)
-                .await?;
-        exists.ok_or(Problem::Missing)?;
         return Err(Problem::CodedConflict(
             "artifact_production_inactive",
             "This job delivered no converted file, so there is nothing for a reader to open.".into(),
@@ -1186,7 +1190,7 @@ pub(super) async fn receipt(app: &App, headers: &HeaderMap, key: &str, job: &str
     .await?;
     let dto = super::job_dto(&mut ctx, &task, &job).await?;
     ctx.tx.commit().await?;
-    Ok((axum::http::StatusCode::CREATED, super::HEADERS, Entity(dto)).into_response())
+    Ok(Some((axum::http::StatusCode::CREATED, super::HEADERS, Entity(dto)).into_response()))
 }
 
 #[cfg(test)]

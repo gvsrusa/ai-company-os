@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
-import { signEnvelope } from '@aicos/agent-runtime';
+// Playwright does not resolve workspace packages from tests/; use the built package directly.
+import { signEnvelope } from '../../packages/agent-runtime/dist/index.js';
 import { apiOrigin as API, atApp } from './origins.js';
 import { OIDC } from '../support/env.js';
 

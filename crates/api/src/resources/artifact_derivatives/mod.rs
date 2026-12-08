@@ -7,11 +7,18 @@
 //! (tenant, company, project), its renderer build and profile. The source digest is recomputed
 //! before the render and by the renderer; each page's digest is recomputed before it is served.
 //!
-//! Only the inert profile ([`inert`]) runs: it validates bytes and produces inert text, table and
-//! PNG pages in process, without converters, processes or network. Formats that need a converter
-//! are refused as `not_qualified` until an isolated worker is qualified for them.
+//! The inert profile ([`inert`]) validates bytes and produces inert text, table and PNG pages in
+//! process, without converters, processes or network. Formats that need a converter are refused as
+//! `not_qualified` until an isolated worker is qualified for them.
+//!
+//! Cowork 22e adds qualified viewer profiles ([`viewers`]: math, Mermaid, WaveDrom) and the HTML
+//! excerpt profile ([`html_excerpt`]) under `profiles/{profile}`. Each is its own renderer build and
+//! profile key, so it is deduplicated, retired and disposed exactly like the inert profile; each
+//! produces bounded JSON pages of an inert model (never markup or script), computed in process.
+pub(in crate::resources) mod html_excerpt;
 pub(in crate::resources) mod inert;
 pub(in crate::resources) mod source;
+pub(in crate::resources) mod viewers;
 
 use super::tasks::criterion_evidence::{Selection, parse};
 use super::*;
@@ -36,7 +43,30 @@ pub fn router() -> axum::Router<App> {
             "/v1/tasks/{task_id}/artifact-derivatives/pages/{page}/image",
             get(image),
         )
+        .route(
+            "/v1/tasks/{task_id}/artifact-derivatives/profiles/{profile}",
+            get(viewers::status).post(viewers::render),
+        )
+        .route(
+            "/v1/tasks/{task_id}/artifact-derivatives/profiles/{profile}/pages/{page}",
+            get(viewers::page),
+        )
+        .merge(html_excerpt::router())
 }
+
+/// One renderer: its build and profile keys (with the source revision, the dedup and retirement
+/// identity of a derivative) and the in-process function that derives pages from source bytes.
+pub(super) struct Profile {
+    pub(super) build: &'static str,
+    pub(super) profile: &'static str,
+    pub(super) derive: fn(&str, Option<&str>, &[u8]) -> inert::Derivation,
+}
+
+const INERT: Profile = Profile {
+    build: inert::BUILD,
+    profile: inert::PROFILE,
+    derive: inert::derive,
+};
 
 const HEADERS: [(header::HeaderName, &str); 2] = [
     (header::CACHE_CONTROL, "no-store"),
@@ -68,6 +98,7 @@ async fn current(
     ctx: &mut TenantScope,
     s: &Sourced,
     rev: &SourceRevision,
+    p: &Profile,
 ) -> Result<Option<Row>, Problem> {
     let row = sqlx::query(
         "SELECT id::text,company_id::text,job_state,
@@ -88,8 +119,8 @@ async fn current(
     .bind(&rev.artifact)
     .bind(rev.seq.unwrap_or(-1))
     .bind(&rev.sha256)
-    .bind(inert::BUILD)
-    .bind(inert::PROFILE)
+    .bind(p.build)
+    .bind(p.profile)
     .bind(RETENTION_DAYS)
     .fetch_optional(&mut *ctx.tx)
     .await?;
@@ -141,13 +172,18 @@ async fn dispose(ctx: &mut TenantScope, row: &Row, reason: &str) -> Result<(), P
 }
 
 /// Render the source with the inert profile and store the result (deduplicated).
-async fn store(ctx: &mut TenantScope, s: &Sourced, rev: &SourceRevision) -> Result<bool, Problem> {
+async fn store(
+    ctx: &mut TenantScope,
+    s: &Sourced,
+    rev: &SourceRevision,
+    p: &Profile,
+) -> Result<bool, Problem> {
     // The renderer recomputes the digest of the bytes it reads.
     let Some(bytes) = read_bytes(ctx, rev).await? else {
         return Ok(false);
     };
     let (outcome, reason, format, pages, truncated, fidelity) =
-        match inert::derive(&rev.mime, rev.path.as_deref(), &bytes) {
+        match (p.derive)(&rev.mime, rev.path.as_deref(), &bytes) {
             inert::Derivation::Available {
                 format,
                 pages,
@@ -191,8 +227,8 @@ async fn store(ctx: &mut TenantScope, s: &Sourced, rev: &SourceRevision) -> Resu
     .bind(&rev.path)
     .bind(&rev.sha256)
     .bind(&rev.mime)
-    .bind(inert::BUILD)
-    .bind(inert::PROFILE)
+    .bind(p.build)
+    .bind(p.profile)
     .bind(outcome)
     .bind(reason)
     .bind(format)
@@ -237,6 +273,7 @@ async fn locate(
     task: &str,
     sel: &Selection,
     render: bool,
+    p: &Profile,
 ) -> Result<Value, Problem> {
     let s = authorize(ctx, task, sel).await?;
     let mut dto = json!({"state":"not_requested","reason":null,"context":s.context,"source":null,
@@ -255,10 +292,10 @@ async fn locate(
     let retired: Option<String> = sqlx::query_scalar(
         "SELECT reason FROM artifact_renderer_retirements WHERE renderer_build=$1",
     )
-    .bind(inert::BUILD)
+    .bind(p.build)
     .fetch_optional(&mut *ctx.tx)
     .await?;
-    let mut row = current(ctx, &s, &rev).await?;
+    let mut row = current(ctx, &s, &rev, p).await?;
     let mut expired = false;
     if let Some(r) = row.take() {
         if retired.is_some() {
@@ -282,11 +319,11 @@ async fn locate(
             dto["state"] = json!(if expired { "expired" } else { "not_requested" });
             return Ok(dto);
         }
-        if !store(ctx, &s, &rev).await? {
+        if !store(ctx, &s, &rev, p).await? {
             dto["state"] = json!("mismatched");
             return Ok(dto);
         }
-        row = current(ctx, &s, &rev).await?;
+        row = current(ctx, &s, &rev, p).await?;
     }
     let r = row.ok_or(Problem::Internal)?;
     // Use extends an unpinned derivative's retention; a receipt citation pins it.
@@ -336,7 +373,7 @@ async fn locate(
         r.reason.as_deref()
     });
     dto["derivativeId"] = json!(r.id);
-    dto["renderer"] = json!({"build":inert::BUILD,"profile":inert::PROFILE});
+    dto["renderer"] = json!({"build":p.build,"profile":p.profile});
     dto["format"] = json!(r.format);
     dto["jobState"] = json!(r.job_state);
     dto["outputSha256"] = json!(r.output);
@@ -361,7 +398,7 @@ async fn status(
         let mut ctx = scope(&app, &headers, None, "project.read").await?;
         let key = uuid_param("taskId", &key)?;
         let sel = parse(raw.as_deref().unwrap_or(""), false)?;
-        let dto = locate(&mut ctx, &key, &sel, false).await?;
+        let dto = locate(&mut ctx, &key, &sel, false, &INERT).await?;
         ctx.tx.commit().await?;
         Ok::<_, Problem>((HEADERS, Entity(dto)).into_response())
     }
@@ -382,7 +419,7 @@ async fn render(
         let mut ctx = scope(&app, &headers, None, "task.review").await?;
         let key = uuid_param("taskId", &key)?;
         let sel = parse(raw.as_deref().unwrap_or(""), false)?;
-        let dto = locate(&mut ctx, &key, &sel, true).await?;
+        let dto = locate(&mut ctx, &key, &sel, true, &INERT).await?;
         ctx.tx.commit().await?;
         Ok::<_, Problem>((HEADERS, Entity(dto)).into_response())
     }
@@ -390,13 +427,15 @@ async fn render(
     result.unwrap_or_else(|e| e.response(&id))
 }
 
-/// The page `n` of an available derivative, bound to the digest the manifest showed, read again.
-async fn page_bytes(
+/// The stored bytes of page `n` of an available derivative of profile `p`, bound to the digest the
+/// manifest showed and hashed again, with the page's manifest entry and the derivative ID.
+async fn stored_page(
     ctx: &mut TenantScope,
     key: &str,
     n: &str,
     sel: &Selection,
-) -> Result<(Value, Vec<u8>), Problem> {
+    p: &Profile,
+) -> Result<(Value, Vec<u8>, String, i32), Problem> {
     let n: i32 = n
         .parse()
         .ok()
@@ -410,7 +449,7 @@ async fn page_bytes(
                 )]),
             )
         })?;
-    let dto = locate(ctx, key, sel, false).await?;
+    let dto = locate(ctx, key, sel, false, p).await?;
     if dto["state"] != "available" {
         return Err(Problem::Missing);
     }
@@ -434,7 +473,22 @@ async fn page_bytes(
     if Some(digest(&bytes).as_str()) != sel.sha.as_deref() {
         return Err(Problem::Missing);
     }
-    let mut out = json!({"derivativeId":dto["derivativeId"],"page":n,"kind":summary["kind"],
+    let id = dto["derivativeId"]
+        .as_str()
+        .ok_or(Problem::Internal)?
+        .to_owned();
+    Ok((summary, bytes, id, n))
+}
+
+/// The page `n` of an available inert derivative, bound to the digest the manifest showed.
+async fn page_bytes(
+    ctx: &mut TenantScope,
+    key: &str,
+    n: &str,
+    sel: &Selection,
+) -> Result<(Value, Vec<u8>), Problem> {
+    let (summary, bytes, id, n) = stored_page(ctx, key, n, sel, &INERT).await?;
+    let mut out = json!({"derivativeId":id,"page":n,"kind":summary["kind"],
         "mime":summary["mime"],"sha256":summary["sha256"],"truncated":summary["truncated"],
         "text":null,"table":null,"image":null});
     match summary["kind"].as_str() {

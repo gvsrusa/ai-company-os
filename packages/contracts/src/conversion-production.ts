@@ -297,12 +297,6 @@ export const ConversionProduction = ArtifactProduction.omit({
   })
   .strict();
 
-/** Any production job, discriminated by `format`. */
-export const AnyArtifactProduction = z.union([ArtifactProduction, ConversionProduction]);
-export const AnyArtifactProductionList = z
-  .object({ items: z.array(AnyArtifactProduction) })
-  .strict();
-
 /** Body of POST …/reader-receipts for a conversion output. */
 export const ConversionReaderReceiptCreate = z.discriminatedUnion('operation', [
   z

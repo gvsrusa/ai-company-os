@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { z } from 'zod';
 import {
-  AnyArtifactProductionList,
+  ProductionJobList,
   ConversionProduction,
   TaskEvidence,
 } from '@aicos/contracts';
@@ -75,7 +75,7 @@ describe('Markdown → PDF', () => {
     expect((await conversionPreview(w, w.alice, t.task.id, toPdf)).previewSha256).toBe(
       p.previewSha256,
     );
-    const list = AnyArtifactProductionList.parse(
+    const list = ProductionJobList.parse(
       (await w.alice.get(base(t.task.id), w.h).expect(200)).body,
     );
     expect(list.items).toHaveLength(0);
@@ -470,7 +470,7 @@ describe('losses, refusals and recovery', () => {
   });
 
   it('lists conversions beside other production formats', async () => {
-    const list = AnyArtifactProductionList.parse(
+    const list = ProductionJobList.parse(
       (await w.dave.get(base(t.task.id), w.h).expect(200)).body,
     );
     expect(list.items.length).toBeGreaterThan(3);

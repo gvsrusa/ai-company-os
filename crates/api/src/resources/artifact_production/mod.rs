@@ -9,6 +9,7 @@
 //! separately; a validated workbook is offered through the existing evidence review as task
 //! evidence. Reads of a job and its bytes go through the task, never the raw artifact route.
 pub(in crate::resources) mod conversion;
+pub(in crate::resources) mod image;
 pub(in crate::resources) mod request;
 pub(in crate::resources) mod run;
 pub(in crate::resources) mod spreadsheet;
@@ -42,6 +43,8 @@ pub fn router() -> axum::Router<App> {
             "/v1/tasks/{task_id}/artifact-productions/{job_id}/outputs/{role}",
             get(download),
         )
+        .route("/v1/tasks/{task_id}/artifact-productions/image-operations", get(image::operations))
+        .route("/v1/tasks/{task_id}/artifact-productions/{job_id}/outputs/{role}/{output_id}", get(image::download))
         .route(
             "/v1/tasks/{task_id}/artifact-productions/{job_id}/reader-receipts",
             post(receipt),
@@ -68,6 +71,9 @@ fn parse_json(s: &str) -> Result<Value, Problem> {
 
 /// The job as the API presents it (`ArtifactProduction`), read in the caller's transaction.
 pub(super) async fn job_dto(ctx: &mut TenantScope, task: &str, job: &str) -> Result<Value, Problem> {
+    if image::is_image_job(ctx, task, job).await? {
+        return image::job_dto(ctx, task, job).await;
+    }
     if let Some(dto) = conversion::job_dto(ctx, task, job).await? {
         return Ok(dto);
     }
@@ -252,6 +258,9 @@ async fn preview(
     req: Request,
 ) -> Response {
     let (headers, obj) = split(req);
+    if image::requested(&obj) {
+        return image::preview(app, id, key, headers, obj).await;
+    }
     let result = async {
         if let Some(o) = obj.as_ref().ok().filter(|o| conversion::claims(o)) {
             return conversion::preview(&app, &headers, &key, o.clone()).await;
@@ -298,6 +307,9 @@ async fn confirm(
     req: Request,
 ) -> Response {
     let (headers, obj) = split(req);
+    if image::requested(&obj) {
+        return image::confirm(app, id, key, headers, obj).await;
+    }
     let result = async {
         if let Some(o) = obj.as_ref().ok().filter(|o| conversion::claims(o)) {
             return conversion::confirm(&app, &headers, &key, o.clone()).await;
@@ -467,7 +479,11 @@ async fn retry(
     let result = async {
         let task = uuid_param("taskId", &key)?;
         let job = uuid_param("jobId", &job)?;
-        if !run::attempt(&app, &headers, &task, &job).await? {
+        let ran = match image::attempt_if_image(&app, &headers, &task, &job).await? {
+            Some(ran) => ran,
+            None => run::attempt(&app, &headers, &task, &job).await?,
+        };
+        if !ran {
             return Err(Problem::CodedConflict(
                 "artifact_production_inactive",
                 "This job is not waiting for a worker: it is producing under a live lease or has finished.".into(),
@@ -593,10 +609,17 @@ async fn receipt(
     req: Request,
 ) -> Response {
     let (headers, obj) = split(req);
-    let result = async {
-        if let Some(o) = obj.as_ref().ok().filter(|o| conversion::claims_receipt(o)) {
-            return conversion::receipt(&app, &headers, &key, &job, o.clone()).await;
+    if let Some(o) = obj.as_ref().ok().filter(|o| conversion::claims_receipt(o)) {
+        match conversion::receipt(&app, &headers, &key, &job, o.clone()).await {
+            Ok(Some(r)) => return r,
+            Ok(None) => {}
+            Err(e) => return e.response(&id),
         }
+    }
+    if image::receipt_requested(&obj) {
+        return image::receipt(app, id, key, job, headers, obj).await;
+    }
+    let result = async {
         let mut ctx = scope(&app, &headers, None, "task.review").await?;
         let task = uuid_param("taskId", &key)?;
         let job = uuid_param("jobId", &job)?;

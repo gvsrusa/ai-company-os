@@ -91,14 +91,30 @@ import {
   ArtifactDerivativeQuery,
 } from './artifact-derivatives.js';
 import {
+  HtmlExcerptAttach,
+  HtmlExcerptAttached,
+  HtmlExcerptPreview,
+  HtmlExcerptPreviewRequest,
+  WorkbenchViewerDerivative,
+  WorkbenchViewerPage,
+  WorkbenchViewerProfile,
+} from './workbench-viewers.js';
+import {
   ArtifactProductionConfirm,
   ArtifactProductionPreview,
   ArtifactProductionReaderReceiptCreate,
   ArtifactProductionRequest,
 } from './artifact-production.js';
 import {
-  AnyArtifactProduction,
-  AnyArtifactProductionList,
+  ImageProductionConfirm,
+  ImageProductionOperations,
+  ImageProductionPreview,
+  ImageProductionRequest,
+  ImageReaderReceiptCreate,
+  ProductionJob,
+  ProductionJobList,
+} from './image-production.js';
+import {
   ConversionProductionConfirm,
   ConversionProductionPreview,
   ConversionProductionRequest,
@@ -1425,6 +1441,12 @@ export const API_ROUTES = [
   ['post', '/v1/tasks/:taskId/artifact-derivatives'],
   ['get', '/v1/tasks/:taskId/artifact-derivatives/pages/:page'],
   ['get', '/v1/tasks/:taskId/artifact-derivatives/pages/:page/image'],
+  // Cowork 22e (ADR-0233 addendum): qualified viewer profiles and a reviewed HTML excerpt.
+  ['get', '/v1/tasks/:taskId/artifact-derivatives/profiles/:profile'],
+  ['post', '/v1/tasks/:taskId/artifact-derivatives/profiles/:profile'],
+  ['get', '/v1/tasks/:taskId/artifact-derivatives/profiles/:profile/pages/:page'],
+  ['post', '/v1/tasks/:taskId/html-excerpts/preview'],
+  ['post', '/v1/cowork-sessions/:sessionId/html-excerpts'],
   // Cowork 22c (ADR-0233): edit criterion evidence as successor revisions.
   ['get', '/v1/tasks/:taskId/artifact-edits'],
   ['post', '/v1/tasks/:taskId/artifact-edits/revisions'],
@@ -1437,6 +1459,9 @@ export const API_ROUTES = [
   ['post', '/v1/tasks/:taskId/artifact-productions/:jobId/attempts'],
   ['get', '/v1/tasks/:taskId/artifact-productions/:jobId/outputs/:role'],
   ['post', '/v1/tasks/:taskId/artifact-productions/:jobId/reader-receipts'],
+  // Cowork 23b (ADR-0238 addendum): image operations and identified batch outputs.
+  ['get', '/v1/tasks/:taskId/artifact-productions/image-operations'],
+  ['get', '/v1/tasks/:taskId/artifact-productions/:jobId/outputs/:role/:outputId'],
   ['get', '/v1/tasks/:taskId/artifact-edits/compare'],
   // Cowork 22d (ADR-0233): the personal artifact workbench of one project.
   ['get', '/v1/projects/:projectId/artifact-workbench'],
@@ -7120,6 +7145,77 @@ export function buildOpenApi(): OpenApiDocument {
           },
         }),
       },
+      '/v1/tasks/{taskId}/artifact-derivatives/profiles/{profile}': {
+        get: tenantGet(
+          { taskId: Uuid, profile: WorkbenchViewerProfile },
+          WorkbenchViewerDerivative,
+          ArtifactDerivativeQuery,
+        ),
+        post: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid, profile: WorkbenchViewerProfile }),
+            header: tenantHeader,
+            query: ArtifactDerivativeQuery,
+          },
+          responses: {
+            '200': {
+              description: 'The viewer derivative, rendered now or found (no-store)',
+              ...json(WorkbenchViewerDerivative),
+            },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/tasks/{taskId}/artifact-derivatives/profiles/{profile}/pages/{page}': {
+        get: tenantGet(
+          {
+            taskId: Uuid,
+            profile: WorkbenchViewerProfile,
+            page: z.coerce.number().int().min(0).max(199),
+          },
+          WorkbenchViewerPage,
+          ArtifactDerivativePageQuery,
+        ),
+      },
+      '/v1/tasks/{taskId}/html-excerpts/preview': {
+        post: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid }),
+            header: tenantHeader,
+            query: ArtifactDerivativeQuery,
+          },
+          requestBody: json(HtmlExcerptPreviewRequest),
+          responses: {
+            '200': {
+              description: 'Exactly the text that would be attached, where and to whom',
+              ...json(HtmlExcerptPreview),
+            },
+            ...errors,
+            '409': problem('The source or the destination is unavailable'),
+            '412': problem('The evidence is no longer the selected revision'),
+            '422': problem('The source is not HTML, or the selection is empty or too long'),
+          },
+        }),
+      },
+      '/v1/cowork-sessions/{sessionId}/html-excerpts': {
+        post: op({
+          requestParams: { path: z.object({ sessionId: Uuid }), header: tenantHeader },
+          requestBody: json(HtmlExcerptAttach),
+          responses: {
+            '201': { description: 'Attached once as your message', ...json(HtmlExcerptAttached) },
+            '200': {
+              description: 'The message this request ID attached',
+              ...json(HtmlExcerptAttached),
+            },
+            ...errors,
+            '409': problem('The source or the destination is unavailable'),
+            '412': problem(
+              'The review expired, or the source, text or recipients changed; nothing was attached',
+            ),
+            '422': problem('The selection is empty or too long, or the request ID was reused'),
+          },
+        }),
+      },
       '/v1/tasks/{taskId}/artifact-edits': {
         get: tenantGet({ taskId: Uuid }, ArtifactEditDocument, ArtifactEditQuery),
       },
@@ -7284,12 +7380,15 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/tasks/{taskId}/artifact-productions/preview': {
         post: tenantPost(
           { taskId: Uuid },
-          z.union([ArtifactProductionRequest, ConversionProductionRequest]),
-          z.union([ArtifactProductionPreview, ConversionProductionPreview]),
+          z.union([ArtifactProductionRequest, ImageProductionRequest, ConversionProductionRequest]),
+          z.union([ArtifactProductionPreview, ImageProductionPreview, ConversionProductionPreview]),
         ),
       },
+      '/v1/tasks/{taskId}/artifact-productions/image-operations': {
+        get: tenantGet({ taskId: Uuid }, ImageProductionOperations),
+      },
       '/v1/tasks/{taskId}/artifact-productions': {
-        get: tenantGet({ taskId: Uuid }, AnyArtifactProductionList),
+        get: tenantGet({ taskId: Uuid }, ProductionJobList),
         post: op({
           requestParams: {
             path: z.object({ taskId: Uuid }),
@@ -7298,15 +7397,19 @@ export function buildOpenApi(): OpenApiDocument {
           requestBody: {
             content: {
               'application/json': {
-                schema: z.union([ArtifactProductionConfirm, ConversionProductionConfirm]),
+                schema: z.union([
+                  ArtifactProductionConfirm,
+                  ImageProductionConfirm,
+                  ConversionProductionConfirm,
+                ]),
               },
             },
           },
           responses: {
-            '200': { description: 'Replayed (no-store)', ...json(AnyArtifactProduction) },
+            '200': { description: 'Replayed (no-store)', ...json(ProductionJob) },
             '201': {
               description: 'Confirmed; first attempt run (no-store)',
-              ...json(AnyArtifactProduction),
+              ...json(ProductionJob),
             },
             ...errors,
             '409': problem('Unavailable, unqualified route or closed task'),
@@ -7316,10 +7419,29 @@ export function buildOpenApi(): OpenApiDocument {
         }),
       },
       '/v1/tasks/{taskId}/artifact-productions/{jobId}': {
-        get: tenantGet({ taskId: Uuid, jobId: Uuid }, AnyArtifactProduction),
+        get: tenantGet({ taskId: Uuid, jobId: Uuid }, ProductionJob),
       },
       '/v1/tasks/{taskId}/artifact-productions/{jobId}/attempts': {
-        post: tenantPost({ taskId: Uuid, jobId: Uuid }, null, AnyArtifactProduction),
+        post: tenantPost({ taskId: Uuid, jobId: Uuid }, null, ProductionJob),
+      },
+      '/v1/tasks/{taskId}/artifact-productions/{jobId}/outputs/{role}/{outputId}': {
+        get: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid, jobId: Uuid, role: z.enum(['image']), outputId: Uuid }),
+            header: tenantHeader,
+          },
+          responses: {
+            '200': {
+              description:
+                'One identified, digest-checked output of a batch, as an attachment (no-store)',
+              content: {
+                'image/png': { schema: { type: 'string', format: 'binary' } },
+                'image/jpeg': { schema: { type: 'string', format: 'binary' } },
+              },
+            },
+            ...errors,
+          },
+        }),
       },
       '/v1/tasks/{taskId}/artifact-productions/{jobId}/outputs/{role}': {
         get: op({
@@ -7350,8 +7472,12 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/tasks/{taskId}/artifact-productions/{jobId}/reader-receipts': {
         post: tenantPost(
           { taskId: Uuid, jobId: Uuid },
-          z.union([ArtifactProductionReaderReceiptCreate, ConversionReaderReceiptCreate]),
-          AnyArtifactProduction,
+          z.union([
+            ArtifactProductionReaderReceiptCreate,
+            ImageReaderReceiptCreate,
+            ConversionReaderReceiptCreate,
+          ]),
+          ProductionJob,
           '201',
         ),
       },
