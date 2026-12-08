@@ -50,6 +50,7 @@ export * from './run-files.js';
 export * from './criterion-evidence.js';
 export * from './artifact-derivatives.js';
 export * from './artifact-production.js';
+export * from './image-production.js';
 export * from './artifact-edits.js';
 export * from './artifact-workbench.js';
 export * from './file-start.js';
