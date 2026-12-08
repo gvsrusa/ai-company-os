@@ -86,6 +86,11 @@ import {
 import { CoworkWorkPage, CoworkWorkQuery } from './cowork-work.js';
 import { TeamBoard, TeamBoardQuery } from './team-board.js';
 import {
+  CliInventoryReceipt,
+  CliInventoryReport,
+  InstallationCliInventory,
+} from './cli-inventory.js';
+import {
   RunAbandonmentReview,
   RunAbandonment,
   RunAbandonRequest,
@@ -623,6 +628,9 @@ export const API_ROUTES = [
   ['post', '/v1/worker-pools/installations'],
   ['post', '/v1/worker-pools/installations/:installationId/challenge'],
   ['post', '/v1/worker-pools/installations/:installationId/credentials'],
+  // ADR-0220: CLI inventory an installation detected (report: its credential; read: owner/admin).
+  ['post', '/v1/worker-pools/installations/:installationId/cli-inventory'],
+  ['get', '/v1/worker-pools/:poolId/installations/:installationId/cli-inventory'],
   ['post', '/v1/worker-pools/heartbeat'],
   ['post', '/v1/worker-pools/jobs/lease'],
   ['post', '/v1/worker-pools/jobs/:jobId/renew'],
@@ -1909,6 +1917,26 @@ export function buildOpenApi(): OpenApiDocument {
             '429': problem('Rate limited'),
           },
         },
+      },
+      // ADR-0220: the CLI agents an installation detected, reported with its own credential.
+      '/v1/worker-pools/installations/{installationId}/cli-inventory': {
+        post: {
+          security: [{ bearer: [] }],
+          requestParams: { path: z.object({ installationId: Uuid }) },
+          requestBody: json(CliInventoryReport),
+          responses: {
+            '200': { description: 'Recorded or replayed', ...json(CliInventoryReceipt) },
+            '400': errors['400'],
+            '401': errors['401'],
+            '409': problem(
+              'Another installation or the shared token (`installation_mismatch`), a reused report ID (`cli_inventory_report_conflict`) or an older sequence (`cli_inventory_out_of_order`)',
+            ),
+            '429': problem('Rate limited'),
+          },
+        },
+      },
+      '/v1/worker-pools/{poolId}/installations/{installationId}/cli-inventory': {
+        get: tenantGet({ poolId: Uuid, installationId: Uuid }, InstallationCliInventory),
       },
       '/v1/worker-pools/heartbeat': {
         post: {
