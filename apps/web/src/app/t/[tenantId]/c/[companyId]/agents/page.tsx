@@ -244,7 +244,12 @@ export default async function Agents({
       </nav>
       <PageHead
         title="AI employees"
-        lede="An employee can use a tool only when it is granted the tool and the execution policy allows it."
+        lede={
+          <>
+            An employee can use a tool only when it is granted the tool and the execution policy
+            allows it. <Link href={`${here}/agents/gallery`}>Hire a role from a template</Link>
+          </>
+        }
         readOnly={manage ? undefined : 'Read-only: owners and admins make changes.'}
         actions={
           manage && tab === 'employees' && agents.items.length > 0 && newAgent('New AI employee')

@@ -146,6 +146,12 @@ import {
   BlueprintVersionSummary,
 } from './blueprints.js';
 import {
+  RoleHireCreate,
+  RoleHirePreview,
+  RoleHirePreviewQuery,
+  RoleHireReceipt,
+} from './role-hire.js';
+import {
   TrackerConflict,
   TrackerConflictList,
   TrackerConflictResolve,
@@ -960,6 +966,9 @@ export const API_ROUTES = [
   ['post', '/v1/companies/:companyId/blueprints/:blueprintId/versions'],
   ['get', '/v1/blueprint-versions/:versionId'],
   ['post', '/v1/companies/:companyId/apply-blueprint'],
+  // Cowork 05 (ADR-0218): preview and hire one role of a blueprint version.
+  ['get', '/v1/companies/:companyId/role-hire-preview'],
+  ['post', '/v1/companies/:companyId/role-hires'],
   ['post', '/v1/tasks/:taskId/tracker-link'],
   ['get', '/v1/tasks/:taskId/tracker-link'],
   ['patch', '/v1/tracker-links/:linkId'],
@@ -3676,6 +3685,32 @@ export function buildOpenApi(): OpenApiDocument {
             '409': problem(
               'The plan has conflicts (a slug held by another object), or (ADR-0154 blueprint_plan_changed) it is not the confirmed planDigest; nothing applied',
             ),
+            '422': problem('Idempotency key reused with different body'),
+          },
+        }),
+      },
+      // Cowork 05 (ADR-0218): preview and hire one role of a blueprint version.
+      '/v1/companies/{companyId}/role-hire-preview': {
+        get: tenantGet({ companyId: Uuid }, RoleHirePreview, RoleHirePreviewQuery),
+      },
+      '/v1/companies/{companyId}/role-hires': {
+        post: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid }),
+            header: tenantHeader.extend(idempotencyHeader.shape),
+          },
+          requestBody: json(RoleHireCreate),
+          responses: {
+            '200': {
+              description: 'Already installed: the employee holding this exact lineage',
+              ...json(RoleHireReceipt),
+            },
+            '201': { description: 'Hired: one employee and its receipt', ...json(RoleHireReceipt) },
+            ...errors,
+            '409': problem(
+              'A different revision holds the role key, the lineage is retired, or an unrelated employee has the slug; nothing hired',
+            ),
+            '412': problem('The reviewed basis is not this caller’s, or what it reviewed changed'),
             '422': problem('Idempotency key reused with different body'),
           },
         }),

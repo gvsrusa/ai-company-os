@@ -3,6 +3,7 @@ mod capture;
 mod content;
 mod install;
 mod plan;
+mod selective_hire;
 
 use super::{Tx, change::Change, ensure_company, input, scope, uuid_param};
 use crate::{
@@ -36,6 +37,7 @@ pub fn router() -> Router<App> {
         .route("/v1/blueprints", get(list))
         .route("/v1/blueprints/{blueprint_id}", get(detail))
         .route("/v1/blueprint-versions/{version_id}", get(version))
+        .merge(selective_hire::router())
 }
 
 fn parse(raw: &str) -> Result<Value, Problem> {
