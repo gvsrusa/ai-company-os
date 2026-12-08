@@ -11,6 +11,7 @@ import {
 } from './project-next-task.js';
 import { TaskCoordinator, TaskCoordinatorUpdate } from './task-coordinator.js';
 import { CompanyAdmission, CompanyAdmissionUpdate, StopReport } from './company-admission.js';
+import { CompanyAdmissionLimits, CompanyAdmissionLimitsUpdate } from './admission-reservations.js';
 import { CompanyMonitor, MonitorRuleName, MonitorRuleUpdate } from './monitor.js';
 import { RunReviewCreate, RunReviewList } from './run-reviews.js';
 import {
@@ -795,6 +796,9 @@ export const API_ROUTES = [
   // ADR-0194: pause or resume new task runs for one company (compare-and-set on generation).
   ['get', '/v1/companies/:companyId/admission'],
   ['put', '/v1/companies/:companyId/admission'],
+  // ADR-0221: the owner's authorization of unattended paid work and this company's requests.
+  ['get', '/v1/companies/:companyId/admission-limits'],
+  ['put', '/v1/companies/:companyId/admission-limits'],
   // ADR-0202: what is stopped and what is still unresolved, per company and for the fleet.
   ['get', '/v1/tenants/:tenantId/stop-report'],
   // ADR-0203: the rules monitor (observations; one deterministic rule may pause the company).
@@ -1385,6 +1389,29 @@ export function buildOpenApi(): OpenApiDocument {
             '412': problem(
               'Someone changed the admission decision since it was read ("0" before any)',
             ),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      // ADR-0221: unattended paid limits (owner only) and this company's admission requests.
+      '/v1/companies/{companyId}/admission-limits': {
+        get: op({
+          requestParams: { path: z.object({ companyId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': { description: 'OK', headers: etag, ...json(CompanyAdmissionLimits) },
+            ...errors,
+          },
+        }),
+        put: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(CompanyAdmissionLimitsUpdate),
+          responses: {
+            '200': { description: 'Recorded', headers: etag, ...json(CompanyAdmissionLimits) },
+            ...errors,
+            '412': problem('Someone changed the limits since they were read ("0" before any)'),
             '428': problem('If-Match required'),
           },
         }),

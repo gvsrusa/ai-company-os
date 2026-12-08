@@ -18,6 +18,7 @@ enum Job {
     RunCancellation,
     MandateHandoffs,
     Monitor,
+    Admission,
 }
 
 impl Job {
@@ -45,6 +46,9 @@ impl Job {
                 period("MANDATE_HANDOFF_POLL_MS", 5_000, 200, 600_000)?,
                 Some(20),
             )),
+            // ADR-0221: decide waiting admissions promptly; drain while anything was claimed.
+            Self::Admission => enabled("ADMISSION_SCHEDULER")?
+                .then_some((period("ADMISSION_POLL_MS", 250, 50, 60_000)?, Some(1))),
             // ADR-0203: the rules monitor; one pass visits every company with recent signals.
             Self::Monitor => {
                 let on = enabled("MONITOR_SCHEDULER")?;
@@ -85,6 +89,7 @@ impl Job {
             }
             Self::MandateHandoffs => resources::run_mandates::pass(app).await.map_err(job_error),
             Self::Monitor => resources::monitor::pass(app).await.map_err(job_error),
+            Self::Admission => Ok(resources::admission::scheduler::pass(app).await?.claimed),
             Self::RunDispatch | Self::PlanDispatch => {
                 let key = app
                     .work_key
@@ -178,6 +183,10 @@ pub(crate) async fn command(app: &App, args: &[String]) -> Result<()> {
                 serde_json::json!({ "claimed": claimed, "failed": failed })
             );
         }
+        [name] if name == "schedule-admission" => {
+            let pass = resources::admission::scheduler::pass(app).await?;
+            println!("{}", serde_json::to_string(&pass)?);
+        }
         [name] if name == "evaluate-monitor" => {
             let report = resources::monitor::report(app).await.map_err(job_error)?;
             println!("{report}");
@@ -214,7 +223,11 @@ impl Jobs {
                 receiver.clone(),
             ));
         }
-        if !enabled("AICOS_BACKGROUND_JOBS")? {
+        // ADR-0221: the admission scheduler can run on its own (ADMISSION_SCHEDULER=true) while the
+        // other recovery jobs are off.
+        let all = enabled("AICOS_BACKGROUND_JOBS")?;
+        let admission_only = !all && std::env::var("ADMISSION_SCHEDULER").as_deref() == Ok("true");
+        if !all && !admission_only {
             return Ok(Self { stop, tasks });
         }
         let mut schedules = Vec::new();
@@ -230,7 +243,11 @@ impl Jobs {
             Job::RunCancellation,
             Job::MandateHandoffs,
             Job::Monitor,
+            Job::Admission,
         ] {
+            if admission_only && !matches!(job, Job::Admission) {
+                continue;
+            }
             if let Some((period, drain_at)) = job.schedule()? {
                 schedules.push((job, period, drain_at));
             }

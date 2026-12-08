@@ -30,6 +30,8 @@ enum Decision {
     Started,
     Refused(Refusal),
     Pending(String),
+    /// ADR-0221: waiting for capacity or held behind a fence or budget until the deadline.
+    Held(String, Option<String>),
 }
 
 fn refused(reason: &str, problem: Option<Problem>, end: Option<End>) -> Decision {
@@ -96,6 +98,42 @@ impl Dispatcher<'_> {
             ));
         }
         let duration: i32 = r.try_get("duration")?;
+        // ADR-0221: one admission claim for every start, direct or recovered.
+        let mut tx = c.transaction(self.db).await?;
+        let admission = crate::resources::admission::reservations::admit(
+            &mut tx,
+            c.key,
+            duration.saturating_add(900),
+        )
+        .await?;
+        tx.commit().await?;
+        match admission.state.as_str() {
+            "admitted" => {}
+            "queued" | "held" => {
+                return Ok(Decision::Held(
+                    format!(
+                        "admission_{}: {}",
+                        admission.state,
+                        admission.reason.as_deref().unwrap_or("waiting")
+                    ),
+                    admission.deadline,
+                ));
+            }
+            "expired" => {
+                return Ok(refused(
+                    "admission_expired: the run waited past its admission deadline and was not started.",
+                    Some(Problem::NotReadyDetail(
+                        "The run waited past its admission deadline and was not started. The task is ready again.".into(),
+                    )),
+                    Some(End::Failed),
+                ));
+            }
+            _ => {
+                return Ok(Decision::Pending(
+                    "The run's admission is already settled.".into(),
+                ));
+            }
+        }
         let exp = chrono::Utc::now().timestamp() + i64::from(duration) + 3600;
         let token = aicos_api_core::envelope::sign(
             &json!({"runId":c.key,"tenantId":c.tenant,"exp":exp}).to_string(),
@@ -151,7 +189,12 @@ impl Pass {
 }
 
 impl Dispatcher<'_> {
-    async fn recover(&self, tenant: &str, run: &str, claim: &str) -> Result<Delivery, Problem> {
+    pub(crate) async fn recover(
+        &self,
+        tenant: &str,
+        run: &str,
+        claim: &str,
+    ) -> Result<Delivery, Problem> {
         let mut tx = self.db.begin().await?;
         let user: String =
             sqlx::query_scalar("SELECT auth.service_principal($1::text::uuid)::text")

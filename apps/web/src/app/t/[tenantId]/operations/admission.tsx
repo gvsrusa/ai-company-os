@@ -1,4 +1,9 @@
-import { CompanyAdmission, CompanyPage, StopReport } from '@aicos/contracts';
+import {
+  CompanyAdmission,
+  CompanyAdmissionLimits,
+  CompanyPage,
+  StopReport,
+} from '@aicos/contracts';
 import Link from 'next/link';
 import { Section, StatusBadge } from '@/components/bits';
 import { when } from '@/components/chrome';
@@ -7,6 +12,7 @@ import { ActionForm } from '@/components/action-form';
 import { api } from '@/server/api';
 import { must } from '@/server/data';
 import { setAdmissionAction } from './actions';
+import { Unattended } from './unattended';
 
 /**
  * ADR-0194: pause or resume new task runs per company. Each row states what a pause covers and
@@ -25,6 +31,11 @@ export async function AdmissionSection({ tenantId }: { tenantId: string }) {
       c,
       a: await api(CompanyAdmission, `/v1/companies/${encodeURIComponent(c.id)}/admission`, t).then(
         must,
+      ),
+      l: await api(
+        CompanyAdmissionLimits,
+        `/v1/companies/${encodeURIComponent(c.id)}/admission-limits`,
+        t,
       ),
     })),
   );
@@ -49,7 +60,7 @@ export async function AdmissionSection({ tenantId }: { tenantId: string }) {
         <p className="m-0 px-4 py-5 text-muted-foreground">No companies yet.</p>
       ) : (
         <ul className="m-0 list-none divide-y p-0">
-          {rows.map(({ c, a }) => {
+          {rows.map(({ c, a, l }) => {
             const stop = stops.get(c.id);
             const busy = a.inFlight.queuedRuns + a.inFlight.runningRuns;
             return (
@@ -90,6 +101,14 @@ export async function AdmissionSection({ tenantId }: { tenantId: string }) {
                     {a.inFlight.leasedPrivateJobs === 1 ? 'job' : 'jobs'} on a worker,{' '}
                     {a.inFlight.deferredStarts} authorized to start later.
                   </p>
+                  {l.ok ? (
+                    <Unattended tenantId={tenantId} name={c.name} l={l.data} />
+                  ) : (
+                    <p role="alert" className="m-0 mt-1 text-sm text-destructive">
+                      Unattended spend limits could not be loaded:{' '}
+                      {l.problem.detail ?? l.problem.title}
+                    </p>
+                  )}
                 </div>
                 {a.changePermitted && (
                   <FormOverlay
