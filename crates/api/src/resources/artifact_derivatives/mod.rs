@@ -10,7 +10,7 @@
 //! Only the inert profile ([`inert`]) runs: it validates bytes and produces inert text, table and
 //! PNG pages in process, without converters, processes or network. Formats that need a converter
 //! are refused as `not_qualified` until an isolated worker is qualified for them.
-mod inert;
+pub(in crate::resources) mod inert;
 pub(in crate::resources) mod source;
 
 use super::tasks::criterion_evidence::{Selection, parse};

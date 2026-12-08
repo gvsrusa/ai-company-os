@@ -28,7 +28,7 @@ const PNG_PIXELS: u64 = 16_777_216;
 /// Formats this profile renders, each qualified by its own tests in this module.
 pub(super) const AVAILABLE: &[&str] = &["text", "markdown", "code", "diff", "csv", "html", "png"];
 /// Formats that need a converter in a qualified isolated worker; refused until one exists.
-const NOT_QUALIFIED: &[(&str, &str)] = &[
+pub(in crate::resources) const NOT_QUALIFIED: &[(&str, &str)] = &[
     ("pdf", "pdf"),
     ("doc", "doc"),
     ("docx", "docx"),
@@ -50,7 +50,7 @@ const NOT_QUALIFIED: &[(&str, &str)] = &[
     ("tiff", "tiff"),
     ("avif", "avif"),
 ];
-const CODE: &[&str] = &[
+pub(in crate::resources) const CODE: &[&str] = &[
     "rs",
     "ts",
     "tsx",
@@ -147,7 +147,7 @@ fn sniff(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-fn extension(path: Option<&str>) -> Option<String> {
+pub(in crate::resources) fn extension(path: Option<&str>) -> Option<String> {
     let name = path?.rsplit('/').next()?;
     let lower = name.to_ascii_lowercase();
     if matches!(lower.as_str(), "dockerfile" | "makefile") {

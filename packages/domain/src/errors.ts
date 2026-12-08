@@ -342,6 +342,12 @@ export const ERROR_CODES = {
   folder_intake_digest_mismatch: 422,
   /** ADR-0219 (09b): the relay no longer holds the bytes; they must be sent again. */
   folder_intake_bytes_gone: 410,
+  /** ADR-0233 (22c): the evidence cannot be edited now (stale, not text, too large, missing). */
+  artifact_edit_unavailable: 409,
+  /** ADR-0233 (22c): a successor is saved only to the task whose criterion cites the evidence. */
+  artifact_edit_destination_mismatch: 409,
+  /** ADR-0233 (22c): the text equals the head it would follow; nothing was saved. */
+  artifact_edit_unchanged: 409,
   conflict: 409,
   /** ADR-0168: the review a form was opened in is no longer the one the task is in (it ended,
    * or a later review began, even with the same reviewer); nothing was recorded. Listed before
@@ -350,6 +356,9 @@ export const ERROR_CODES = {
   /** ADR-0192: someone took or handed off the task since its coordinator was read (another
    * claim won); nothing was recorded. Listed before precondition_failed (see above). */
   task_coordinator_changed: 412,
+  /** ADR-0233 (22c): someone saved a successor since the head the person edited; nothing was
+   * saved. Listed before precondition_failed (see above). */
+  artifact_edit_head_changed: 412,
   precondition_failed: 412,
   payload_too_large: 413,
   idempotency_key_reuse: 422,

@@ -90,6 +90,16 @@ import {
   ArtifactDerivativePageQuery,
   ArtifactDerivativeQuery,
 } from './artifact-derivatives.js';
+import {
+  ArtifactEditCompareQuery,
+  ArtifactEditComparison,
+  ArtifactEditContent,
+  ArtifactEditDocument,
+  ArtifactEditHeadChanged,
+  ArtifactEditQuery,
+  ArtifactEditSave,
+  ArtifactEditSaved,
+} from './artifact-edits.js';
 import { EmployeeMcpGrantUpdate, EmployeeMcpGrantView } from './employee-mcp-grants.js';
 import {
   AssistantDuplicate,
@@ -1024,6 +1034,11 @@ export const API_ROUTES = [
   ['post', '/v1/tasks/:taskId/artifact-derivatives'],
   ['get', '/v1/tasks/:taskId/artifact-derivatives/pages/:page'],
   ['get', '/v1/tasks/:taskId/artifact-derivatives/pages/:page/image'],
+  // Cowork 22c (ADR-0233): edit criterion evidence as successor revisions.
+  ['get', '/v1/tasks/:taskId/artifact-edits'],
+  ['post', '/v1/tasks/:taskId/artifact-edits/revisions'],
+  ['get', '/v1/tasks/:taskId/artifact-edits/revisions/:revision'],
+  ['get', '/v1/tasks/:taskId/artifact-edits/compare'],
   ['get', '/v1/artifacts/:artifactId'],
   ['post', '/v1/projects/:projectId/design-briefs'],
   ['get', '/v1/projects/:projectId/design-briefs'],
@@ -4237,6 +4252,48 @@ export function buildOpenApi(): OpenApiDocument {
             ...errors,
           },
         }),
+      },
+      '/v1/tasks/{taskId}/artifact-edits': {
+        get: tenantGet({ taskId: Uuid }, ArtifactEditDocument, ArtifactEditQuery),
+      },
+      '/v1/tasks/{taskId}/artifact-edits/revisions': {
+        post: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid }),
+            header: tenantHeader.extend({
+              'if-match': z.string(),
+              'idempotency-key': z.string().min(8).max(128),
+            }),
+            query: ArtifactEditQuery,
+          },
+          requestBody: { content: { 'application/json': { schema: ArtifactEditSave } } },
+          responses: {
+            '201': {
+              description: 'The successor revision, saved now or replayed (no-store)',
+              headers: etag,
+              ...json(ArtifactEditSaved),
+            },
+            ...errors,
+            '409': problem('Not editable now, wrong destination or unchanged text'),
+            '412': {
+              description: 'The head changed since it was opened; nothing was saved',
+              content: { 'application/problem+json': { schema: ArtifactEditHeadChanged } },
+            },
+            '413': problem('The text is too large'),
+            '422': problem('Idempotency-Key reused with a different request'),
+            '428': problem('If-Match is required'),
+          },
+        }),
+      },
+      '/v1/tasks/{taskId}/artifact-edits/revisions/{revision}': {
+        get: tenantGet(
+          { taskId: Uuid, revision: z.coerce.number().int().min(0).max(100_000) },
+          ArtifactEditContent,
+          ArtifactEditQuery,
+        ),
+      },
+      '/v1/tasks/{taskId}/artifact-edits/compare': {
+        get: tenantGet({ taskId: Uuid }, ArtifactEditComparison, ArtifactEditCompareQuery),
       },
       '/v1/artifacts/{artifactId}': {
         get: op({
