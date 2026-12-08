@@ -91,6 +91,14 @@ import {
   ArtifactDerivativeQuery,
 } from './artifact-derivatives.js';
 import {
+  ArtifactProduction,
+  ArtifactProductionConfirm,
+  ArtifactProductionList,
+  ArtifactProductionPreview,
+  ArtifactProductionReaderReceiptCreate,
+  ArtifactProductionRequest,
+} from './artifact-production.js';
+import {
   ArtifactEditCompareQuery,
   ArtifactEditComparison,
   ArtifactEditContent,
@@ -1092,6 +1100,14 @@ export const API_ROUTES = [
   ['get', '/v1/tasks/:taskId/artifact-edits'],
   ['post', '/v1/tasks/:taskId/artifact-edits/revisions'],
   ['get', '/v1/tasks/:taskId/artifact-edits/revisions/:revision'],
+  // Cowork 23a (ADR-0238): produce an editable workbook and validate it independently.
+  ['post', '/v1/tasks/:taskId/artifact-productions/preview'],
+  ['get', '/v1/tasks/:taskId/artifact-productions'],
+  ['post', '/v1/tasks/:taskId/artifact-productions'],
+  ['get', '/v1/tasks/:taskId/artifact-productions/:jobId'],
+  ['post', '/v1/tasks/:taskId/artifact-productions/:jobId/attempts'],
+  ['get', '/v1/tasks/:taskId/artifact-productions/:jobId/outputs/:role'],
+  ['post', '/v1/tasks/:taskId/artifact-productions/:jobId/reader-receipts'],
   ['get', '/v1/tasks/:taskId/artifact-edits/compare'],
   ['get', '/v1/artifacts/:artifactId'],
   ['post', '/v1/projects/:projectId/design-briefs'],
@@ -4679,6 +4695,64 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/tasks/{taskId}/artifact-edits/compare': {
         get: tenantGet({ taskId: Uuid }, ArtifactEditComparison, ArtifactEditCompareQuery),
+      },
+      '/v1/tasks/{taskId}/artifact-productions/preview': {
+        post: tenantPost({ taskId: Uuid }, ArtifactProductionRequest, ArtifactProductionPreview),
+      },
+      '/v1/tasks/{taskId}/artifact-productions': {
+        get: tenantGet({ taskId: Uuid }, ArtifactProductionList),
+        post: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid }),
+            header: tenantHeader.extend({ 'idempotency-key': z.string().min(8).max(128) }),
+          },
+          requestBody: { content: { 'application/json': { schema: ArtifactProductionConfirm } } },
+          responses: {
+            '200': { description: 'Replayed (no-store)', ...json(ArtifactProduction) },
+            '201': {
+              description: 'Confirmed; first attempt run (no-store)',
+              ...json(ArtifactProduction),
+            },
+            ...errors,
+            '409': problem('Unavailable, unqualified route or closed task'),
+            '412': problem('The preview changed since it was reviewed; nothing ran'),
+            '422': problem('Idempotency-Key reused with a different request'),
+          },
+        }),
+      },
+      '/v1/tasks/{taskId}/artifact-productions/{jobId}': {
+        get: tenantGet({ taskId: Uuid, jobId: Uuid }, ArtifactProduction),
+      },
+      '/v1/tasks/{taskId}/artifact-productions/{jobId}/attempts': {
+        post: tenantPost({ taskId: Uuid, jobId: Uuid }, null, ArtifactProduction),
+      },
+      '/v1/tasks/{taskId}/artifact-productions/{jobId}/outputs/{role}': {
+        get: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid, jobId: Uuid, role: z.enum(['workbook', 'csv']) }),
+            header: tenantHeader,
+          },
+          responses: {
+            '200': {
+              description: 'Digest-checked output bytes, as an attachment (no-store)',
+              content: {
+                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': {
+                  schema: { type: 'string', format: 'binary' },
+                },
+                'text/csv': { schema: { type: 'string' } },
+              },
+            },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/tasks/{taskId}/artifact-productions/{jobId}/reader-receipts': {
+        post: tenantPost(
+          { taskId: Uuid, jobId: Uuid },
+          ArtifactProductionReaderReceiptCreate,
+          ArtifactProduction,
+          '201',
+        ),
       },
       '/v1/artifacts/{artifactId}': {
         get: op({

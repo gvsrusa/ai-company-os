@@ -18,6 +18,8 @@ mime = "0.3"
 tokio-util = { version = "0.7", features = ["io"] }
 base64 = "0.22"
 flate2 = "=1.1.11"
+rust_xlsxwriter = { version = "=0.104.0", default-features = false }
+zip = { version = "=9.8.2", default-features = false, features = ["deflate"] }
 aicos-temporal = { path = "../temporal" }
 aicos-js-json = { path = "../js-json", features = ["collation"] }
 aicos-render = { path = "../render" }
