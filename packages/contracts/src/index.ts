@@ -66,3 +66,4 @@ export * from './role-hire.js';
 export * from './cli-inventory.js';
 export * from './folder-grants.js';
 export * from './admission-reservations.js';
+export * from './assistant-defaults.js';

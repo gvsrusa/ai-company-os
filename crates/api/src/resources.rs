@@ -3,6 +3,7 @@ pub mod agent_runs;
 pub mod approvals;
 pub mod artifacts;
 pub mod assets;
+pub mod assistant_settings;
 pub mod baselines;
 pub mod blueprints;
 pub mod briefs;
