@@ -219,6 +219,29 @@ import {
   SessionRecent,
   SessionRecentQuery,
 } from './cowork-sessions.js';
+import {
+  SessionGroupCreate,
+  SessionGroupCreated,
+  SessionGroup,
+  SessionGroupUpdate,
+  SessionHistory,
+  SessionHistoryQuery,
+  SessionLifecyclePreview,
+  SessionLifecyclePreviewRequest,
+  SessionLifecycleRequest,
+  SessionLifecycleResult,
+  SessionMessageWindow,
+  SessionParticipantPut,
+  SessionPins,
+  SessionPinsUpdate,
+  SessionReadPosition,
+  SessionReadPositionUpdate,
+  SessionRename,
+  SessionSearchPage,
+  SessionSearchQuery,
+  SessionSharing,
+  SessionWindowQuery,
+} from './session-history.js';
 import { TeamBoard, TeamBoardQuery } from './team-board.js';
 import {
   TeamMailMailbox,
@@ -1109,6 +1132,21 @@ export const API_ROUTES = [
   ['post', '/v1/cowork-sessions/:sessionId/messages'],
   ['put', '/v1/cowork-sessions/:sessionId/draft'],
   ['delete', '/v1/cowork-sessions/:sessionId/draft'],
+  // Cowork 14b (ADR-0228 addendum): history search, organization and shared lifecycle.
+  ['get', '/v1/companies/:companyId/cowork-session-search'],
+  ['get', '/v1/cowork-sessions/:sessionId/message-window'],
+  ['get', '/v1/companies/:companyId/cowork-session-history'],
+  ['put', '/v1/companies/:companyId/cowork-session-pins'],
+  ['put', '/v1/cowork-sessions/:sessionId/read-position'],
+  ['post', '/v1/companies/:companyId/cowork-session-groups'],
+  ['patch', '/v1/cowork-session-groups/:groupId'],
+  ['delete', '/v1/cowork-session-groups/:groupId'],
+  ['get', '/v1/cowork-sessions/:sessionId/sharing'],
+  ['patch', '/v1/cowork-sessions/:sessionId/sharing'],
+  ['put', '/v1/cowork-sessions/:sessionId/participants/:userId'],
+  ['delete', '/v1/cowork-sessions/:sessionId/participants/:userId'],
+  ['post', '/v1/companies/:companyId/cowork-session-lifecycle/preview'],
+  ['post', '/v1/companies/:companyId/cowork-session-lifecycle'],
   // ADR-0204: the company's runs that executed one runtime component (for an operator's retirement).
   ['get', '/v1/companies/:companyId/runtime-exposure'],
   ['post', '/v1/companies/:companyId/changes/reviews'],
@@ -2116,6 +2154,147 @@ export function buildOpenApi(): OpenApiDocument {
         delete: op({
           requestParams: { path: z.object({ sessionId: Uuid }), header: tenantHeader },
           responses: { '204': { description: 'Discarded' }, ...errors },
+        }),
+      },
+      // Cowork 14b (ADR-0228 addendum): history search, organization and shared lifecycle.
+      '/v1/companies/{companyId}/cowork-session-search': {
+        get: tenantGet({ companyId: Uuid }, SessionSearchPage, SessionSearchQuery),
+      },
+      '/v1/cowork-sessions/{sessionId}/message-window': {
+        get: tenantGet({ sessionId: Uuid }, SessionMessageWindow, SessionWindowQuery),
+      },
+      '/v1/companies/{companyId}/cowork-session-history': {
+        get: tenantGet({ companyId: Uuid }, SessionHistory, SessionHistoryQuery),
+      },
+      '/v1/companies/{companyId}/cowork-session-pins': {
+        put: op({
+          requestParams: { path: z.object({ companyId: Uuid }), header: tenantHeader },
+          requestBody: json(SessionPinsUpdate),
+          responses: {
+            '200': { description: 'Pinned, in order', ...json(SessionPins) },
+            ...errors,
+            '412': problem('The pinned order changed in another tab; nothing changed'),
+          },
+        }),
+      },
+      '/v1/cowork-sessions/{sessionId}/read-position': {
+        put: op({
+          requestParams: { path: z.object({ sessionId: Uuid }), header: tenantHeader },
+          requestBody: json(SessionReadPositionUpdate),
+          responses: { '200': { description: 'Set', ...json(SessionReadPosition) }, ...errors },
+        }),
+      },
+      '/v1/companies/{companyId}/cowork-session-groups': {
+        post: op({
+          requestParams: { path: z.object({ companyId: Uuid }), header: tenantHeader },
+          requestBody: json(SessionGroupCreate),
+          responses: {
+            '201': { description: 'Created', headers: etag, ...json(SessionGroupCreated) },
+            '200': {
+              description: 'The group this client ID created',
+              ...json(SessionGroupCreated),
+            },
+            ...errors,
+            '422': problem('The client group ID was used with another name'),
+          },
+        }),
+      },
+      '/v1/cowork-session-groups/{groupId}': {
+        patch: op({
+          requestParams: {
+            path: z.object({ groupId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(SessionGroupUpdate),
+          responses: {
+            '200': { description: 'Updated', headers: etag, ...json(SessionGroup) },
+            ...errors,
+            '412': problem('The group changed in another tab'),
+            '428': problem('If-Match required'),
+          },
+        }),
+        delete: op({
+          requestParams: {
+            path: z.object({ groupId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          responses: {
+            '204': { description: 'The group is gone; its sessions are unchanged' },
+            ...errors,
+            '412': problem('The group changed in another tab'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/cowork-sessions/{sessionId}/sharing': {
+        get: tenantGet({ sessionId: Uuid }, SessionSharing),
+        patch: op({
+          requestParams: {
+            path: z.object({ sessionId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(SessionRename),
+          responses: {
+            '200': { description: 'Renamed', headers: etag, ...json(SessionSharing) },
+            ...errors,
+            '412': problem('The shared details changed'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/cowork-sessions/{sessionId}/participants/{userId}': {
+        put: op({
+          requestParams: {
+            path: z.object({ sessionId: Uuid, userId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(SessionParticipantPut),
+          responses: {
+            '200': { description: 'Added or changed', headers: etag, ...json(SessionSharing) },
+            ...errors,
+            '412': problem('The shared details changed'),
+            '428': problem('If-Match required'),
+          },
+        }),
+        delete: op({
+          requestParams: {
+            path: z.object({ sessionId: Uuid, userId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          responses: {
+            '204': { description: 'Removed; every read of the session is gone for them' },
+            ...errors,
+            '412': problem('The shared details changed'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/cowork-session-lifecycle/preview': {
+        post: op({
+          requestParams: { path: z.object({ companyId: Uuid }), header: tenantHeader },
+          requestBody: json(SessionLifecyclePreviewRequest),
+          responses: {
+            '200': {
+              description: 'What would change; nothing changed',
+              ...json(SessionLifecyclePreview),
+            },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/cowork-session-lifecycle': {
+        post: op({
+          requestParams: { path: z.object({ companyId: Uuid }), header: tenantHeader },
+          requestBody: json(SessionLifecycleRequest),
+          responses: {
+            '200': {
+              description: 'Applied (or the original result of this request)',
+              ...json(SessionLifecycleResult),
+            },
+            ...errors,
+            '412': problem('The reviewed set or a revision changed; nothing changed'),
+            '422': problem('The client request ID was used with another request'),
+          },
         }),
       },
       '/v1/companies/{companyId}/runtime-exposure': {

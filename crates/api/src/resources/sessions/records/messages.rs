@@ -4,7 +4,7 @@ use crate::http::Entity;
 
 const LIMIT_MAX: i64 = 100;
 
-fn history_scope(tenant: &str, user: &str, session: &str) -> String {
+pub(super) fn history_scope(tenant: &str, user: &str, session: &str) -> String {
     format!("cowork-session-messages:{tenant}:{user}:{session}")
 }
 

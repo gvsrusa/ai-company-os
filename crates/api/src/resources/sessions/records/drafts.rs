@@ -165,7 +165,16 @@ pub(super) async fn remove_session(
         .bind(&sid)
         .bind(&ctx.user)
         .execute(&mut *ctx.tx)
-        .await?;
+        .await
+        // Cowork 14b: a participant without management sees a shared session but cannot delete it.
+        .map_err(
+            |e| match e.as_database_error().and_then(|d| d.code()).as_deref() {
+                Some("42501") => Problem::ForbiddenDetail(
+                    "Only this session's owner or one of its managers can delete it.",
+                ),
+                _ => e.into(),
+            },
+        )?;
         ctx.tx.commit().await?;
         Ok::<_, Problem>(StatusCode::NO_CONTENT.into_response())
     }

@@ -436,6 +436,21 @@ pub(super) fn list_position(raw: &str) -> Option<(String, String)> {
     Some((ts.into(), id.into()))
 }
 
+/// Cowork 14b: an `olderCursor` for this session's history read, sealed exactly as that read seals
+/// it, so a window around one message can page back through the ordinary history.
+pub(super) fn older_cursor(
+    app: &App,
+    tenant: &str,
+    user: &str,
+    session: &str,
+    before: i32,
+) -> String {
+    app.cursors.seal(
+        &messages::history_scope(tenant, user, session),
+        &json!({ "before": before }).to_string(),
+    )
+}
+
 /// A history position `{before}` (a message sequence) from an opened cursor.
 pub(super) fn history_position(raw: &str) -> Option<i32> {
     let v: Value = serde_json::from_str(raw).ok()?;

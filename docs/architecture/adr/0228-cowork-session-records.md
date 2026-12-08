@@ -67,3 +67,44 @@ qualified private delivery path (slice 09), which no deployment has today.
   backup boundary is an operator procedure, both to be evidenced per deployment.
 - A session has no shared members; sharing needs its own versioned, permission-checked records.
 - Appends never charge planning; an explicit plan is drafted through the slice 04 composer.
+
+## Addendum (2026-12-08): history search, organization and shared lifecycle (Cowork 14b)
+
+Source: `docs/design/cowork/BATCH4.md` §14b. Migration **0214** (`0214_session_history`).
+
+1. **Sharing is explicit.** `cowork_session_participants` lists people added besides the owner,
+   with `can_manage`. Company or project membership alone never exposes a session; existing
+   sessions have no participant rows, so they stay owner-only. `auth.cowork_session_role(tenant,
+   session)` (plpgsql, `SECURITY DEFINER`, narrow `aicos_owner` read policies) returns
+   `owner | manager | participant | NULL` and is the single visibility test: RLS on sessions,
+   messages, references and deletion markers uses it, so search, snippets, counts and paging
+   only ever see visible, unmarked sessions. Drafts stay owner-only (per person).
+2. **Shared metadata is versioned.** `cowork_sessions.metadata_revision` is the If-Match of
+   rename, archive/restore and participant changes; a trigger refuses title/archive changes by
+   anyone but the owner or a manager and bumps the revision. Archive (`archived_at`,
+   `archived_by`) is reversible; delete (owner or manager) writes the existing marker.
+3. **Search.** `GET …/cowork-session-search` matches up to five literal terms (LIKE with escaped
+   `%`/`_`, a `pg_trgm` GIN index on `lower(body)`) newest first, within the company, a project or
+   one session, optionally including archived ones. The first page fixes an upper bound
+   (`until`) sealed in the cursor with the caller, tenant, company and query, so concurrent
+   appends never shift pages and a cursor of another query, person or scope is refused. Totals
+   are capped at 1000; snippets are 160 characters around the first match.
+   `GET …/message-window` returns the messages around one visible message with a cursor that
+   continues the normal history paging.
+4. **Personal organization.** Pins (≤ 20, ordered, replaced as a whole against the expected
+   order), read position and groups are rows keyed by the person (`project.read` suffices).
+   Groups are private, grant nothing, and list only members the person can still see.
+5. **Reviewed lifecycle.** `POST …/cowork-session-lifecycle/preview` lists exactly the sessions an
+   archive/restore/delete would change, the caller's role over each and the consequence. The
+   confirmation carries that set with each `metadataRevision` (and the group's revision); any
+   change, a lost grant or a group edit makes it 412/403 and nothing is applied. It is idempotent
+   on `clientRequestId` (`cowork_session_lifecycle_requests`, request digest; same ID with a
+   different body is 422).
+6. **Retention.** `cowork_session_purge` also drops empty groups untouched for 30 days and
+   lifecycle request records after 30 days. Purge, holds and marker reapplication on restore
+   are unchanged and cover the new rows through cascades.
+7. **Web.** The session list searches (state in the URL, so Back returns to the same results),
+   groups by project or last use, shows pins, unread counts and the person's groups; a hit opens
+   the message window and focuses the exact message. The detail page adds read position,
+   people, rename and archive/restore links; `sessions/review` shows the preview before any
+   archive, restore or delete; `sessions/groups/[groupId]` edits a group.
