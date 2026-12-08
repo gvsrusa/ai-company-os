@@ -18,4 +18,5 @@ export const MORE_SECTIONS = [
   ['worker-pools', 'Worker pools'],
   ['agents/models', 'Models and providers'],
   ['secrets', 'Secrets'],
+  ['routines', 'Routines'],
 ] as const;
