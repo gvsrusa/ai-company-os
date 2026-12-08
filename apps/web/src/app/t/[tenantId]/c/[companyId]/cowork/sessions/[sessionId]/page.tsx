@@ -12,7 +12,9 @@ import {
   SessionMessageWindow,
   SessionSharing,
   SessionRecent,
+  SessionTurnList,
   TaskPage,
+  TurnActions,
 } from '@aicos/contracts';
 import { PageHead, Section, Strip } from '@/components/bits';
 import { ActionForm } from '@/components/action-form';
@@ -32,6 +34,8 @@ import {
 import { safeReturn } from '../history-model';
 import { groupByProject, referenceHref, referenceLabel } from '../model';
 import { SessionComposer, type ReferenceOption } from '../session-composer';
+import { TurnCard } from '../turn-card';
+import { TurnComposer } from '../turn-composer';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
 export const metadata: Metadata = { title: 'Cowork session' };
@@ -72,7 +76,7 @@ export default async function CoworkSessionPage({
   // A session of another company opened under this company's URL is not found here.
   if (session.companyId !== companyId) notFound();
   const p$ = `/v1/projects/${encodeURIComponent(session.project.id)}`;
-  const [history, project, tasks] = await Promise.all([
+  const [history, project, tasks, turnAids, turns] = await Promise.all([
     // Cowork 14b: a search hit opens the window around its message, even far back in history.
     message && !older
       ? attempt(
@@ -95,6 +99,9 @@ export default async function CoworkSessionPage({
         ),
     api(Project, p$, t),
     api(TaskPage, `${p$}/tasks?view=active&limit=50`, t),
+    // Cowork 14c: if turns cannot be read, only their section says so.
+    api(TurnActions, `${s$}/turn-actions`, t),
+    api(SessionTurnList, `${s$}/turns`, t),
   ]);
   const cowork = `/t/${tenantId}/c/${companyId}/cowork`;
   const base = `${cowork}/sessions`;
@@ -282,6 +289,51 @@ export default async function CoworkSessionPage({
                   </p>
                 )}
               </>
+            )}
+          </Section>
+          <Section id="turns" title="Runs from this session">
+            {!turns.ok ? (
+              <p className="notice error m-0" role="alert">
+                The runs of this session could not be read. Nothing changed; reload to try again.
+              </p>
+            ) : turns.data.items.length === 0 ? (
+              <p className="m-0 mb-3 text-muted-foreground">
+                No runs yet. Review and start one below; you see its steps here as they happen.
+              </p>
+            ) : (
+              <div className="mb-4 grid gap-4">
+                {/* ponytail: the 5 newest turns follow live; older ones open from the run link. */}
+                {turns.data.items.slice(0, 5).map((x) => (
+                  <TurnCard
+                    key={`${me.id}:${x.id}`}
+                    tenantId={tenantId}
+                    sessionId={session.id}
+                    turn={x}
+                    prompt={
+                      history.kind === 'ok'
+                        ? (history.data.items.find((m) => m.id === x.messageId)?.body ?? null)
+                        : null
+                    }
+                  />
+                ))}
+              </div>
+            )}
+            {turnAids.ok ? (
+              <TurnComposer
+                key={`${me.id}:${session.id}`}
+                tenantId={tenantId}
+                companyId={companyId}
+                sessionId={session.id}
+                projectId={session.project.id}
+                aids={turnAids.data}
+                sendId={randomUUID()}
+              />
+            ) : (
+              <p className="notice m-0" role="status">
+                {turnAids.status === 403
+                  ? 'Your role cannot start work from this session.'
+                  : 'What you can run here could not be read. Reload to try again.'}
+              </p>
             )}
           </Section>
           <Section id="write" title="Write">
