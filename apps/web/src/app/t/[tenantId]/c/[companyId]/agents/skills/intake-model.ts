@@ -53,11 +53,17 @@ export function intakeHref(
   return `/t/${tenantId}/c/${companyId}/agents/skills${s ? `?${s}` : ''}${hash ? `#${hash}` : ''}`;
 }
 
+/** What a person can upload (the dialog's choices). */
 export const SOURCE_KIND_LABELS = {
   folder: 'One package folder',
   parent: 'A folder of several packages',
   zip: 'A ZIP archive',
   skillMd: 'One SKILL.md file',
+} as const;
+/** Every intake source as shown on an intake, including Cowork 25 registry imports. */
+export const INTAKE_SOURCE_LABELS = {
+  ...SOURCE_KIND_LABELS,
+  registry: 'Public registry import',
 } as const;
 
 const ISSUE_LABELS: Record<Issue['code'], string> = {

@@ -149,6 +149,14 @@ import {
   SkillTaskExclusions,
 } from './skill-versions.js';
 import {
+  SkillRegistryIntake,
+  SkillRegistryIntakeCreate,
+  SkillRegistryPackage,
+  SkillRegistrySearch,
+  SkillRegistrySearchQuery,
+  SkillRegistryVersionsQuery,
+} from './skill-registry.js';
+import {
   PlanDraftSkillReceipt,
   SkillIntake,
   SkillIntakeCreate,
@@ -894,6 +902,11 @@ export const API_ROUTES = [
   ['post', '/v1/companies/:companyId/skill-revocation-previews'],
   ['post', '/v1/companies/:companyId/skill-revocation-batches'],
   ['get', '/v1/plan-drafts/:draftId/skills'],
+  // Cowork 25 (ADR-0234): read-only public skill registry search, versions and import.
+  ['get', '/v1/companies/:companyId/skill-registry/search'],
+  ['get', '/v1/companies/:companyId/skill-registry/versions'],
+  ['post', '/v1/companies/:companyId/skill-registry/intakes'],
+  ['get', '/v1/companies/:companyId/skill-registry/intakes/:intakeId'],
   ['get', '/v1/companies/:companyId/execution-policy'],
   ['put', '/v1/companies/:companyId/execution-policy'],
   ['post', '/v1/companies/:companyId/model-endpoints'],
@@ -3459,6 +3472,43 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/plan-drafts/{draftId}/skills': {
         get: tenantGet({ draftId: Uuid }, PlanDraftSkillReceipt),
+      },
+      // Cowork 25 (ADR-0234): read-only public skill registry search, versions and import.
+      '/v1/companies/{companyId}/skill-registry/search': {
+        get: tenantGet({ companyId: Uuid }, SkillRegistrySearch, SkillRegistrySearchQuery),
+      },
+      '/v1/companies/{companyId}/skill-registry/versions': {
+        get: tenantGet({ companyId: Uuid }, SkillRegistryPackage, SkillRegistryVersionsQuery),
+      },
+      '/v1/companies/{companyId}/skill-registry/intakes': {
+        post: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid }),
+            header: tenantHeader.extend({ 'idempotency-key': z.string().min(8).max(128) }),
+          },
+          requestBody: json(SkillRegistryIntakeCreate),
+          responses: {
+            '200': {
+              description: 'The same reviewed bytes are already staged; that intake',
+              ...json(SkillRegistryIntake),
+            },
+            '201': {
+              description: 'Downloaded, verified and staged for review; nothing installed',
+              ...json(SkillRegistryIntake),
+            },
+            ...errors,
+            '409': problem(
+              'The version is unlisted or withdrawn, or the registry lists other bytes',
+            ),
+            '413': problem('The version exceeds an intake ceiling; nothing stored'),
+            '422': problem('The archive is unreadable or not one package, or key reuse'),
+            '502': problem('Redirect away from the registry, bad answer or digest mismatch'),
+            '503': problem('No qualified registry is available'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/skill-registry/intakes/{intakeId}': {
+        get: tenantGet({ companyId: Uuid, intakeId: Uuid }, SkillRegistryIntake),
       },
       '/v1/companies/{companyId}/model-endpoints': {
         post: tenantCreate({ companyId: Uuid }, ModelEndpointCreate, ModelEndpoint),

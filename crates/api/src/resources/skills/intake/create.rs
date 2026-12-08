@@ -352,7 +352,7 @@ async fn create_inner(
 }
 
 /// Removes the tenant's expired staged packages (ADR-0223 addendum: within 24 h).
-pub(super) async fn dispose(tx: &mut Tx) -> Result<(), Problem> {
+pub(in crate::resources::skills) async fn dispose(tx: &mut Tx) -> Result<(), Problem> {
     sqlx::query("SELECT skill_intake_dispose()")
         .execute(&mut **tx)
         .await?;
@@ -469,7 +469,7 @@ pub(super) async fn item_json(
 }
 
 /// `SkillIntake`: the intake with every item, as the caller may see it now.
-pub(super) async fn intake_json(
+pub(in crate::resources::skills) async fn intake_json(
     tx: &mut Tx,
     role: &str,
     company: &str,
