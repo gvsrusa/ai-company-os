@@ -61,3 +61,16 @@ lands on the next one, and a retried or double-clicked send that runs twice.
 - Drafts are ordinary conversation bodies: they go with their session (0208/0214 purge, 30 days
   after last use) and are hidden at once when the person loses their role on the session.
 - The 14c confirmation is now `compose::commit` plus a hand-off; its behaviour is unchanged.
+
+## Batch 7 addendum: hosted runtime wiring
+
+- The hosted agent workflow adopts the protocol behind the patch marker `hosted-session-turn-v1`.
+  A run first asks `GET /v1/agent-runs/{run}/session-turn` whether it belongs to a session turn;
+  only those runs fetch interjections. Histories without the marker replay unchanged.
+- At each model-step boundary the workflow fetches `/interjections` with the signed envelope (the
+  first fetch declares `interjection.v1`), appends each new note once to the durable message list
+  as a user message (pinned, so windowing keeps it), and after the step acknowledges its digest as
+  `delivered`. If the step cannot run (`ModelJobTooLarge`) it records `rejected` with a reason.
+- A fetch failure skips that boundary; a lost acknowledgement is retried at the next boundary and
+  otherwise left to the API's `outcome_unknown` fence. A note never moves to another turn.
+- Private (pool) runtimes keep ordinary queueing; they do not fetch.

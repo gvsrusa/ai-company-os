@@ -22,7 +22,7 @@ pub(in crate::resources::channels) mod identity;
 mod ingress;
 pub(in crate::resources::channels) mod lark;
 pub(in crate::resources::channels) mod pairing;
-mod routes;
+pub(in crate::resources::channels) mod routes;
 pub(in crate::resources::channels) mod slack;
 pub(in crate::resources::channels) mod wechat;
 pub(in crate::resources::channels) mod wecom;
@@ -340,7 +340,6 @@ pub(in crate::resources::channels) enum Sent {
 
 /// What to do after a send. An ambiguous outcome is reconciled, never blindly retried. Used by
 /// the delivery integration (integrator-owned `bindings/delivery.rs`).
-#[allow(dead_code)]
 #[derive(Debug, PartialEq)]
 pub(in crate::resources::channels) enum Next {
     Done,
@@ -350,7 +349,6 @@ pub(in crate::resources::channels) enum Next {
     Stop,
 }
 
-#[allow(dead_code)]
 pub(in crate::resources::channels) fn next_step(sent: &Sent) -> Next {
     match sent {
         Sent::Delivered(_) => Next::Done,
@@ -606,6 +604,33 @@ impl Adapter {
             Err(_) => return Sent::Unreached,
         };
         let Some(call) = text_call(self.provider, creds, token.as_deref(), conversation, text)
+        else {
+            return Sent::Rejected(400, "provider_rejected");
+        };
+        sent_of(self.provider, &self.call(&call).await)
+    }
+
+    /// A DingTalk action card linking one authenticated record (no other provider has one here:
+    /// they get plain text).
+    pub async fn send_card(
+        &self,
+        creds: &Creds,
+        user: &str,
+        title: &str,
+        text: &str,
+        link: &str,
+    ) -> Sent {
+        if self.provider != Provider::Dingtalk {
+            return Sent::Rejected(400, "provider_rejected");
+        }
+        let token = match self.token(creds).await {
+            Ok(t) => t,
+            Err(Identity::Rejected) => return Sent::Rejected(401, "token_rejected"),
+            Err(_) => return Sent::Unreached,
+        };
+        let Some(call) = token
+            .as_deref()
+            .and_then(|t| dingtalk::card_call(creds, t, user, title, text, link))
         else {
             return Sent::Rejected(400, "provider_rejected");
         };

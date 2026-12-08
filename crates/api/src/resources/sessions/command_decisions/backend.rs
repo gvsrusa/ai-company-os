@@ -111,6 +111,27 @@ async fn status_of(
     parse(&raw)
 }
 
+/// `GET /v1/agent-runs/{run_id}/session-turn`: the identity of the run's own session turn (what
+/// a hosted run binds its questions, invocation requests and interjection fetches to). A run that
+/// is not a session turn's run is 404, so the runtime keeps its ordinary behaviour.
+pub(super) async fn turn_identity(
+    State(app): State<App>,
+    Extension(id): Extension<RequestId>,
+    Path(run): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    async {
+        let r = open(&app, &headers, &run).await?;
+        let t = &r.turn;
+        let out = json!({"runId":r.run,"sessionId":t["sessionId"],"turnId":t["turnId"],
+            "toolRevision":t["toolRevision"],"state":t["state"]});
+        r.ctx.tx.commit().await?;
+        Ok::<_, Problem>(Entity(out).into_response())
+    }
+    .await
+    .unwrap_or_else(|e| e.response(&id))
+}
+
 /// `POST /v1/agent-runs/{run_id}/session-decisions`: ask a question or an invocation decision.
 pub(super) async fn create_request(
     State(app): State<App>,

@@ -1950,6 +1950,7 @@ export const API_ROUTES = [
   ['put', '/v1/companies/:companyId/channels/:provider'],
   ['post', '/v1/companies/:companyId/channels/:provider/challenges'],
   ['post', '/v1/companies/:companyId/channels/:provider/tests'],
+  ['post', '/v1/companies/:companyId/channels/:provider/deliveries/retry'],
   ['post', '/v1/channel-ingress/:provider/:endpointId'],
   // ADR-0239 (Cowork 27): reviewed support reports and confirmed delivery.
   ['get', '/v1/companies/:companyId/feedback'],
@@ -2478,6 +2479,19 @@ function channelAdapterPaths() {
           '409': problem(
             `No account (\`channel_account_unverified\`), another provider account while bound (\`channel_account_in_use\`), unsupported operation (\`channel_operation_unsupported\`) or ${notPermitted}`,
           ),
+        },
+      }),
+    },
+    '/v1/companies/{companyId}/channels/{provider}/deliveries/retry': {
+      post: op({
+        requestParams: { path, header: tenantHeader },
+        responses: {
+          '200': {
+            description:
+              'One delivery pass for the account (loopback stand-in only; nothing is qualified)',
+            ...json(ChannelDeliveryPass),
+          },
+          ...errors,
         },
       }),
     },

@@ -89,7 +89,6 @@ pub(in crate::resources::channels) fn text_call(
 
 /// An action card linking one authenticated record. Mounted by the delivery integration
 /// (integrator-owned `bindings/delivery.rs`), which pairs it with [`card_fallback`].
-#[allow(dead_code)]
 pub(in crate::resources::channels) fn card_call(
     creds: &Creds,
     token: &str,
@@ -107,7 +106,6 @@ pub(in crate::resources::channels) fn card_call(
     )
 }
 
-#[allow(dead_code)]
 /// Whether a refused card is followed by its plain-text fallback. Only a definite refusal is:
 /// an unknown or accepted outcome is reconciled first, so the person never gets both.
 pub(in crate::resources::channels) fn card_fallback(card: &Sent) -> bool {

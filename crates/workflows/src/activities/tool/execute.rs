@@ -362,6 +362,16 @@ impl RunActivities {
         let seq = workspace::seq(&input)?;
         let raw = s(&input["call"], "name");
         authorize_effect(self, &scope, "tool", seq, raw).await?;
+        // Cowork 14e (ADR-0243 addendum): a session decision on this call is consumed through
+        // `…/use` immediately before the effect, outside this transaction; only an authorized use
+        // lets the call run, and an earlier attempt's use is never repeated.
+        let consumed = match input.get("decision").filter(|d| d.is_object()) {
+            None => None,
+            Some(d) => Some(
+                self.consume_allow(s(&input, "token"), &scope, d, &input["call"]["arguments"])
+                    .await?,
+            ),
+        };
         let mut tx = self.transaction(&scope).await?;
         let run = workspace::run(&mut tx, &scope).await?;
         let offered = offers(&mut tx, &scope).await?;
@@ -390,6 +400,19 @@ impl RunActivities {
             json!({"argumentsPreview":message::preview(&call.args.to_string())}),
         )
         .await?;
+        let decided = &input["decision"]["requestId"];
+        if let Some(Err((why, held))) = &consumed {
+            let mut event = json!({"reason":why,"decisionRequestId":decided});
+            if *held {
+                event["held"] = true.into();
+                event["outcome"] = "unknown".into();
+            }
+            call.emit(&mut tx, 1, "TOOL_REJECTED", event).await?;
+            tx.commit().await?;
+            return Ok(
+                json!({"allowed":false,"content":format!("Refused: {why}. Continue without it.")}),
+            );
+        }
         let reason = match decision(
             &input["call"],
             name,
@@ -409,7 +432,11 @@ impl RunActivities {
                 json!({"allowed":false,"content":format!("Refused: {reason}. Continue without it.")}),
             );
         }
-        call.emit(&mut tx, 1, "TOOL_ALLOWED", json!({})).await?;
+        let allowed = match &consumed {
+            Some(Ok(id)) => json!({"decisionRequestId":id}),
+            _ => json!({}),
+        };
+        call.emit(&mut tx, 1, "TOOL_ALLOWED", allowed).await?;
         let result = call.execute(self, ctx, &mut tx, entry.as_ref()).await;
         call.finish(tx, result, true).await
     }

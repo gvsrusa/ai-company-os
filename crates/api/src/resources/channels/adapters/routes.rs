@@ -295,7 +295,7 @@ async fn configure_inner(
 }
 
 /// Resolve an account's credential references into values for one call.
-pub(super) async fn resolve(
+pub(in crate::resources::channels) async fn resolve(
     app: &App,
     ctx: &mut TenantScope,
     company: &str,

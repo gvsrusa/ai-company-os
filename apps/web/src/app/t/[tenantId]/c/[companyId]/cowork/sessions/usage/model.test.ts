@@ -8,6 +8,10 @@ import {
   contextSay,
   costParts,
   shouldFollow,
+  usageChanged,
+  followHold,
+  accessLost,
+  HOLD_REFRESH_MAX,
   tokensSay,
 } from './model';
 
@@ -159,5 +163,40 @@ describe('turn usage gauge wording (08c)', () => {
       ),
     ).toBe(true);
     expect(shouldFollow(usage({ result: 'unavailable' }))).toBe(false);
+  });
+});
+
+describe('watermark-driven refresh', () => {
+  const a = `sha256:${'a'.repeat(64)}`;
+  const b = `sha256:${'b'.repeat(64)}`;
+  it('reads only when the watermark changes', () => {
+    expect(usageChanged(a, a)).toBe(false);
+    expect(usageChanged(a, b)).toBe(true);
+    expect(usageChanged(undefined, a)).toBe(true);
+    // A page that does not carry a watermark never triggers a read.
+    expect(usageChanged(a, undefined)).toBe(false);
+    expect(usageChanged(undefined, undefined)).toBe(false);
+    // No model call yet is a state of its own, distinct from any observation.
+    expect(usageChanged(null, null)).toBe(false);
+    expect(usageChanged(a, null)).toBe(true);
+    expect(usageChanged(null, a)).toBe(true);
+  });
+  it('follows an unsettled hold after the stream ends, within a bound', () => {
+    const held = usage({
+      turnState: 'completed',
+      totals: { ...usage().totals!, attempts: { ...usage().totals!.attempts, held: 1 } },
+    });
+    expect(followHold(held, 0)).toBe(true);
+    expect(followHold(held, HOLD_REFRESH_MAX - 1)).toBe(true);
+    expect(followHold(held, HOLD_REFRESH_MAX)).toBe(false);
+    expect(followHold(usage({ turnState: 'completed' }), 0)).toBe(false);
+    expect(followHold(usage({ result: 'unavailable', totals: held.totals }), 0)).toBe(false);
+    expect(followHold(null, 0)).toBe(false);
+  });
+  it('treats 403 and 404 as lost access', () => {
+    expect(accessLost(403)).toBe(true);
+    expect(accessLost(404)).toBe(true);
+    expect(accessLost(500)).toBe(false);
+    expect(accessLost(0)).toBe(false);
   });
 });

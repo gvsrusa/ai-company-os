@@ -39,7 +39,6 @@ import { groupByProject, referenceHref, referenceLabel } from '../model';
 import { SessionComposer, type ReferenceOption } from '../session-composer';
 import { TurnCard } from '../turn-card';
 import { TurnComposer } from '../turn-composer';
-import { TurnUsageGauge } from '../usage/turn-usage';
 import { TurnDecisionCards } from '../command-decisions/turn-decisions';
 import { SessionTools } from '../session-tools';
 import { DraftQueuePane } from '../draft-queue/draft-queue';
@@ -335,21 +334,15 @@ export default async function CoworkSessionPage({
               </p>
             ) : (
               <div className="mb-4 grid gap-4">
-                {turns.data.items[0] && (
-                  <TurnUsageGauge
-                    key={`${me.id}:${turns.data.items[0].id}`}
-                    tenantId={tenantId}
-                    sessionId={session.id}
-                    turnId={turns.data.items[0].id}
-                  />
-                )}
                 {/* ponytail: the 5 newest turns follow live; older ones open from the run link. */}
-                {turns.data.items.slice(0, 5).map((x) => (
+                {turns.data.items.slice(0, 5).map((x, i) => (
                   <div key={`${me.id}:${x.id}`} className="grid gap-2">
+                    {/* 08c: the newest turn's card also drives its usage gauge by watermark. */}
                     <TurnCard
                       tenantId={tenantId}
                       sessionId={session.id}
                       turn={x}
+                      withUsage={i === 0}
                       prompt={
                         history.kind === 'ok'
                           ? (history.data.items.find((m) => m.id === x.messageId)?.body ?? null)

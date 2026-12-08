@@ -69,3 +69,22 @@ effect. A control request is not evidence: a stop is only real once the backend 
   consume an allow is integrator-owned (worker dispatch and the effect fence) and uses the routes
   above unchanged.
 - Existing task review questions and platform approvals are untouched.
+
+## Batch 7 addendum: hosted runtime wiring
+
+- Behind the patch marker `hosted-session-turn-v1`, a session turn's hosted run offers an
+  `ask_person` tool (prompt, options, multiple). Asking creates a question through the signed run
+  API, waits durably (backoff timers up to 15 s, expiry at most one hour and never past the run
+  deadline) and returns the answer, a decline or the expiry as the tool result. A worker restart
+  resumes the same wait; request client IDs derive from the run and the call sequence, so a replay
+  never creates a second request.
+- A session turn's high-risk tool call (risk `high`, REST GETs excluded) first records an
+  invocation request carrying the redacted arguments, their digest and the turn's tool revision,
+  and waits for a person. Denied, expired or closed requests end the call as refused.
+- An allow is consumed with `POST .../session-decisions/{request}/use` immediately before the
+  effect, after the worker's own authority and run-effect fence checks, outside its transaction.
+  The API rechecks arguments, tool revision, authority, budget and the fence. An ambiguous use
+  (transport failure or already used) is held: the call is refused and never repeated.
+- The allow is additional: the existing platform approval for the effect is still raised.
+- The turn's tool revision comes from a new run-authenticated read,
+  `GET /v1/agent-runs/{run}/session-turn` (404 when the run is not a session turn's).
