@@ -84,6 +84,7 @@ export * from './oneshot-routines.js';
 export * from './routine-recurrence.js';
 export * from './channel-bindings.js';
 export * from './channel-pairing.js';
+export * from './channel-adapters.js';
 export * from './feedback.js';
 export * from './browser-sessions.js';
 export * from './role-hire.js';

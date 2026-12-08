@@ -465,6 +465,16 @@ export const ERROR_CODES = {
   /** ADR-0231 addendum (19b): the schedule's authority (draft, enabled, paused, ended) does not
    * allow the action now. */
   routine_authority_conflict: 409,
+  /** Cowork 21: the provider account is missing or not verified, so nothing can be paired. */
+  channel_account_unverified: 409,
+  /** Cowork 21: new credentials name another provider account while conversations are bound. */
+  channel_account_in_use: 409,
+  /** Cowork 21: personal WeChat has no permitted integration. */
+  channel_provider_not_permitted: 409,
+  /** Cowork 21: the adapter has no path for this operation or payload at this build. */
+  channel_operation_unsupported: 409,
+  /** Cowork 21: the adapter is not qualified, so its provider callbacks are not accepted. */
+  channel_adapter_unavailable: 409,
   /** ADR-0232: the company has no verified Telegram bot, so no chat can be bound. */
   channel_bot_unverified: 409,
   /** ADR-0232: the new token is another bot while chats are bound to the current one. */
