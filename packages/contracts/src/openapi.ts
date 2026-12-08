@@ -356,6 +356,22 @@ import {
   TelegramWebhookAck,
 } from './channel-bindings.js';
 import {
+  ChannelPairingApprove,
+  ChannelPairingApproved,
+  ChannelPairingOverview,
+  ChannelPairingReject,
+  ChannelPairingRejected,
+  ChannelProviderTest,
+  ChannelProviderTestRun,
+  ChannelReturnConfirm,
+  ChannelReturnDecided,
+  ChannelReturnPass,
+  ChannelReturnPreview,
+  ChannelReturnReject,
+  ChannelReturnRequest,
+  ChannelReturnSourceList,
+} from './channel-pairing.js';
+import {
   FeedbackOverview,
   FeedbackPreview,
   FeedbackReconcile,
@@ -1609,6 +1625,17 @@ export const API_ROUTES = [
   ['get', '/v1/channel-drafts/:draftId'],
   ['post', '/v1/channel-handoffs/redeem'],
   ['post', '/webhooks/telegram/:endpointId'],
+  // ADR-0232 addendum (Cowork 20b): pairing queue, provider tests and file return.
+  ['get', '/v1/companies/:companyId/channels/pairing'],
+  ['post', '/v1/companies/:companyId/channels/telegram/tests'],
+  ['post', '/v1/companies/:companyId/channels/telegram/returns/retry'],
+  ['post', '/v1/channel-pairings/:challengeId/approve'],
+  ['post', '/v1/channel-pairings/:challengeId/reject'],
+  ['get', '/v1/channel-return-requests/:requestId'],
+  ['get', '/v1/channel-return-requests/:requestId/sources'],
+  ['get', '/v1/channel-return-requests/:requestId/preview'],
+  ['post', '/v1/channel-return-requests/:requestId/confirm'],
+  ['post', '/v1/channel-return-requests/:requestId/reject'],
   // ADR-0239 (Cowork 27): reviewed support reports and confirmed delivery.
   ['get', '/v1/companies/:companyId/feedback'],
   ['put', '/v1/companies/:companyId/feedback/destination'],
@@ -2051,6 +2078,108 @@ function channelBindingPaths() {
           '429': problem('Too many deliveries from this client IP'),
         },
       },
+    },
+  };
+}
+
+/** ADR-0232 addendum (Cowork 20b): pairing queue, provider tests and file return. */
+function channelPairingPaths() {
+  const company = z.object({ companyId: Uuid });
+  const challenge = z.object({ challengeId: Uuid });
+  const request = z.object({ requestId: Uuid });
+  return {
+    '/v1/companies/{companyId}/channels/pairing': {
+      get: tenantGet({ companyId: Uuid }, ChannelPairingOverview),
+    },
+    '/v1/companies/{companyId}/channels/telegram/tests': {
+      post: op({
+        requestParams: { path: company, header: tenantHeader },
+        requestBody: json(ChannelProviderTestRun),
+        responses: {
+          '201': { description: 'The recorded observation', ...json(ChannelProviderTest) },
+          ...errors,
+          '409': problem('No verified bot (`channel_bot_unverified`)'),
+        },
+      }),
+    },
+    '/v1/companies/{companyId}/channels/telegram/returns/retry': {
+      post: op({
+        requestParams: { path: company, header: tenantHeader },
+        responses: {
+          '200': { description: 'One file return pass', ...json(ChannelReturnPass) },
+          ...errors,
+        },
+      }),
+    },
+    '/v1/channel-pairings/{challengeId}/approve': {
+      post: op({
+        requestParams: { path: challenge, header: tenantHeader },
+        requestBody: json(ChannelPairingApprove),
+        responses: {
+          '200': {
+            description: 'Already approved: the same binding',
+            ...json(ChannelPairingApproved),
+          },
+          '201': { description: 'Approved and bound', ...json(ChannelPairingApproved) },
+          ...errors,
+          '409': problem(
+            'Closed (`channel_challenge_closed`), another chat (`channel_identity_mismatch`) or already bound (`channel_binding_exists`)',
+          ),
+        },
+      }),
+    },
+    '/v1/channel-pairings/{challengeId}/reject': {
+      post: op({
+        requestParams: { path: challenge, header: tenantHeader },
+        requestBody: json(ChannelPairingReject),
+        responses: {
+          '200': { description: 'Rejected (or already rejected)', ...json(ChannelPairingRejected) },
+          ...errors,
+          '409': problem('Already approved or replaced (`channel_challenge_closed`)'),
+        },
+      }),
+    },
+    '/v1/channel-return-requests/{requestId}': {
+      get: tenantGet({ requestId: Uuid }, ChannelReturnRequest),
+    },
+    '/v1/channel-return-requests/{requestId}/sources': {
+      get: tenantGet({ requestId: Uuid }, ChannelReturnSourceList),
+    },
+    '/v1/channel-return-requests/{requestId}/preview': {
+      get: tenantGet({ requestId: Uuid }, ChannelReturnPreview, z.object({ artifactId: Uuid })),
+    },
+    '/v1/channel-return-requests/{requestId}/confirm': {
+      post: op({
+        requestParams: { path: request, header: tenantHeader },
+        requestBody: json(ChannelReturnConfirm),
+        responses: {
+          '200': {
+            description: 'Already confirmed: the same selection',
+            ...json(ChannelReturnDecided),
+          },
+          '201': {
+            description: 'Selection pinned and delivery attempted',
+            ...json(ChannelReturnDecided),
+          },
+          ...errors,
+          '409': problem(
+            'Closed (`channel_return_closed`), destination changed (`channel_return_destination_changed`), source not shareable (`channel_return_source_ineligible`) or no current credential test (`channel_provider_test_required`)',
+          ),
+          '412': problem('The request changed since it was read'),
+        },
+      }),
+    },
+    '/v1/channel-return-requests/{requestId}/reject': {
+      post: op({
+        requestParams: { path: request, header: tenantHeader },
+        requestBody: json(ChannelReturnReject),
+        responses: {
+          '200': { description: 'Declined (or already declined)', ...json(ChannelReturnDecided) },
+          ...errors,
+          '409': problem('Already approved (`channel_return_closed`)'),
+          '412': problem('The request changed since it was read'),
+        },
+      }),
     },
   };
 }
@@ -4806,6 +4935,7 @@ export function buildOpenApi(): OpenApiDocument {
       ...oneShotRoutinePaths(),
       ...recurringRoutinePaths(),
       ...channelBindingPaths(),
+      ...channelPairingPaths(),
       ...feedbackPaths(),
       ...browserSessionPaths(),
       '/v1/companies/{companyId}/execution-policy': {

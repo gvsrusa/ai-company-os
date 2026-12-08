@@ -279,6 +279,12 @@ fn help(allowed: &[String]) -> String {
     if allowed.iter().any(|c| c == "draft") {
         lines.push("/draft <what you want>: prepare a plan request to review in the web app".into());
     }
+    if allowed.iter().any(|c| c == "file") {
+        lines.push(
+            "/file <which file>: ask for a file; it is sent only after review in the web app"
+                .into(),
+        );
+    }
     lines.push("Approvals, launches and spending happen only in AI Company OS.".into());
     lines.join("\n")
 }
@@ -381,7 +387,30 @@ async fn command_as_person(
                 ..Outcome::quiet("draft")
             })
         }
-        Command::Status | Command::Draft(_) => {
+        // Cowork 20b: a file request waits for review in web; nothing is sent from the chat.
+        Command::File(note) if allows("file") => {
+            let request = super::super::pairing::returns::record(
+                tx,
+                binding,
+                m.update_id,
+                m.message_id,
+                note,
+            )
+            .await?;
+            let path = format!("/t/{tenant}/c/{company}/integrations/channels/returns/{request}");
+            Ok(Outcome {
+                reply: Some(Reply {
+                    purpose: "file_request",
+                    text: format!(
+                        "File request received for {project_name}. Nothing is sent until it is reviewed in AI Company OS (sign-in required): {}{path}",
+                        web_base()
+                    ),
+                    record: Some(path),
+                }),
+                ..Outcome::quiet("file_request")
+            })
+        }
+        Command::Status | Command::Draft(_) | Command::File(_) => {
             let text = if matches!(command, Command::Draft("")) && allows("draft") {
                 format!("Say what you want after /draft.\n{}", help(allowed))
             } else {

@@ -67,3 +67,65 @@ from a chat. Deliveries over a third-party network can be refused, throttled or 
   endpoint through the definer function `auth.telegram_endpoint_target`.
 - 20b owns provider pairing queues and file/image return; each later provider qualifies its own
   identity and delivery semantics under this ADR.
+
+## Addendum: pairing queue, provider tests and file return (Cowork 20b, 2026-12-08)
+
+- **Source:** docs/design/cowork/BATCH5.md §20b, DECISIONS.md Batch 5 reservations (0226 / extend
+  0232). **Owner:** database (0226), api (`channels::pairing`), contracts (`channel-pairing.ts`),
+  web (Integrations › Channels: provider tests, pairing requests, file requests;
+  `…/channels/returns/<request>`). The Telegram adapter remains **not yet qualified**.
+
+### Decision
+
+8. **Pairing queue on top of 20's challenge.** A pairing request is a chat binding challenge.
+   Approval stays the same-person web confirmation of 20 (`POST /v1/channel-pairings/{id}/approve`
+   runs the same confirmation; repeating an approval of the identity already bound answers the
+   binding again with 200 and sends nothing twice). Its person or an owner/admin may reject an open
+   request (`state = rejected`, final, code dropped); removing is disconnecting. Owners and admins
+   read the company's challenges to review them. Every approve / reject / remove writes an
+   immutable `channel_pairing_decisions` receipt from a trigger in the same transaction.
+9. **Provider tests are per operation.** `credential` (owners/admins: `getMe` must answer as the
+   pinned bot id), `text_send`, `document_send`, `image_send` (the bound person, to their own
+   chat only) are recorded separately in `channel_provider_tests`, pinned to the bot version and
+   identity, current for 24 hours. A send passes only with a provider message id (DB check). A
+   429 sets the bot back-off; no answer is `unknown`. Confirming a file return requires a current
+   passing credential test (`channel_provider_test_required`).
+10. **File return is reviewed, pinned and keyed.** `/file <note>` from a binding that allows the
+    new `file` command records `channel_return_requests` (24 h) pinned to the bot, binding
+    revision, external sender, private chat and inbound update. The bound person or an
+    owner/admin previews one artifact against that destination and confirms it with the digest,
+    binding revision and request version they saw. The **authorized source** is an immutable
+    artifact of the binding's company that is company-level or produced by a run of the binding's
+    project (open), not a data export, PNG / plain text / CSV, whose bytes match its digest, and
+    that both the reviewer and the bound person (owner, admin or member) can read under RLS.
+    Confirmation writes an immutable `channel_return_selections` row (DB-checked against the
+    request, binding revision, bot version and identity, artifact digest/size/MIME) and exactly
+    one `channel_return_attempts` row keyed by the selection. A repeated identical confirmation
+    replays; a different one is `channel_return_closed`.
+11. **Recheck immediately before bytes leave.** The drain holds the binding for share and fences
+    the attempt when the binding is disconnected or at another revision (`binding_disconnected`
+    / `binding_changed`), the bot is no longer verified at the pinned version and identity
+    (`bot_replaced`), the bound person may no longer share company files (`person_ineligible`) or
+    the artifact is no longer authorized for them with the pinned digest (`source_revoked`).
+    Disconnect and bot reconfiguration fence queued returns in the same transaction (triggers).
+    `sendDocument` / `sendPhoto` go only to the adapter's base URL and the pinned chat id; the
+    caller can name neither a URL nor a chat.
+12. **Honest outcomes.** As for text: delivered only with the provider message id; 429 and no
+    connection requeue (429 holds the whole bot); anything else ambiguous is `unknown` and never
+    resent. A send left `sending` for over two minutes (interrupted process) is reconciled to
+    `unknown` (`interrupted`): the Bot API cannot read back what a bot sent, so there is no
+    provider evidence to reconcile against and no blind resend.
+13. **Retention.** Decisions, tests, finished requests, selections and attempts are content-free
+    receipts purged after 90 days by the drain; a request's note is cleared once decided.
+
+### Consequences
+
+- Four new 409 codes: `channel_return_closed`, `channel_return_destination_changed`,
+  `channel_return_source_ineligible`, `channel_provider_test_required`.
+- Tables (ENABLE+FORCE RLS, composite tenant keys): `channel_pairing_decisions`,
+  `channel_provider_tests`, `channel_return_requests`, `channel_return_selections`,
+  `channel_return_attempts`. 0217 checks widened: command `file`, challenge state `rejected`,
+  inbound disposition `file_request`, outbound purpose `file_request`.
+- 09b private-pin return is not offered: it waits for qualified private source delivery. Only
+  artifacts are returnable. Live Telegram file return waits for real bot qualification, recorded
+  per operation (credential, text, document, image) with its own receipt.

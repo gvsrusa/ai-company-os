@@ -34,7 +34,7 @@ fn commands(body: &serde_json::Map<String, Value>, errors: &mut Vec<Value>) -> V
                     _ => {
                         errors.push(issue(
                             "commands",
-                            "Expected distinct commands from: status, draft",
+                            "Expected distinct commands from: status, draft, file",
                         ));
                         return out;
                     }
@@ -43,7 +43,7 @@ fn commands(body: &serde_json::Map<String, Value>, errors: &mut Vec<Value>) -> V
         }
         _ => errors.push(issue(
             "commands",
-            "Expected one or two commands from: status, draft",
+            "Expected one to three commands from: status, draft, file",
         )),
     }
     // Stored in a canonical order, so the binding's scope compares exactly.
@@ -194,7 +194,11 @@ pub(super) async fn confirm(
         .unwrap_or_else(|e| e.response(&id))
 }
 
-async fn confirm_inner(app: &App, challenge: String, req: Request) -> Result<Response, Problem> {
+pub(in crate::resources::channels) async fn confirm_inner(
+    app: &App,
+    challenge: String,
+    req: Request,
+) -> Result<Response, Problem> {
     let mut ctx = scope(app, req.headers(), None, "task.write").await?;
     let challenge = uuid_param("challengeId", &challenge)?;
     let body = input::object(&req)?;

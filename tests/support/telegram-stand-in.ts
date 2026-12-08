@@ -13,9 +13,43 @@ export type SendMode = 'ok' | '429' | '400' | '403' | '500' | 'drop';
 
 export interface StandInSend {
   token: string;
+  /** sendMessage, sendDocument or sendPhoto. */
+  method: string;
   chatId: number;
   text: string;
+  /** Cowork 20b: the file a sendDocument / sendPhoto carried. */
+  file?: { field: string; name: string; type: string; bytes: Buffer };
   answered: SendMode;
+}
+
+/** Parse a multipart/form-data body into its fields and the one file part. */
+function multipart(raw: Buffer, contentType: string) {
+  const boundary = /boundary=([^;]+)/.exec(contentType)?.[1];
+  const fields: Record<string, string> = {};
+  let file: StandInSend['file'];
+  if (!boundary) return { fields, file };
+  const sep = Buffer.from(`--${boundary}`);
+  let at = raw.indexOf(sep);
+  while (at !== -1) {
+    const next = raw.indexOf(sep, at + sep.length);
+    if (next === -1) break;
+    const part = raw.subarray(at + sep.length + 2, next - 2);
+    const split = part.indexOf('\r\n\r\n');
+    const head = part.subarray(0, split).toString('utf8');
+    const body = part.subarray(split + 4);
+    const name = /name="([^"]+)"/.exec(head)?.[1] ?? '';
+    const filename = /filename="([^"]*)"/.exec(head)?.[1];
+    if (filename !== undefined)
+      file = {
+        field: name,
+        name: filename,
+        type: /Content-Type: ([^\r\n]+)/i.exec(head)?.[1] ?? '',
+        bytes: Buffer.from(body),
+      };
+    else fields[name] = body.toString('utf8');
+    at = next;
+  }
+  return { fields, file };
 }
 
 export interface TelegramStandIn {
@@ -53,11 +87,11 @@ export async function startTelegramStandIn(
   const read = async (req: IncomingMessage) => {
     const chunks: Buffer[] = [];
     for await (const c of req) chunks.push(c as Buffer);
-    return Buffer.concat(chunks).toString('utf8');
+    return Buffer.concat(chunks);
   };
   const server = createServer((req, res) => {
     void (async () => {
-      const m = /^\/bot([^/]+)\/(getMe|sendMessage)$/.exec(req.url ?? '');
+      const m = /^\/bot([^/]+)\/(getMe|sendMessage|sendDocument|sendPhoto)$/.exec(req.url ?? '');
       const raw = await read(req);
       if (!m) return reply(res, 404, { ok: false, error_code: 404, description: 'Not Found' });
       const [, token, method] = m;
@@ -68,9 +102,24 @@ export async function startTelegramStandIn(
           ok: true,
           result: { id: bot.id, is_bot: true, first_name: 'Test bot', username: bot.username },
         });
-      const body = JSON.parse(raw || '{}') as { chat_id: number; text: string };
+      let body: { chat_id: number; text: string };
+      let file: StandInSend['file'];
+      if (method === 'sendMessage') {
+        body = JSON.parse(raw.toString('utf8') || '{}') as { chat_id: number; text: string };
+      } else {
+        const parsed = multipart(raw, String(req.headers['content-type'] ?? ''));
+        body = { chat_id: Number(parsed.fields.chat_id), text: parsed.fields.caption ?? '' };
+        file = parsed.file;
+      }
       const mode = state.next.shift() ?? 'ok';
-      state.sends.push({ token: token!, chatId: body.chat_id, text: body.text, answered: mode });
+      state.sends.push({
+        token: token!,
+        method: method!,
+        chatId: body.chat_id,
+        text: body.text,
+        ...(file ? { file } : {}),
+        answered: mode,
+      });
       switch (mode) {
         case 'ok':
           return reply(res, 200, {
