@@ -106,11 +106,14 @@ export type FolderWriteSettings = z.infer<typeof FolderWriteSettings>;
 
 // ------------------------------------------------------------------ proposing and staging
 
-export const FileBatchOperationKind = z.enum(['move', 'merge', 'delete']);
+/** What a person proposes directly; ADR-0219 addendum (09b) adds `import` (an intake pin) and
+ * `copy`, staged only through their own endpoints. */
+export const FileBatchProposedKind = z.enum(['move', 'merge', 'delete']);
+export const FileBatchOperationKind = z.enum(['move', 'merge', 'delete', 'import', 'copy']);
 
 export const FileBatchProposedOperation = z
   .object({
-    kind: FileBatchOperationKind,
+    kind: FileBatchProposedKind,
     sources: z.array(FileBatchPath).min(1).max(FILE_BATCH_MERGE_SOURCES),
     destination: FileBatchPath.nullable().optional(),
   })

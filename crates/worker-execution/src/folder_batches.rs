@@ -53,6 +53,12 @@ struct Staged {
     output: Option<Output>,
     check: String,
     reason: Option<String>,
+    /// ADR-0219 addendum: the intake item an `import` places (its source is the pinned file).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    intake: Option<String>,
+    /// A cross-root `copy` reads its source from this root (handle, generation).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from: Option<(String, i32)>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -93,6 +99,12 @@ fn manifest_digest(batch: &str, handle: &str, generation: i32, ops: &[Staged]) -
     let mut t = format!("aicos file batch manifest v1\n{batch}\n{handle}\n{generation}\n");
     for o in ops {
         t += &format!("op {} {} {}\n", o.operation_id, o.kind, o.check);
+        if let Some(item) = &o.intake {
+            t += &format!("intake {item}\n");
+        }
+        if let Some((h, g)) = &o.from {
+            t += &format!("from {h} {g}\n");
+        }
         for s in &o.sources {
             t += &format!("src {} {}\n", s.digest.as_deref().unwrap_or("-"), s.path);
         }
@@ -367,7 +379,7 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
 }
 
 /// Writes `bytes` to `path` atomically and durably (owner-only).
-fn persist(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn persist(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     private_dir(dir)?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
@@ -414,6 +426,26 @@ struct Proposed {
     kind: String,
     sources: Vec<String>,
     destination: Option<String>,
+    #[serde(default)]
+    intake_item_id: Option<String>,
+    #[serde(default)]
+    intake_digest: Option<String>,
+    #[serde(default)]
+    source_handle: Option<String>,
+    #[serde(default)]
+    source_generation: Option<i32>,
+}
+
+/// The root a staged operation reads its sources from: its own, another root of this
+/// installation for a cross-root copy (only at the reviewed generation), none for an import.
+fn source_root<'a>(roots: &'a [Root], root: &'a Root, op: &Staged) -> Option<&'a Root> {
+    if op.kind == "import" {
+        return None;
+    }
+    match &op.from {
+        None => Some(root),
+        Some((h, g)) => roots.iter().find(|r| &r.handle == h && r.generation == *g),
+    }
 }
 
 fn root_for<'a>(roots: &'a [Root], input: &Value) -> Result<&'a Root, Finish> {
@@ -460,8 +492,10 @@ pub fn stage(roots: &[Root], state: &Path, input: &Value) -> Finish {
         if let Some(d) = &p.destination {
             *destinations.entry(d.to_lowercase()).or_default() += 1;
         }
-        for s in &p.sources {
-            *sources.entry(s.to_lowercase()).or_default() += 1;
+        if p.kind != "import" && p.source_handle.is_none() {
+            for s in &p.sources {
+                *sources.entry(s.to_lowercase()).or_default() += 1;
+            }
         }
     }
     let mut staged = Vec::new();
@@ -483,7 +517,50 @@ pub fn stage(roots: &[Root], state: &Path, input: &Value) -> Finish {
             "move" => p.sources.len() == 1 && p.destination.is_some(),
             "merge" => (1..=20).contains(&p.sources.len()) && p.destination.is_some(),
             "delete" => p.sources.len() == 1 && p.destination.is_none(),
+            "copy" => p.sources.len() == 1 && p.destination.is_some() && p.intake_item_id.is_none(),
+            "import" => {
+                p.sources.len() == 1
+                    && p.destination.is_some()
+                    && p.intake_item_id.is_some()
+                    && p.intake_digest.is_some()
+                    && p.source_handle.is_none()
+            }
             _ => false,
+        };
+        let from = match (&p.source_handle, p.source_generation) {
+            (Some(h), Some(g)) if p.kind == "copy" => Some((h.clone(), g)),
+            (None, None) => None,
+            _ => {
+                flag(
+                    "refused",
+                    "This installation does not apply that operation.",
+                    &mut check,
+                );
+                None
+            }
+        };
+        // A cross-root copy reads another root of this installation, as it was reviewed.
+        let src_root = match &from {
+            None => root,
+            Some((h, g)) => match roots.iter().find(|r| &r.handle == h) {
+                Some(r) if r.generation == *g => r,
+                Some(_) => {
+                    flag(
+                        "refused",
+                        "The source folder was reconfigured; stage the copy again.",
+                        &mut check,
+                    );
+                    root
+                }
+                None => {
+                    flag(
+                        "refused",
+                        "This installation no longer serves the source folder.",
+                        &mut check,
+                    );
+                    root
+                }
+            },
         };
         if !shape_ok {
             flag(
@@ -495,7 +572,29 @@ pub fn stage(roots: &[Root], state: &Path, input: &Value) -> Finish {
         let mut found = Vec::new();
         let mut bytes_in: Vec<Vec<u8>> = Vec::new();
         for s in &p.sources {
-            let digest = if components(s).is_none_or(|c| c.is_empty()) {
+            let digest = if p.kind == "import" {
+                // The source is the file the person sent, pinned on this installation.
+                let pinned = p
+                    .intake_item_id
+                    .as_deref()
+                    .zip(p.intake_digest.as_deref())
+                    .and_then(|(item, d)| crate::folder_intake::read(state, &root.handle, item, d));
+                match pinned {
+                    Some(b) => {
+                        let d = sha(&b);
+                        bytes_in.push(b);
+                        Some(d)
+                    }
+                    None => {
+                        flag(
+                            "source_missing",
+                            "The sent file is no longer pinned on this installation.",
+                            &mut check,
+                        );
+                        None
+                    }
+                }
+            } else if components(s).is_none_or(|c| c.is_empty()) {
                 flag(
                     "refused",
                     "A source is not a file inside the folder.",
@@ -503,7 +602,7 @@ pub fn stage(roots: &[Root], state: &Path, input: &Value) -> Finish {
                 );
                 None
             } else {
-                match read_path(root, s) {
+                match read_path(src_root, s) {
                     Ok(Found::File(b)) => {
                         let d = sha(&b);
                         bytes_in.push(b);
@@ -523,7 +622,9 @@ pub fn stage(roots: &[Root], state: &Path, input: &Value) -> Finish {
                     }
                 }
             };
-            if sources.get(&s.to_lowercase()).copied().unwrap_or(0) > 1 && p.kind != "merge" {
+            if sources.get(&s.to_lowercase()).copied().unwrap_or(0) > 1
+                && matches!(p.kind.as_str(), "move" | "delete")
+            {
                 flag(
                     "collision",
                     "Another operation of this batch uses the same source.",
@@ -595,7 +696,13 @@ pub fn stage(roots: &[Root], state: &Path, input: &Value) -> Finish {
             None if before.as_deref() == Some("absent") => ("ready".to_owned(), None),
             None => ("overwrite".to_owned(), None),
         };
+        let intake = if p.kind == "import" {
+            p.intake_item_id
+        } else {
+            None
+        };
         staged.push(Staged {
+            intake,
             operation_id: p.operation_id,
             kind: p.kind,
             sources: found,
@@ -604,6 +711,7 @@ pub fn stage(roots: &[Root], state: &Path, input: &Value) -> Finish {
             output,
             check,
             reason,
+            from,
         });
     }
     let digest = manifest_digest(batch, &root.handle, root.generation, &staged);
@@ -702,9 +810,17 @@ fn after_ok(root: &Root, op: &Staged) -> bool {
 
 /// Whether the sources and destination are still at the revisions the manifest reviewed:
 /// `Err(status)` names which side changed.
-fn before_ok(root: &Root, op: &Staged) -> Result<(), (&'static str, String)> {
-    for s in &op.sources {
-        match digest_now(root, &s.path) {
+fn before_ok(roots: &[Root], root: &Root, op: &Staged) -> Result<(), (&'static str, String)> {
+    // An import's source is its pin, checked against the staged output when it is placed.
+    let src = source_root(roots, root, op);
+    if src.is_none() && op.kind != "import" {
+        return Err((
+            "refused",
+            "The source folder is no longer served at the reviewed revision.".into(),
+        ));
+    }
+    for s in src.map_or(&[][..], |_| &op.sources[..]) {
+        match digest_now(src.unwrap_or(root), &s.path) {
             Ok(d) if d == s.digest => {}
             Ok(_) => {
                 return Err((
@@ -863,7 +979,7 @@ pub fn publish_with(
                     }
                     receipt(op, "applied", None, root)
                 } else {
-                    match before_ok(root, op) {
+                    match before_ok(roots, root, op) {
                         // An interrupted change left the paths neither as reviewed nor as
                         // published: never apply over it.
                         Err((_, reason)) if step == Some("intent") => receipt(
@@ -947,7 +1063,7 @@ pub fn reconcile(roots: &[Root], state: &Path, input: &Value, report: Report) ->
                 let _ = journal.mark(&dir, id, Some("applied"));
             }
             receipt(op, "applied", None, root)
-        } else if step.as_deref() != Some("applied") && before_ok(root, op).is_ok() {
+        } else if step.as_deref() != Some("applied") && before_ok(roots, root, op).is_ok() {
             if step.is_some() {
                 let _ = journal.mark(&dir, id, None);
             }

@@ -4,6 +4,7 @@ pub mod actions;
 mod contract;
 pub mod filesystem;
 pub mod folder_batches;
+pub mod folder_intake;
 pub mod folder_roots;
 pub mod model;
 pub mod pages;

@@ -2,6 +2,7 @@ mod cli_inventory;
 mod client;
 mod config;
 mod folder_batches;
+mod folder_intake;
 mod folder_reads;
 mod installation;
 mod logger;
@@ -112,6 +113,16 @@ async fn main() -> Result<()> {
         .clone()
         .filter(|_| write_back)
         .map(|roots| tokio::spawn(folder_batches::serve(api.clone(), roots, leasing.clone())));
+    // ADR-0219 addendum (09b): report capabilities, then pin and send files for intake.
+    let intake_task = folders.clone().map(|roots| {
+        let (api, stop) = (api.clone(), leasing.clone());
+        tokio::spawn(async move {
+            if let Err(e) = folder_intake::report_capabilities(&api, write_back).await {
+                log::warn!("folder capabilities were not reported: {e}");
+            }
+            folder_intake::serve(api, roots, stop).await;
+        })
+    });
     let folder_task =
         folders.map(|roots| tokio::spawn(folder_reads::serve(api.clone(), roots, leasing.clone())));
     let heartbeat = tokio::spawn({
@@ -160,6 +171,9 @@ async fn main() -> Result<()> {
         t.abort();
     }
     if let Some(t) = batch_task {
+        t.abort();
+    }
+    if let Some(t) = intake_task {
         t.abort();
     }
     server.await??;

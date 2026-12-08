@@ -439,10 +439,117 @@ fn the_manifest_digest_is_the_canonical_text() {
         output: None,
         check: "source_missing".into(),
         reason: Some("gone".into()),
+        intake: None,
+        from: None,
     }];
     let text = format!(
         "aicos file batch manifest v1\n{BATCH}\nh\n3\nop 00000000-0000-4000-8000-000000000001 merge source_missing\nsrc {} a b.csv\nsrc - c.csv\ndst absent out.csv\nout - -\n",
         sha(b"x")
     );
     assert_eq!(manifest_digest(BATCH, "h", 3, &ops), sha(text.as_bytes()));
+}
+
+#[test]
+fn import_and_copy_add_their_lines_only() {
+    let base = Staged {
+        operation_id: "00000000-0000-4000-8000-000000000001".into(),
+        kind: "import".into(),
+        sources: vec![Source {
+            path: "n.txt".into(),
+            digest: Some(sha(b"x")),
+        }],
+        destination: Some("in/n.txt".into()),
+        destination_before: Some("absent".into()),
+        output: Some(Output {
+            digest: sha(b"x"),
+            size_bytes: 1,
+        }),
+        check: "ready".into(),
+        reason: None,
+        intake: Some("i1".into()),
+        from: None,
+    };
+    let mut copy = base.clone();
+    copy.kind = "copy".into();
+    copy.intake = None;
+    copy.from = Some(("h2".into(), 4));
+    let body = format!(
+        "src {x} n.txt\ndst absent in/n.txt\nout {x} 1\n",
+        x = sha(b"x")
+    );
+    let head = format!("aicos file batch manifest v1\n{BATCH}\nh\n3\n");
+    let import =
+        format!("{head}op 00000000-0000-4000-8000-000000000001 import ready\nintake i1\n{body}");
+    let copied =
+        format!("{head}op 00000000-0000-4000-8000-000000000001 copy ready\nfrom h2 4\n{body}");
+    assert_eq!(
+        manifest_digest(BATCH, "h", 3, &[base]),
+        sha(import.as_bytes())
+    );
+    assert_eq!(
+        manifest_digest(BATCH, "h", 3, &[copy]),
+        sha(copied.as_bytes())
+    );
+}
+
+#[test]
+fn an_import_places_only_the_pinned_bytes_and_a_copy_keeps_its_source() {
+    let mut w = world();
+    let other = w._tmp.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("notes.txt"), "from the other root\n").unwrap();
+    let other_handle = uuid::Uuid::new_v4().to_string();
+    w.roots.push(Root {
+        handle: other_handle.clone(),
+        label: "Read-only notes".into(),
+        path: other.clone(),
+        generation: 2,
+        write: false,
+    });
+    let item = uuid::Uuid::new_v4().to_string();
+    let sent = b"sent by a person\n";
+    crate::folder_intake::pin(
+        &w.state,
+        &w.roots[0].handle,
+        &item,
+        sent.len() as u64,
+        &sha(sent),
+        sent,
+    )
+    .unwrap();
+    let missing = uuid::Uuid::new_v4().to_string();
+    let mut import = op(1, "import", &["report.txt"], Some("folder/report.txt"));
+    import["intakeItemId"] = json!(item);
+    import["intakeDigest"] = json!(sha(sent));
+    let mut gone = op(2, "import", &["gone.txt"], Some("folder/gone.txt"));
+    gone["intakeItemId"] = json!(missing);
+    gone["intakeDigest"] = json!(sha(b"never sent"));
+    let mut cross = op(3, "copy", &["notes.txt"], Some("folder/notes.txt"));
+    cross["sourceHandle"] = json!(other_handle);
+    cross["sourceGeneration"] = json!(2);
+    let same = op(4, "copy", &["folder/a.csv"], Some("folder/copy-of-a.csv"));
+    let mut stale = op(5, "copy", &["notes.txt"], Some("folder/stale.txt"));
+    stale["sourceHandle"] = json!(other_handle);
+    stale["sourceGeneration"] = json!(1);
+    let before_other = tree(&other);
+    let m = staged(&w, vec![import, gone, cross, same, stale]);
+    assert_eq!(
+        checks(&m),
+        ["ready", "source_missing", "ready", "ready", "refused"]
+    );
+    let (f, r) = run(&w, &publication(&w, &m, &[(1, None), (3, None), (4, None)]));
+    assert_eq!(f, Finish::Result(json!({})));
+    assert_eq!(statuses(&r), ["applied", "applied", "applied"]);
+    assert_eq!(fs::read(w.root.join("folder/report.txt")).unwrap(), sent);
+    assert_eq!(
+        fs::read_to_string(w.root.join("folder/notes.txt")).unwrap(),
+        "from the other root\n"
+    );
+    assert_eq!(
+        fs::read_to_string(w.root.join("folder/copy-of-a.csv")).unwrap(),
+        "a,1\n"
+    );
+    // A copy never removes its source, and the read-only root is untouched.
+    assert!(w.root.join("folder/a.csv").exists());
+    assert_eq!(tree(&other), before_other);
 }

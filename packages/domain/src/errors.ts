@@ -316,6 +316,32 @@ export const ERROR_CODES = {
   team_mail_attachment_revoked: 409,
   /** ADR-0230: the attachment's bytes are no longer available as they were sent. */
   team_mail_attachment_inaccessible: 409,
+  /** ADR-0219 (09b): no approved private path for intake bytes; nothing was sent or requested. */
+  folder_intake_unavailable: 409,
+  /** ADR-0219 (09b): the folder's installation runs a worker without that capability. */
+  folder_worker_unsupported: 409,
+  /** ADR-0219 (09b): the private relay is full; nothing was sent. */
+  folder_intake_capacity: 409,
+  /** ADR-0219 (09b): the intake expired before the file was pinned. */
+  folder_intake_expired: 409,
+  /** ADR-0219 (09b): the file is not in a state for that (not pinned, or changed). */
+  folder_intake_item_state: 409,
+  /** ADR-0219 (09b): someone else's download of this file is in progress. */
+  folder_intake_item_busy: 409,
+  /** ADR-0219 (09b): the download link is stale (relay forgot the bytes, or the grant changed). */
+  folder_intake_download_expired: 409,
+  /** ADR-0219 (09b): the intake was already saved to the project folder. */
+  folder_intake_saved: 409,
+  /** ADR-0219 (09b): the save names another destination than the one reviewed. */
+  folder_intake_destination_changed: 409,
+  /** ADR-0219 (09b): the roots are on different installations; no qualified private path. */
+  folder_transfer_boundary: 409,
+  /** ADR-0219 (09b): the roots a search cursor was bound to changed. */
+  folder_cursor_stale: 409,
+  /** ADR-0219 (09b): the bytes are not the declared size and digest. */
+  folder_intake_digest_mismatch: 422,
+  /** ADR-0219 (09b): the relay no longer holds the bytes; they must be sent again. */
+  folder_intake_bytes_gone: 410,
   conflict: 409,
   /** ADR-0168: the review a form was opened in is no longer the one the task is in (it ended,
    * or a later review began, even with the same reviewer); nothing was recorded. Listed before

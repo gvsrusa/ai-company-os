@@ -117,14 +117,15 @@ pub async fn serve(api: Platform, roots: Vec<Root>, stop: CancellationToken) {
         log::warn!("file batches need PRIVATE_POOL_IDENTITY=installation; none are served");
         return;
     };
-    let roots: Vec<Root> = roots.into_iter().filter(|r| r.write).collect();
-    if roots.is_empty() {
+    // Every root is passed: a cross-root copy reads its source from a read-only root of this
+    // installation; only roots marked writable are ever changed (`root_for`).
+    if !roots.iter().any(|r| r.write) {
         log::warn!("PRIVATE_POOL_FOLDER_WRITE=dedicated but no root is marked \"write\": true");
         return;
     }
     log::info!(
         "file batches served for {} writable folder root(s)",
-        roots.len()
+        roots.iter().filter(|r| r.write).count()
     );
     let roots = Arc::new(roots);
     let base = format!("/v1/worker-pools/installations/{installation}/file-batch-jobs");
