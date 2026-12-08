@@ -145,7 +145,10 @@ export const ArtifactProductionRequest = z
       .min(1)
       .max(4),
     agentId: Uuid,
-    skillKey: z.string().regex(/^[a-z][a-z0-9-]{1,62}$/).nullable(),
+    skillKey: z
+      .string()
+      .regex(/^[a-z][a-z0-9-]{1,62}$/)
+      .nullable(),
     location: z.enum(ARTIFACT_PRODUCTION_LOCATIONS),
     limits: ArtifactProductionLimits.partial().strict().nullable(),
     spreadsheet: SpreadsheetSpec,

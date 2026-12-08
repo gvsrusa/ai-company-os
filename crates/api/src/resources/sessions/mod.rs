@@ -3,10 +3,10 @@
 mod draft_queue;
 mod command_decisions;
 mod history;
-mod lineage;
+pub(in crate::resources) mod lineage;
 pub(crate) mod media;
 pub(crate) mod mcp_selection;
-mod records;
+pub(in crate::resources) mod records;
 pub(crate) mod turns;
 mod usage;
 

@@ -2,11 +2,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import {
-  AnyArtifactProduction,
-  DeckProductionPreview,
-  DeckProductionRequest,
-} from '@aicos/contracts';
+import { ProductionJob, DeckProductionPreview, DeckProductionRequest } from '@aicos/contracts';
 import { api } from '@/server/api';
 import { parseOutline } from './outline';
 
@@ -83,7 +79,7 @@ export async function deckAction(_prev: DeckState, fd: FormData): Promise<DeckSt
     return { status: 'error', message: 'Check the highlighted fields.', fields: r.error };
   const path = `/v1/tasks/${encodeURIComponent(taskId)}/artifact-productions`;
   if (fd.get('step') === 'confirm') {
-    const res = await api(AnyArtifactProduction, path, {
+    const res = await api(ProductionJob, path, {
       method: 'POST',
       tenantId,
       canWriteCookies: true,
@@ -110,7 +106,7 @@ export async function retryDeckAction(_prev: DeckState, fd: FormData): Promise<D
   if (![tenantId, taskId, jobId].every((v) => Id.safeParse(v).success))
     return { status: 'error', message: 'This job is not valid. Reload the page.', fields: {} };
   const res = await api(
-    AnyArtifactProduction,
+    ProductionJob,
     `/v1/tasks/${encodeURIComponent(taskId)}/artifact-productions/${encodeURIComponent(jobId)}/attempts`,
     { method: 'POST', tenantId, canWriteCookies: true, body: {} },
   );

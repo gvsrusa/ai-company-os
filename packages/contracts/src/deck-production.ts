@@ -3,7 +3,6 @@ import { Timestamp, Uuid } from './common.js';
 import {
   ARTIFACT_PRODUCTION_LOCATIONS,
   ARTIFACT_PRODUCTION_STATES,
-  ArtifactProduction,
   ArtifactProductionInput,
 } from './artifact-production.js';
 
@@ -471,10 +470,4 @@ export const DeckProduction = z
     createdAt: Timestamp,
     completedAt: Timestamp.nullable(),
   })
-  .strict();
-
-/** A task's productions of every format this contract knows (the list route returns them all). */
-export const AnyArtifactProduction = z.union([ArtifactProduction, DeckProduction]);
-export const AnyArtifactProductionList = z
-  .object({ items: z.array(AnyArtifactProduction) })
   .strict();
