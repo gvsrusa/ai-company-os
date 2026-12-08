@@ -1439,6 +1439,19 @@ export function createActivities(deps: Deps) {
               ? `tool "${WORKSPACE_DELETE_TOOL}" is not offered on this run: no worker of its private pool that implements it (${poolJobRelease(['workspace_delete'])} or later) was online when the run started`
               : `tool "${WORKSPACE_DELETE_TOOL}" is not offered on this run`,
           };
+        // Cowork 07d (migration 0223): a session turn's MCP call is checked against the
+        // session's effective set again, under the session's shared lock until this commit.
+        if (decision.allowed && name.startsWith('mcp:')) {
+          const { rows } = await sql<{
+            v: { applies: boolean; allowed?: boolean; reason?: string | null };
+          }>`SELECT auth.cowork_session_mcp_invocation(${name}) AS v`.execute(trx);
+          const v = rows[0]?.v;
+          if (v?.applies && !v.allowed)
+            decision = {
+              allowed: false as const,
+              reason: `tool "${name}" is not available in this session (${v.reason ?? 'not_in_run'})`,
+            };
+        }
         if (!decision.allowed) {
           await emit(trx, env, run.company_id, input.seq + 1, 'TOOL_REJECTED', {
             tool: name,

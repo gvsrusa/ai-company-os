@@ -36,6 +36,7 @@ import { groupByProject, referenceHref, referenceLabel } from '../model';
 import { SessionComposer, type ReferenceOption } from '../session-composer';
 import { TurnCard } from '../turn-card';
 import { TurnComposer } from '../turn-composer';
+import { SessionTools } from '../session-tools';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
 export const metadata: Metadata = { title: 'Cowork session' };
@@ -336,6 +337,17 @@ export default async function CoworkSessionPage({
               </p>
             )}
           </Section>
+          {/* Cowork 07d: narrow MCP tools for this session, beside the composer. */}
+          {turnAids.ok && (
+            <Section id="session-tools" title="Tools for this session">
+              <SessionTools
+                key={`${me.id}:${session.id}`}
+                tenantId={tenantId}
+                sessionId={session.id}
+                employees={turnAids.data.employees}
+              />
+            </Section>
+          )}
           <Section id="write" title="Write">
             <SessionComposer
               // A different person (account switch) or session never inherits this one's text.

@@ -10,7 +10,9 @@ export interface TestTool {
   name: string;
   description: string;
   inputSchema?: Record<string, unknown>;
-  run(args: Record<string, unknown>): { text: string; isError?: boolean };
+  run(
+    args: Record<string, unknown>,
+  ): { text: string; isError?: boolean } | Promise<{ text: string; isError?: boolean }>;
 }
 
 export interface TestMcpServer {
@@ -87,7 +89,7 @@ export async function startMcpServer(
         if (!t) error = { code: -32602, message: `unknown tool ${String(msg.params?.name)}` };
         else {
           try {
-            const out = t.run((msg.params?.arguments ?? {}) as Record<string, unknown>);
+            const out = await t.run((msg.params?.arguments ?? {}) as Record<string, unknown>);
             result = { content: [{ type: 'text', text: out.text }], isError: out.isError === true };
           } catch (e) {
             // A tool that throws answers with a JSON-RPC error carrying the thrown text.

@@ -147,6 +147,7 @@ async fn evaluate(
     app: &App,
     ctx: &mut TenantScope,
     s: &records::Session,
+    sid: &str,
     cmd: &Command,
     pins: &[Pin],
 ) -> Result<Effect, Problem> {
@@ -208,6 +209,8 @@ async fn evaluate(
     let preview = assessment.preview;
     let tools: Vec<String> =
         serde_json::from_value(preview["effectiveTools"].clone()).map_err(|_| Problem::Internal)?;
+    // 07d: the session subset narrows the employee's MCP tools for this session.
+    let tools = super::super::mcp_selection::narrow(&mut ctx.tx, sid, &cmd.agent, tools).await?;
     let routes = preview["modelRoutes"].clone();
     let max_charge = preview["limits"]["maxCostMicros"]
         .as_i64()
@@ -294,7 +297,7 @@ async fn review(app: &App, session: &str, req: Request) -> Result<Response, Prob
     if role(&mut ctx.tx, &ctx.tenant, &sid).await?.is_none() {
         return Err(Problem::Missing);
     }
-    let effect = evaluate(app, &mut ctx, &s, &cmd, &pins).await?;
+    let effect = evaluate(app, &mut ctx, &s, &sid, &cmd, &pins).await?;
     ctx.tx.commit().await?;
     let pins_ok = effect.pins.iter().all(|p| p["state"] == "qualified");
     Ok(Entity(json!({
@@ -425,7 +428,7 @@ async fn confirm(
             Some(s.revision),
         ));
     }
-    let effect = evaluate(app, &mut ctx, &s, &cmd, &pins).await?;
+    let effect = evaluate(app, &mut ctx, &s, &sid, &cmd, &pins).await?;
     if effect.digest != reviewed {
         return Err(Problem::Refused(
             StatusCode::PRECONDITION_FAILED,
