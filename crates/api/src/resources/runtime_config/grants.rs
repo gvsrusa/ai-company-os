@@ -1,4 +1,5 @@
 use super::*;
+pub(super) mod mcp_grant;
 use regex::Regex;
 use serde_json::Map;
 use std::{collections::HashSet, sync::LazyLock};

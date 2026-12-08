@@ -32,6 +32,10 @@ pub fn router() -> Router<App> {
             read(View::Agent).patch(agents::update),
         )
         .route(
+            "/v1/agents/{agent_id}/mcp-grants/{connection_id}",
+            get(grants::mcp_grant::show).put(grants::mcp_grant::save),
+        )
+        .route(
             "/v1/companies/{company_id}/execution-policy",
             read(View::Policy).put(policy_write::save),
         )
