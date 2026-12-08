@@ -527,6 +527,21 @@ import {
   AcpWorkerRegistrations,
   InstallationAcpRegistrations,
 } from './acp-registration.js';
+import {
+  GatewayClaim,
+  GatewayClaimed,
+  GatewayConnectionObservation,
+  GatewayConnectionRecorded,
+  GatewayModeTest,
+  GatewayModeTestRequest,
+  GatewayPairingIssued,
+  GatewayPairingRequest,
+  GatewayPeer,
+  GatewayRevocation,
+  GatewayRevocationRequest,
+  GatewayWorkerRoutes,
+  InstallationGateways,
+} from './gateway-pairing.js';
 import { RunWebRetrievalDetail, RunWebRetrievals } from './web-retrieval.js';
 import {
   RunAbandonmentReview,
@@ -1151,6 +1166,15 @@ export const API_ROUTES = [
   ['post', '/v1/acp-registrations/:registrationId/revocation'],
   ['get', '/v1/worker-pools/installations/:installationId/acp-registrations'],
   ['post', '/v1/worker-pools/installations/:installationId/acp-resolutions'],
+  // ADR-0241 (12c): OpenClaw gateway pairing, mode tests, revocation and the installation side.
+  ['get', '/v1/worker-pools/:poolId/installations/:installationId/gateways'],
+  ['post', '/v1/worker-pools/:poolId/installations/:installationId/gateways'],
+  ['get', '/v1/worker-pools/:poolId/installations/:installationId/gateways/:peerId'],
+  ['post', '/v1/worker-pools/:poolId/installations/:installationId/gateways/:peerId/tests'],
+  ['post', '/v1/worker-pools/:poolId/installations/:installationId/gateways/:peerId/revocation'],
+  ['post', '/v1/worker-pools/installations/:installationId/gateway-claims'],
+  ['get', '/v1/worker-pools/installations/:installationId/gateways'],
+  ['post', '/v1/worker-pools/installations/:installationId/gateway-connections'],
   ['post', '/v1/worker-pools/heartbeat'],
   ['post', '/v1/worker-pools/jobs/lease'],
   ['post', '/v1/worker-pools/jobs/:jobId/renew'],
@@ -5241,6 +5265,115 @@ export function buildOpenApi(): OpenApiDocument {
             '401': errors['401'],
             '409': problem(
               'Another installation or the shared token (`installation_mismatch`), an unknown or revoked registration or a stale revision (`acp_resolution_stale`)',
+            ),
+            '429': problem('Rate limited'),
+          },
+        },
+      },
+      // ADR-0241 (12c): OpenClaw gateway pairing on a private installation.
+      '/v1/worker-pools/{poolId}/installations/{installationId}/gateways': {
+        get: tenantGet({ poolId: Uuid, installationId: Uuid }, InstallationGateways),
+        post: op({
+          requestParams: {
+            path: z.object({ poolId: Uuid, installationId: Uuid }),
+            header: tenantHeader,
+          },
+          requestBody: json(GatewayPairingRequest),
+          responses: {
+            '201': {
+              description: 'Challenge issued (pairing text shown once)',
+              ...json(GatewayPairingIssued),
+            },
+            ...errors,
+            '409': problem(
+              'The installation or its pool is revoked (`gateway_installation_inactive`)',
+            ),
+          },
+        }),
+      },
+      '/v1/worker-pools/{poolId}/installations/{installationId}/gateways/{peerId}': {
+        get: tenantGet({ poolId: Uuid, installationId: Uuid, peerId: Uuid }, GatewayPeer),
+      },
+      '/v1/worker-pools/{poolId}/installations/{installationId}/gateways/{peerId}/tests': {
+        post: op({
+          requestParams: {
+            path: z.object({ poolId: Uuid, installationId: Uuid, peerId: Uuid }),
+            header: tenantHeader.extend(idempotencyHeader.shape),
+          },
+          requestBody: json(GatewayModeTestRequest),
+          responses: {
+            '201': {
+              description: 'Recorded (refused while live remote use is not qualified)',
+              ...json(GatewayModeTest),
+            },
+            ...errors,
+            '409': problem(
+              'Revoked (`gateway_route_revoked`), not paired (`gateway_route_unpaired`) or fenced (`gateway_route_fenced`)',
+            ),
+            '412': problem('Another revision or generation is current'),
+            '422': problem('Idempotency key reused with different body'),
+          },
+        }),
+      },
+      '/v1/worker-pools/{poolId}/installations/{installationId}/gateways/{peerId}/revocation': {
+        post: op({
+          requestParams: {
+            path: z.object({ poolId: Uuid, installationId: Uuid, peerId: Uuid }),
+            header: tenantHeader,
+          },
+          requestBody: json(GatewayRevocationRequest),
+          responses: {
+            '200': {
+              description: 'Recorded, or the original revocation',
+              ...json(GatewayRevocation),
+            },
+            ...errors,
+            '409': problem(
+              'Revoked (`gateway_route_revoked`) or already disconnected (`gateway_route_disconnected`)',
+            ),
+            '412': problem('Another generation is current'),
+          },
+        }),
+      },
+      '/v1/worker-pools/installations/{installationId}/gateway-claims': {
+        post: {
+          security: [{ bearer: [] }],
+          requestParams: { path: z.object({ installationId: Uuid }) },
+          requestBody: json(GatewayClaim),
+          responses: {
+            '200': { description: 'Claimed: the route is paired', ...json(GatewayClaimed) },
+            '400': errors['400'],
+            '401': errors['401'],
+            '409': problem(
+              'Another installation (`installation_mismatch`); an unknown, replayed, closed or expired challenge; an unapproved endpoint or redirect; a stale generation',
+            ),
+            '429': problem('Rate limited'),
+          },
+        },
+      },
+      '/v1/worker-pools/installations/{installationId}/gateways': {
+        get: {
+          security: [{ bearer: [] }],
+          requestParams: { path: z.object({ installationId: Uuid }) },
+          responses: {
+            '200': { description: 'Paired routes', ...json(GatewayWorkerRoutes) },
+            '401': errors['401'],
+            '409': problem('Another installation or the shared token (`installation_mismatch`)'),
+            '429': problem('Rate limited'),
+          },
+        },
+      },
+      '/v1/worker-pools/installations/{installationId}/gateway-connections': {
+        post: {
+          security: [{ bearer: [] }],
+          requestParams: { path: z.object({ installationId: Uuid }) },
+          requestBody: json(GatewayConnectionObservation),
+          responses: {
+            '200': { description: 'Recorded or fenced', ...json(GatewayConnectionRecorded) },
+            '400': errors['400'],
+            '401': errors['401'],
+            '409': problem(
+              'Another installation (`installation_mismatch`) or an unknown route (`gateway_route_unknown`)',
             ),
             '429': problem('Rate limited'),
           },

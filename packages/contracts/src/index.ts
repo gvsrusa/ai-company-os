@@ -88,6 +88,7 @@ export * from './role-hire.js';
 export * from './cli-inventory.js';
 export * from './harness-certification.js';
 export * from './acp-registration.js';
+export * from './gateway-pairing.js';
 export * from './folder-grants.js';
 export * from './file-batches.js';
 export * from './folder-intake.js';

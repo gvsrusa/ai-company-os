@@ -6,6 +6,7 @@ mod folder_batches;
 mod folder_intake;
 mod folder_reads;
 mod git_index;
+mod gateway_transport;
 mod installation;
 mod logger;
 mod reports;
@@ -62,6 +63,18 @@ async fn main() -> Result<()> {
     let identity = api.heartbeat().await?;
     // ADR-0220: an installation reports its CLI inventory at the heartbeat's scheduling point.
     let inventory = cli_inventory::Inventory::from_env()?;
+    // ADR-0241: claim a carried gateway pairing text once; reconnect paired routes from the tick.
+    let gateways = gateway_transport::Gateways::new(Duration::from_secs(300));
+    if let Ok(text) = std::env::var("AICOS_GATEWAY_PAIRING") {
+        let pairing = gateway_transport::Pairing::parse(&text)?;
+        let api = api.clone();
+        tokio::spawn(async move {
+            match gateway_transport::claim(&api, &pairing).await {
+                Ok(_) => log::info!("gateway {} paired", pairing.endpoint),
+                Err(e) => log::warn!("gateway pairing failed: {e:#}"),
+            }
+        });
+    }
     let leasing = CancellationToken::new();
     let stop = CancellationToken::new();
     let endpoint = TcpListener::bind(("127.0.0.1", config.port)).await?;
@@ -146,6 +159,7 @@ async fn main() -> Result<()> {
                         if let Some(inventory) = &inventory {
                             inventory.tick(&worker.api);
                         }
+                        gateways.tick(&worker.api);
                         *worker
                             .executor
                             .retirements

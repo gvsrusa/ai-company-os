@@ -35,6 +35,7 @@ pub mod file_starts;
 pub mod folder_grants;
 pub mod folder_intake;
 pub mod git_changes;
+pub mod gateway_pairing;
 pub mod grants;
 pub mod harness_certification;
 pub mod impact;

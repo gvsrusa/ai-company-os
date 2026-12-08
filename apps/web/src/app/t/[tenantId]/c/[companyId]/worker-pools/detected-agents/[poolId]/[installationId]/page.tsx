@@ -5,6 +5,7 @@ import {
   Company,
   InstallationAcpRegistrations,
   InstallationCliInventory,
+  InstallationGateways,
   InstallationHarnessCertification,
 } from '@aicos/contracts';
 import { Mono, PageHead, Section, StatusBadge, Strip } from '@/components/bits';
@@ -23,6 +24,7 @@ import { must } from '@/server/data';
 import { STATE, availability, detectedHref, explain, shortSha } from '../../states';
 import { CertificationSection } from '../../certification-section';
 import { AcpSection } from '../../acp-section';
+import { GatewaySection } from '../../gateways/section';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
 export const metadata: Metadata = { title: 'Detected agents' };
@@ -47,13 +49,15 @@ export default async function DetectedAgentsPage({
   if (!UUID.test(poolId) || !UUID.test(installationId)) notFound();
   const t = { tenantId };
   const installationPath = `/v1/worker-pools/${encodeURIComponent(poolId)}/installations/${encodeURIComponent(installationId)}`;
-  const [company, read, certification, acp] = await Promise.all([
+  const [company, read, certification, acp, gateways] = await Promise.all([
     api(Company, `/v1/companies/${encodeURIComponent(companyId)}`, t).then(must),
     api(InstallationCliInventory, `${installationPath}/cli-inventory`, t),
     // ADR-0229 (Cowork 12): the harness certification of this installation.
     api(InstallationHarnessCertification, `${installationPath}/harness-certification`, t),
     // ADR-0236 (Cowork 12b): custom ACP agents registered on this installation.
     api(InstallationAcpRegistrations, `${installationPath}/acp-registrations`, t),
+    // ADR-0241 (Cowork 12c): remote OpenClaw gateway routes of this installation.
+    api(InstallationGateways, `${installationPath}/gateways`, t),
   ]);
   if (!read.ok && read.status === 404) notFound();
   const base = `/t/${encodeURIComponent(tenantId)}/c/${encodeURIComponent(companyId)}`;
@@ -267,6 +271,17 @@ export default async function DetectedAgentsPage({
           <p className="m-0">
             <strong>ACP agents unavailable.</strong> The custom ACP registrations of this
             installation could not be read, so none is shown.{' '}
+            <Link href={detectedHref(tenantId, companyId, poolId, installationId)}>Try again</Link>
+          </p>
+        </div>
+      )}
+      {gateways.ok ? (
+        <GatewaySection tenantId={tenantId} companyId={companyId} view={gateways.data} />
+      ) : (
+        <div className="notice error" role="alert">
+          <p className="m-0">
+            <strong>Gateways unavailable.</strong> The remote gateway routes of this installation
+            could not be read, so none is shown.{' '}
             <Link href={detectedHref(tenantId, companyId, poolId, installationId)}>Try again</Link>
           </p>
         </div>
