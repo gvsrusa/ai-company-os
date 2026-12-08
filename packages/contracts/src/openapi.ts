@@ -102,6 +102,13 @@ import {
   ModelRouteVerificationResult,
 } from './model-route-verification.js';
 import {
+  ModelCapabilityDeclaration,
+  ModelCapabilityDeclarationInput,
+  ModelCapabilityList,
+  ModelQualificationRequest,
+  ModelQualificationResult,
+} from './model-capabilities.js';
+import {
   FolderReadAnswer,
   FolderReadFailure,
   FolderReadLease,
@@ -675,6 +682,10 @@ export const API_ROUTES = [
   // Cowork 07a: verify a configured model route (metadata only) and read its receipts.
   ['post', '/v1/companies/:companyId/model-route-verifications'],
   ['get', '/v1/companies/:companyId/model-route-verifications'],
+  // Cowork 08 (ADR-0225): capability declarations and per-operation qualification.
+  ['get', '/v1/companies/:companyId/model-capabilities'],
+  ['post', '/v1/companies/:companyId/model-capabilities'],
+  ['post', '/v1/companies/:companyId/model-qualifications'],
   ['post', '/v1/companies/:companyId/worker-pools'],
   ['get', '/v1/companies/:companyId/worker-pools'],
   ['get', '/v1/worker-pools/:poolId'],
@@ -2064,6 +2075,22 @@ export function buildOpenApi(): OpenApiDocument {
           ModelRouteVerificationResult,
         ),
         get: tenantGet({ companyId: Uuid }, ModelRouteVerificationList),
+      },
+      '/v1/companies/{companyId}/model-capabilities': {
+        get: tenantGet({ companyId: Uuid }, ModelCapabilityList),
+        post: tenantPost(
+          { companyId: Uuid },
+          ModelCapabilityDeclarationInput,
+          ModelCapabilityDeclaration,
+          '201',
+        ),
+      },
+      '/v1/companies/{companyId}/model-qualifications': {
+        post: tenantCreate(
+          { companyId: Uuid },
+          ModelQualificationRequest,
+          ModelQualificationResult,
+        ),
       },
       '/v1/companies/{companyId}/worker-pools': {
         post: tenantCreate({ companyId: Uuid }, WorkerPoolCreate, WorkerPoolIssued),

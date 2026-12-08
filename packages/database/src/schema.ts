@@ -864,6 +864,8 @@ export interface ModelEndpointsTable {
   price_per_1k_completion_micros: number;
   /** Send `store: true` so the provider retains the completion (ADR-0088); owner/admin only. */
   store_completions: Generated<boolean>;
+  /** The destination whose retention was acknowledged (ADR-0225 / ADR-0088 addendum, 0206). */
+  retention_ack_base_url: Generated<string | null>;
   version: ColumnType<number, never, never>;
   created_by: string;
   created_at: CreatedAt;

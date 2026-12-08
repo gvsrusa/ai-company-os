@@ -203,17 +203,28 @@ async fn resolved(
 ) -> Result<Value, Problem> {
     let policy = runtime_config::policy(tx, company).await?;
     let allowed = strings(&policy["allowedModelRoutes"]);
-    let facts = Facts {
+    let mut facts = Facts {
         name: &employee.0,
         status: &employee.1,
         routes: &employee.2,
         allowed: &allowed,
         policy_version: policy["version"].as_i64().unwrap_or(0),
-        // Unknown until routes are qualified by capability (slice 08): never sent.
+        // A model route has no permission mode: that belongs to a harness, not yet declared.
         permission_modes: None,
         reasoning_levels: None,
     };
-    let resolution = resolve(&facts, &defaults);
+    let mut resolution = resolve(&facts, &defaults);
+    // Reasoning values of the resolved route, from slice 08's capability resolver (ADR-0225).
+    let levels = match resolution["model"]["value"].as_str() {
+        Some(route) if resolution["model"]["state"] == "ready" => {
+            crate::resources::model_capabilities::reasoning_levels(tx, company, route).await?
+        }
+        _ => None,
+    };
+    if levels.is_some() {
+        facts.reasoning_levels = levels.as_deref();
+        resolution = resolve(&facts, &defaults);
+    }
     let mut body = defaults;
     body["companyId"] = json!(company);
     body["agentId"] = json!(agent);

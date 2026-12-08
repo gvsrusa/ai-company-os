@@ -63,6 +63,7 @@ export * from './device-appearance.js';
 export * from './cowork-roster.js';
 export * from './employee-mcp-grants.js';
 export * from './model-route-verification.js';
+export * from './model-capabilities.js';
 export * from './team-board.js';
 export * from './role-hire.js';
 export * from './cli-inventory.js';
