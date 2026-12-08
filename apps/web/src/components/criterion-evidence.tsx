@@ -419,7 +419,11 @@ function Preview({
     return (
       <>
         {facts}
-        <pre className="m-0 max-h-[32rem] overflow-auto border border-border p-3 text-[13px] whitespace-pre-wrap break-words">
+        <pre
+          tabIndex={0}
+          aria-label="Evidence text"
+          className="m-0 max-h-[32rem] overflow-auto border border-border p-3 text-[13px] whitespace-pre-wrap break-words"
+        >
           {v.text}
         </pre>
         {v.truncated && (

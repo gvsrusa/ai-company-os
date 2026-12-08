@@ -260,11 +260,20 @@ async function Pages({
           detail="Its bytes or your access changed since the view was listed. Reload the task."
         />
       ) : res.data.text !== null ? (
-        <pre className="m-0 max-h-[32rem] overflow-auto border border-border p-3 text-[13px] whitespace-pre-wrap break-words">
+        <pre
+          tabIndex={0}
+          aria-label="Page text"
+          className="m-0 max-h-[32rem] overflow-auto border border-border p-3 text-[13px] whitespace-pre-wrap break-words"
+        >
           {res.data.text}
         </pre>
       ) : res.data.table ? (
-        <div className="max-h-[32rem] overflow-auto border border-border">
+        <div
+          tabIndex={0}
+          role="region"
+          aria-label="Page table"
+          className="max-h-[32rem] overflow-auto border border-border"
+        >
           <table className="w-max min-w-full border-collapse text-[13px]">
             <tbody>
               {res.data.table.rows.map((row, r, rows) => (

@@ -83,7 +83,12 @@ function BlockView({ block, uid }: { block: ViewerBlock; uid: string }) {
       </figcaption>
       {block.state === 'rendered' && block.model && block.alt ? (
         <>
-          <div className="max-h-[32rem] overflow-auto border border-border bg-background p-2">
+          <div
+            tabIndex={0}
+            role="region"
+            aria-label="Rendered view"
+            className="max-h-[32rem] overflow-auto border border-border bg-background p-2"
+          >
             <ModelView
               model={block.model}
               alt={block.alt}
