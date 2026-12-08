@@ -383,6 +383,11 @@ export const ERROR_CODES = {
   artifact_edit_destination_mismatch: 409,
   /** ADR-0233 (22c): the text equals the head it would follow; nothing was saved. */
   artifact_edit_unchanged: 409,
+  /** ADR-0234 (25): the registry no longer lists the version, or withdrew it. */
+  skill_registry_version_unavailable: 409,
+  /** ADR-0234 (25): the registry lists (or has since served) other bytes for the version than
+   * the ones reviewed; a fresh review is needed. Nothing was imported or installed. */
+  skill_upstream_changed: 409,
   conflict: 409,
   /** ADR-0168: the review a form was opened in is no longer the one the task is in (it ended,
    * or a later review began, even with the same reviewer); nothing was recorded. Listed before
@@ -399,6 +404,8 @@ export const ERROR_CODES = {
   artifact_edit_head_changed: 412,
   precondition_failed: 412,
   payload_too_large: 413,
+  /** ADR-0234 (25): the registry's archive is not a readable ZIP of exactly one package. */
+  skill_registry_archive_invalid: 422,
   idempotency_key_reuse: 422,
   /** Two records that cannot be compared (e.g. deployments of different applications). */
   not_comparable: 422,
@@ -413,6 +420,13 @@ export const ERROR_CODES = {
   precondition_required: 428,
   rate_limited: 429,
   internal_error: 500,
+  /** ADR-0234 (25): a registry redirect left its approved origin. Listed before
+   * broker_upstream_failed so that a generic 502 still maps to broker_upstream_failed. */
+  skill_registry_redirect_refused: 502,
+  /** ADR-0234 (25): the registry's answer was malformed or exceeded its bound. */
+  skill_registry_response_invalid: 502,
+  /** ADR-0234 (25): the downloaded bytes are not the digest the registry lists. */
+  skill_registry_digest_mismatch: 502,
   /** ADR-0207: the brokered call could not reach the service; the failure is recorded. */
   broker_upstream_failed: 502,
   /** The agent's private worker pool has not been seen recently (RUN-012). Listed before
@@ -421,6 +435,8 @@ export const ERROR_CODES = {
   /** Browser push is off: the deployment has no VAPID keys (ADR-0058). Listed before not_ready
    * so that a generic 503 still maps to not_ready. */
   push_not_configured: 503,
+  /** ADR-0234 (25): no qualified public skill registry is reachable. Listed before not_ready. */
+  skill_registry_unavailable: 503,
   not_ready: 503,
 } as const;
 

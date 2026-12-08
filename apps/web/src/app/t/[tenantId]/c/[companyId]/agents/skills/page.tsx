@@ -33,6 +33,8 @@ import {
 } from './model';
 import { readIntakeQuery } from './intake-model';
 import { IntakeDialog, IntakeView, RevokeSet, UsedBy, VersionFileView } from './intake-view';
+import { readRegistryQuery } from './registry-model';
+import { RegistryPanel } from './registry-view';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
 export const metadata: Metadata = { title: 'Skills' };
@@ -107,6 +109,7 @@ export default async function Skills({
   const sp = await searchParams;
   const query = readQuery(sp);
   const iq = readIntakeQuery(sp);
+  const rq = readRegistryQuery(sp);
   const T = { tenantId };
   const c = encodeURIComponent(companyId);
   const base = `/t/${tenantId}/c/${companyId}`;
@@ -330,6 +333,9 @@ export default async function Skills({
               </Link>
             </EmptyContent>
           </Empty>
+        )}
+        {author && (
+          <RegistryPanel tenantId={tenantId} companyId={companyId} rq={rq.rq} rpkg={rq.rpkg} />
         )}
         {manage && cat && (
           <RevokeSet

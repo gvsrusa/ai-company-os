@@ -160,6 +160,7 @@ async fn install_inner(
                 Some(json!([{"path": at, "message": "staged bytes disposed of"}])),
             ));
         };
+        crate::resources::skills::registry::fresh(&mut ctx.tx, &pick.item, &at).await?; // Cowork 25
         if row["packageDigest"] != pick.digest.as_str() {
             return Err(manifest::mismatch(format!(
                 "{shown} is not the one you reviewed: you reviewed {}, its bytes are {}. Nothing was installed. Review it again.",

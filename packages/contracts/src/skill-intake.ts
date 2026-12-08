@@ -43,7 +43,8 @@ const trimmed = (min: number, max: number) =>
     .refine((s) => s.trim() === s, 'No leading or trailing whitespace');
 const Actor = z.object({ id: Uuid, you: z.boolean() }).strict();
 
-export const SkillIntakeSource = z.enum(['folder', 'parent', 'zip', 'skillMd']);
+/** `registry`: staged by a Cowork 25 registry import (ADR-0234), never uploaded. */
+export const SkillIntakeSource = z.enum(['folder', 'parent', 'zip', 'skillMd', 'registry']);
 export const SkillIntakePublisher = z
   .object({ kind: z.enum(['company', 'thirdParty']), name: trimmed(1, 120) })
   .strict()

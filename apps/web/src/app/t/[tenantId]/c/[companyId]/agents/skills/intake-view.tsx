@@ -16,7 +16,9 @@ import { FormOverlay } from '@/components/overlay';
 import { api } from '@/server/api';
 import { installSelectedAction, intakeAction, revokeBatchAction } from './intake-actions';
 import { IntakeFiles } from './intake-files';
+import { RegistryProvenance, readRegistryIntake } from './registry-view';
 import {
+  INTAKE_SOURCE_LABELS,
   SOURCE_KIND_LABELS,
   bytesLabel,
   intakeHref,
@@ -136,7 +138,12 @@ export async function IntakeView({
           ),
         )
       : null;
-  const choices = i.items.filter((x) => selectable(x).ok);
+  // Cowork 25: a registry import whose version has since been served with other bytes no longer
+  // stands; its review is shown with the remedy and nothing can be selected.
+  const registry =
+    i.source === 'registry' ? await readRegistryIntake(tenantId, company.id, i.id) : null;
+  const upstreamChanged = registry?.ok === true && registry.data.upstream.changed;
+  const choices = upstreamChanged ? [] : i.items.filter((x) => selectable(x).ok);
   const reviewed = Object.fromEntries(
     choices.map((x) => [
       x.id,
@@ -150,7 +157,7 @@ export async function IntakeView({
       <div id="intake" role="region" aria-label="Uploaded packages">
         <PageHead
           title="Uploaded packages"
-          reading={`${SOURCE_KIND_LABELS[i.source]} · ${i.publisher.name}`}
+          reading={`${INTAKE_SOURCE_LABELS[i.source]} · ${i.publisher.name}`}
           meta={
             <span>
               {accepted} of {i.items.length} accepted · {bytesLabel(i.receivedBytes)} received ·
@@ -164,6 +171,9 @@ export async function IntakeView({
           {!i.canApprove &&
             ' You are not an owner or admin, so selected packages are saved as your private drafts for one to review.'}
         </p>
+        {i.source === 'registry' && (
+          <RegistryProvenance tenantId={tenantId} companyId={company.id} r={registry} />
+        )}
         {i.ignored.length > 0 && (
           <p className="m-0 mb-3 text-[13px] text-muted-foreground">
             Not part of any package: {i.ignored.join(', ')}

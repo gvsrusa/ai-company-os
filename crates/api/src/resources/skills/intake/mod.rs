@@ -18,7 +18,7 @@ macro_rules! iso {
     };
 }
 pub(crate) mod archive;
-mod create;
+pub(in crate::resources::skills) mod create;
 pub(crate) mod normalize;
 mod plan;
 mod revoke;
