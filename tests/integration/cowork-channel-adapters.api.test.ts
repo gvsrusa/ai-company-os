@@ -6,7 +6,6 @@ import {
   ChannelAdapterTest,
 } from '@aicos/contracts';
 import {
-  PROPOSED_RESOLVER,
   REFS,
   SLACK_TEAM,
   adapterWorld,
@@ -207,10 +206,9 @@ describe('Cowork 21 pairing challenges', () => {
   });
 });
 
-describe('Cowork 21 Slack ingress (proposed 0235 endpoint resolver installed)', () => {
+describe('Cowork 21 Slack ingress (0244 endpoint resolver, ordinarily migrated)', () => {
   let path = '';
   beforeAll(async () => {
-    await w.db.su.query(PROPOSED_RESOLVER);
     path = (await w.overview(w.alice, 'slack')).account!.ingressPath!;
   });
 

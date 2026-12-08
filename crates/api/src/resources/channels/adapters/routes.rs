@@ -13,7 +13,7 @@
 //!
 //! Personal WeChat is readable (all records `blocked`) and refuses every write.
 use super::{
-    ADAPTER_BUILD, Creds, Identity, Operation, Provider, Sent, adapter, identity,
+    ADAPTER_BUILD, Creds, Identity, Operation, Provider, Sent, adapter, identity, pairing,
     qualification_records,
 };
 use crate::{
@@ -21,7 +21,7 @@ use crate::{
     http::{Entity, Problem, RequestId},
     resources::{
         TenantScope,
-        channels::bindings::{coded, manager, random_token},
+        channels::bindings::{Filter, bindings_where, coded, manager, random_token},
         ensure_company, input, scope, secrets, uuid_param, valid_dto_uuid,
     },
     tenants::issue,
@@ -133,7 +133,25 @@ async fn view(
         }))
     })
     .transpose()?;
-    let ingress = identity::resolver_installed(&mut ctx.tx).await?;
+    let (pairings, bindings) = match &account {
+        Some(a) => {
+            let id = a["id"].as_str().ok_or(Problem::Internal)?;
+            (
+                pairing::pairings(&mut ctx.tx, &ctx.role, company, Some(id), None).await?,
+                bindings_where(
+                    &mut ctx.tx,
+                    &ctx.role,
+                    Filter {
+                        company: Some(company),
+                        account: Some(id),
+                        ..Filter::default()
+                    },
+                )
+                .await?,
+            )
+        }
+        None => (Vec::new(), Vec::new()),
+    };
     Ok(json!({
         "companyId": company,
         "provider": provider.as_str(),
@@ -144,9 +162,11 @@ async fn view(
             "build": ADAPTER_BUILD,
             "standInAvailable": adapter(app, provider).is_some(),
             "liveEnabled": false,
-            "ingressAvailable": ingress && app.loopback_integrations && provider != Provider::Wechat,
+            "ingressAvailable": app.loopback_integrations && provider != Provider::Wechat,
         },
         "challenge": challenge,
+        "pairings": pairings,
+        "bindings": bindings,
         "viewer": {
             "canConfigure": aicos_authz::can(&ctx.role, "integration.manage") && provider != Provider::Wechat,
             "canPair": aicos_authz::can(&ctx.role, "task.write") && provider != Provider::Wechat,

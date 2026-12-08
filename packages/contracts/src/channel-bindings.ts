@@ -167,6 +167,144 @@ export const ChannelBinding = z
   .strict();
 export type ChannelBinding = z.infer<typeof ChannelBinding>;
 
+/**
+ * Slice 21 follow-up (ADR-0241 amendment, ADR-0232): pairing for the providers other than
+ * Telegram. Their IDs are opaque, account-scoped text; a person reviews and confirms the opaque
+ * **references** the authenticated provider callback recorded for the claim, never IDs typed by
+ * hand.
+ */
+const OtherProvider = z.enum(['slack', 'discord', 'wecom', 'lark', 'dingtalk', 'wechat']);
+/** An opaque provider-scoped ID (as the provider sent it). */
+const OpaqueId = z
+  .string()
+  .min(1)
+  .max(256)
+  .refine((s) => !/\p{Cc}/u.test(s), 'No control characters');
+
+/** The account-scoped actor and conversation a claim or binding names. */
+export const ChannelProviderIdentity = z
+  .object({
+    /** Opaque references (what a confirmation echoes back). */
+    actorRef: Uuid,
+    conversationRef: Uuid,
+    /** The provider's own IDs, for review only. */
+    actorId: OpaqueId.nullable(),
+    conversationId: OpaqueId.nullable(),
+    display: z.string().max(160).nullable(),
+  })
+  .strict();
+export type ChannelProviderIdentity = z.infer<typeof ChannelProviderIdentity>;
+
+/** A binding of a non-Telegram provider account. */
+export const ChannelProviderBinding = z
+  .object({
+    id: Uuid,
+    provider: OtherProvider,
+    accountId: Uuid,
+    companyId: Uuid,
+    projectId: Uuid,
+    projectName: z.string().nullable(),
+    person: z.object({ id: Uuid, displayName: z.string().nullable() }).strict(),
+    external: ChannelProviderIdentity,
+    commands: z.array(ChannelCommand).min(1).max(3),
+    status: z.enum(['active', 'disconnected']),
+    revision: z.number().int().min(1),
+    createdAt: Timestamp,
+    disconnectedAt: Timestamp.nullable(),
+    deliveries: ChannelDeliveryCounts,
+    viewer: z.object({ isPerson: z.boolean(), canDisconnect: z.boolean() }).strict(),
+  })
+  .strict();
+export type ChannelProviderBinding = z.infer<typeof ChannelProviderBinding>;
+
+/** A binding of any provider: Telegram keeps its numeric shape. */
+export const AnyChannelBinding = z.union([ChannelBinding, ChannelProviderBinding]);
+export type AnyChannelBinding = z.infer<typeof AnyChannelBinding>;
+
+/**
+ * Approving a non-Telegram claim: exactly the tuple the person reviewed. The API derives scope
+ * and destination from the locked challenge and account and refuses any difference.
+ */
+export const ChannelProviderApproval = z
+  .object({
+    provider: OtherProvider,
+    accountId: Uuid,
+    accountVersion: z.number().int().min(1),
+    actorRef: Uuid,
+    conversationRef: Uuid,
+    projectId: Uuid,
+    commands: z.array(ChannelCommand).min(1).max(3),
+    expiresAt: Timestamp,
+  })
+  .strict();
+export type ChannelProviderApproval = z.infer<typeof ChannelProviderApproval>;
+
+/** Either confirmation body: Telegram's numeric IDs, or another provider's reviewed tuple. */
+export const ChannelBindingConfirm = z.union([ChannelChallengeConfirm, ChannelProviderApproval]);
+export type ChannelBindingConfirm = z.infer<typeof ChannelBindingConfirm>;
+
+/** One immutable pairing receipt (approve, reject or remove), content-free. */
+export const ChannelPairingReceipt = z
+  .object({
+    id: Uuid,
+    decision: z.enum(['approved', 'rejected', 'removed']),
+    provider: z.enum(['telegram', ...OtherProvider.options]),
+    accountId: Uuid,
+    actorRef: Uuid.nullable(),
+    conversationRef: Uuid.nullable(),
+    bindingId: Uuid.nullable(),
+    bindingRevision: z.number().int().min(1).nullable(),
+    decidedBy: z.object({ id: Uuid, displayName: z.string().nullable() }).strict(),
+    decidedAt: Timestamp,
+  })
+  .strict();
+export type ChannelPairingReceipt = z.infer<typeof ChannelPairingReceipt>;
+
+/** A non-Telegram pairing request as its person (or an owner/admin) reviews it. */
+export const ChannelProviderPairing = z
+  .object({
+    id: Uuid,
+    provider: OtherProvider,
+    state: z.enum(['pending', 'claimed', 'confirmed', 'superseded', 'rejected', 'expired']),
+    account: z
+      .object({
+        id: Uuid,
+        version: z.number().int().min(1),
+        status: z.enum(['unverified', 'verified']),
+        externalAccountId: OpaqueId.nullable(),
+        displayName: z.string().max(160).nullable(),
+      })
+      .strict(),
+    requester: z
+      .object({ id: Uuid, displayName: z.string().nullable(), isYou: z.boolean() })
+      .strict(),
+    projectId: Uuid,
+    projectName: z.string().nullable(),
+    commands: z.array(ChannelCommand).min(1).max(3),
+    createdAt: Timestamp,
+    expiresAt: Timestamp,
+    /** The verified actor and conversation that used the code (from the provider callback). */
+    claimed: ChannelProviderIdentity.extend({ claimedAt: Timestamp }).strict().nullable(),
+    binding: z
+      .object({
+        id: Uuid,
+        status: z.enum(['active', 'disconnected']),
+        revision: z.number().int().min(1),
+      })
+      .strict()
+      .nullable(),
+    /** The exact body approving sends: only for the initiating person while the claim is open. */
+    approval: ChannelProviderApproval.nullable(),
+    receipts: z.array(ChannelPairingReceipt),
+    viewer: z.object({ canApprove: z.boolean(), canReject: z.boolean() }).strict(),
+  })
+  .strict();
+export type ChannelProviderPairing = z.infer<typeof ChannelProviderPairing>;
+
+/** `GET /v1/channel-challenges/{challengeId}`: Telegram's shape, or another provider's review. */
+export const ChannelChallengeView = z.union([ChannelChallenge, ChannelProviderPairing]);
+export type ChannelChallengeView = z.infer<typeof ChannelChallengeView>;
+
 /** `GET /v1/companies/{companyId}/channels/telegram`. */
 export const TelegramChannelSetup = z
   .object({
@@ -199,7 +337,7 @@ export type ChannelBindingDisconnect = z.infer<typeof ChannelBindingDisconnect>;
 
 export const ChannelBindingDisconnected = z
   .object({
-    binding: ChannelBinding,
+    binding: AnyChannelBinding,
     /** Queued sends stopped before sending. */
     fenced: z.number().int().min(0),
     /** Sends already handed to the provider; their outcome is recorded as it arrives. */
@@ -242,7 +380,7 @@ export type ChannelDeliveryAttempt = z.infer<typeof ChannelDeliveryAttempt>;
 /** `GET /v1/channel-bindings/{bindingId}/deliveries`. */
 export const ChannelDeliveryList = z
   .object({
-    binding: ChannelBinding,
+    binding: AnyChannelBinding,
     items: z.array(ChannelDeliveryAttempt),
     limit: z.number().int().min(1),
   })

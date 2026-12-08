@@ -4,6 +4,7 @@ import type {
   ChannelAdapterTest,
   ChannelCredentialRole,
   ChannelOperation,
+  ChannelProviderPairing,
   ChannelQualification,
 } from '@aicos/contracts';
 
@@ -98,6 +99,41 @@ const OUTCOME_TEXT: Record<ChannelAdapterTest['outcome'], string> = {
   unknown: 'The outcome is unknown; it is not counted as delivered.',
   not_run: 'Not run: no qualified adapter or test stand-in is available here.',
 };
+
+/** Slice 21 follow-up: where one pairing request stands, in plain words. */
+export const PAIRING_STATE: Record<
+  ChannelProviderPairing['state'],
+  { status: string; text: string }
+> = {
+  pending: { status: 'pending', text: 'Waiting for the code' },
+  claimed: { status: 'pending', text: 'Waiting for approval' },
+  confirmed: { status: 'succeeded', text: 'Approved' },
+  rejected: { status: 'failed', text: 'Rejected' },
+  superseded: { status: 'cancelled', text: 'Replaced by a newer code' },
+  expired: { status: 'cancelled', text: 'Expired' },
+};
+
+/** Who and where a claim or binding names, by the provider's own IDs. */
+export function identityText(x: {
+  actorId: string | null;
+  conversationId: string | null;
+  display: string | null;
+}): string {
+  const who = x.display ?? x.actorId ?? 'an unnamed account';
+  return `${who} in conversation ${x.conversationId ?? 'unknown'}`;
+}
+
+/**
+ * Why an open claim of yours shows no approve action: the account behind it is no longer
+ * verified. (A changed account version is refused on approval; the reloaded page shows the new
+ * review.)
+ */
+export function approvalBlocker(r: ChannelProviderPairing): string | null {
+  if (!r.requester.isYou || r.state !== 'claimed' || r.approval) return null;
+  return r.account.status !== 'verified'
+    ? 'The provider account is no longer verified, so this conversation cannot be approved. Start a new code once an owner or admin has checked the account again.'
+    : null;
+}
 
 export function testText(t: ChannelAdapterTest): string {
   const scope =

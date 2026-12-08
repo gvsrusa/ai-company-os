@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ChannelBindingConfirm,
+  ChannelProviderApproval,
   ChannelChallengeConfirm,
   ChannelChallengeCreate,
   ChannelDeliveryAttempt,
@@ -91,5 +93,44 @@ describe('Cowork 20 channel binding contracts', () => {
     };
     expect(ChannelDeliveryAttempt.safeParse(attempt).success).toBe(true);
     expect(ChannelDeliveryAttempt.safeParse({ ...attempt, body: 'hi' }).success).toBe(false);
+  });
+});
+
+describe('Slice 21 follow-up provider approval contracts', () => {
+  const approval = {
+    provider: 'slack',
+    accountId: id,
+    accountVersion: 2,
+    actorRef: id,
+    conversationRef: id,
+    projectId: id,
+    commands: ['status'],
+    expiresAt: '2026-12-08T00:00:00.000Z',
+  };
+
+  it('takes exactly the reviewed tuple, strictly', () => {
+    expect(ChannelProviderApproval.safeParse(approval).success).toBe(true);
+    expect(ChannelProviderApproval.safeParse({ ...approval, extra: 1 }).success).toBe(false);
+    expect(ChannelProviderApproval.safeParse({ ...approval, provider: 'telegram' }).success).toBe(
+      false,
+    );
+    expect(ChannelProviderApproval.safeParse({ ...approval, actorRef: 'U0EVE' }).success).toBe(
+      false,
+    );
+    expect(ChannelProviderApproval.safeParse({ ...approval, accountVersion: 0 }).success).toBe(
+      false,
+    );
+    expect(ChannelProviderApproval.safeParse({ ...approval, commands: [] }).success).toBe(false);
+    const missing: Partial<typeof approval> = { ...approval };
+    delete missing.expiresAt;
+    expect(ChannelProviderApproval.safeParse(missing).success).toBe(false);
+  });
+
+  it('confirms either Telegram numeric IDs or a provider tuple, never a mix', () => {
+    expect(ChannelBindingConfirm.safeParse({ externalUserId: 42, chatId: 42 }).success).toBe(true);
+    expect(ChannelBindingConfirm.safeParse(approval).success).toBe(true);
+    expect(
+      ChannelBindingConfirm.safeParse({ ...approval, externalUserId: 42, chatId: 42 }).success,
+    ).toBe(false);
   });
 });

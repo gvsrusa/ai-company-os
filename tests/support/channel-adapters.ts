@@ -3,8 +3,10 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import {
+  ChannelAdapterChallengeCreated,
   ChannelAdapterOverview,
   ChannelAdapterTest,
+  ChannelProviderPairing,
   InvitationCreated,
   type ChannelAdapterProvider,
 } from '@aicos/contracts';
@@ -153,32 +155,6 @@ export async function startAdapterStandIn(): Promise<AdapterStandIn> {
   };
 }
 
-/**
- * The ingress endpoint resolver this slice needs and migration 0235 does not provide (Telegram
- * has `auth.telegram_endpoint_target`). Tests install exactly this proposed definition, owned by
- * the migration role, so the ingress path can be exercised; the integrator adds it in a reviewed
- * migration.
- */
-export const PROPOSED_RESOLVER = `
-CREATE FUNCTION auth.channel_account_endpoint_target(p_provider text, p_account uuid)
-  RETURNS TABLE (tenant_id uuid, company_id uuid, account_id uuid, external_account_id text,
-                 credential_refs jsonb, status text)
-  LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
-AS $$
-DECLARE v_prev text := current_setting('app.definer', true);
-BEGIN
-  PERFORM set_config('app.definer', 'channel-identity', true);
-  RETURN QUERY SELECT a.tenant_id, a.company_id, a.id, a.external_account_id, a.credential_refs,
-                      a.status
-                 FROM public.channel_accounts a
-                WHERE a.id = p_account AND a.provider = p_provider AND a.provider <> 'telegram';
-  PERFORM set_config('app.definer', coalesce(v_prev, ''), true);
-END $$;
-ALTER FUNCTION auth.channel_account_endpoint_target(text, uuid) OWNER TO aicos_owner;
-REVOKE ALL ON FUNCTION auth.channel_account_endpoint_target(text, uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION auth.channel_account_endpoint_target(text, uuid) TO app_runtime;
-`;
-
 export interface AdapterWorld {
   db: TestDatabase;
   api: RustTestApi;
@@ -294,6 +270,35 @@ export function slackHeaders(
     'x-slack-request-timestamp': String(ts),
     'x-slack-signature': `v0=${sig}`,
   };
+}
+
+/**
+ * Slice 21 follow-up: `who` creates a Slack pairing code and a signed direct message from `user`
+ * in `channel` claims it through the migrated ingress. Returns the code and `who`'s review.
+ */
+export async function claimSlack(
+  w: AdapterWorld,
+  who: ApiClient,
+  opts: { user: string; channel: string; commands?: ('status' | 'draft' | 'file')[] },
+): Promise<{ code: ChannelAdapterChallengeCreated; review: ChannelProviderPairing }> {
+  const code = ChannelAdapterChallengeCreated.parse(
+    (
+      await who
+        .post(
+          `${w.base('slack')}/challenges`,
+          { projectId: w.p.commerceProject, commands: opts.commands ?? ['status'] },
+          w.h,
+        )
+        .expect(201)
+    ).body,
+  );
+  const path = (await w.overview(w.alice, 'slack')).account!.ingressPath!;
+  const raw = slackMessage(code.pairText, { user: opts.user, channel: opts.channel });
+  await w.api.anon.post(path, raw, slackHeaders(raw)).expect(200);
+  const review = ChannelProviderPairing.parse(
+    (await who.get(`/v1/channel-challenges/${code.id}`, w.h).expect(200)).body,
+  );
+  return { code, review };
 }
 
 /** A Slack Events API direct message. */

@@ -21,6 +21,7 @@ pub(in crate::resources::channels) mod discord;
 pub(in crate::resources::channels) mod identity;
 mod ingress;
 pub(in crate::resources::channels) mod lark;
+pub(in crate::resources::channels) mod pairing;
 mod routes;
 pub(in crate::resources::channels) mod slack;
 pub(in crate::resources::channels) mod wechat;

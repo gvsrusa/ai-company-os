@@ -91,3 +91,35 @@ functions for the installation side.
 - Self-signed gateways need the host's trust store to accept them; the worker verifies chain and
   host name before observing the certificate.
 - New messaging providers reuse accounts, external IDs, bindings, attempts and receipts.
+
+## Amendment (2026-12-08): provider ingress resolver and pairing decisions (migration 0244)
+
+Source: Cowork slice 21 follow-up (`docs/design/cowork/BATCH7.md` "Slice 21 follow-up",
+`docs/design/cowork/DECISIONS.md` "Slice 21 follow-up — provider pairing and shared service
+scope"). Telegram behaviour is unchanged; ADR-0232's command authority still holds.
+
+11. **Migrated endpoint resolver.** `auth.channel_account_endpoint_target(provider, account)`
+    is an owner-owned, `STABLE SECURITY DEFINER` function with a fixed `search_path`, executable
+    by `app_runtime` only. It answers the tenant, company, account, external account ID,
+    credential references and status of exactly one non-Telegram account of exactly that
+    provider (Telegram keeps its own webhook path), and restores the scoped definer setting.
+    Test suites no longer install it; ingress is available wherever loopback integrations are.
+12. **A claim binds nothing.** A verified provider callback only records the claimed actor and
+    conversation references on the challenge. The person who created the code approves on the
+    web, sending back exactly the reviewed tuple: provider, account and its version, actor and
+    conversation references, project, commands and expiry. Under the challenge row lock (and an
+    advisory lock per account, shared with credential and identity changes) the API refuses any
+    difference (`channel_identity_mismatch`), a closed or expired request
+    (`channel_challenge_closed`) or an unverified account (`channel_account_unverified`), then
+    commits the binding, the confirmed challenge and the receipt together. Scope and destination
+    come from the locked rows, never from the body. `POST /v1/channel-challenges/{id}/confirm`
+    and `POST /v1/channel-pairings/{id}/approve` share this implementation; approve answers an
+    identical repeat with the existing binding (200), confirm refuses it (409), as for Telegram.
+    No provider notice is sent: provider delivery is not qualified.
+13. **Provider-neutral pairing decisions.** `channel_pairing_decisions` gains `provider`,
+    `account_id` and actor/conversation references (composite foreign keys); `bot_id` becomes
+    Telegram-only. Existing Telegram receipts keep their IDs, numeric IDs, deciders, times and
+    revisions, with references backfilled. A `BEFORE INSERT` check (invoker rights, so RLS
+    applies) requires the decision to match its challenge, account, binding and reference kinds;
+    receipts remain immutable and are written only by the lifecycle trigger for approve, reject
+    and remove of every provider.

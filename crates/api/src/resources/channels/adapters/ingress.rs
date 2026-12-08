@@ -3,14 +3,15 @@
 //!
 //! Live ingress is disabled: only where loopback integration targets are allowed (development
 //! and test) is a callback processed at all. Then the endpoint resolves the tenant, company and
-//! account (needs the resolver noted in `identity`), the request is authenticated with the
-//! account's own credentials, and:
+//! account (migration 0244's `auth.channel_account_endpoint_target`: the exact provider, never a
+//! Telegram account), the request is authenticated with the account's own credentials, and:
 //!
 //! - a provider handshake (Slack URL verification, Discord PING, Lark challenge) is answered;
 //! - every other authenticated event gets one content-free receipt per provider event ID
 //!   (repeats change nothing) with its disposition;
 //! - a fresh direct message from a person carrying a pairing code claims that account's open
-//!   challenge with the verified actor and conversation (the person still confirms in web);
+//!   challenge with the verified actor and conversation. The callback acknowledgement binds
+//!   nothing: the challenge waits for the person who started it to approve it in web;
 //! - any other message is recorded `command_unqualified`: no adapter here runs commands until
 //!   its inbound operation is qualified.
 use super::{
@@ -79,9 +80,6 @@ async fn accept(
         .map(|b| b.0.clone())
         .ok_or(Problem::WebhookUnauthorized)?;
     let mut tx = app.db.begin().await?;
-    if !identity::resolver_installed(&mut tx).await? {
-        return Err(unavailable());
-    }
     let target = identity::endpoint_target(&mut tx, provider, &endpoint)
         .await?
         .ok_or(Problem::WebhookUnauthorized)?;

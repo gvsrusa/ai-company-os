@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import { Timestamp, Uuid } from './common.js';
-import { ChannelCommand, SecretReference } from './channel-bindings.js';
+import {
+  ChannelCommand,
+  ChannelProviderBinding,
+  ChannelProviderPairing,
+  SecretReference,
+} from './channel-bindings.js';
 
 /**
  * Cowork 21 (docs/design/cowork/BATCH6.md §21, ADR-0232; shared transport identity of migration
@@ -14,6 +19,9 @@ import { ChannelCommand, SecretReference } from './channel-bindings.js';
  *   records read `not_run`, `unsupported` or `blocked`, and `liveEnabled` is always false. Test
  *   observations come only from a loopback stand-in and never qualify anything.
  * - Personal WeChat is `blocked` (no permitted integration) and is separate from corporate WeCom.
+ * - Pairing (slice 21 follow-up, ADR-0241 amendment): an authenticated callback claims a code
+ *   with the verified actor and conversation; the person who started it approves exactly that
+ *   reviewed tuple in web, which makes one binding and one immutable approval receipt.
  */
 
 export const ChannelAdapterProvider = z.enum([
@@ -137,6 +145,10 @@ export const ChannelAdapterOverview = z
       })
       .strict(),
     challenge: ChannelAdapterChallenge.nullable(),
+    /** Pairing requests of this account (your own; owners and admins: the company's). */
+    pairings: z.array(ChannelProviderPairing),
+    /** Bindings of this account (your own; owners and admins: the company's). */
+    bindings: z.array(ChannelProviderBinding),
     viewer: z.object({ canConfigure: z.boolean(), canPair: z.boolean() }).strict(),
   })
   .strict();
