@@ -1,8 +1,11 @@
 import {
   AppearanceChoices,
   APPEARANCE_SCHEMA_VERSION,
+  APPEARANCE_SCHEMA_VERSION_V1,
   DEFAULT_APPEARANCE,
-  DeviceAppearancePreference,
+  DeviceAppearancePreferenceV1,
+  DeviceAppearancePreferenceV2,
+  type DeviceAppearancePreference,
 } from '@aicos/contracts';
 
 /**
@@ -10,6 +13,10 @@ import {
  * unit-tested without a browser. Nothing here calls the API: preferences live only in this
  * browser, under a key derived from an opaque per-person id, and every stored value is treated as
  * untrusted input (parsed with the strict contract; anything else is discarded).
+ *
+ * Slice 24b adds zoom and text sizes in a version 2 record. A person who only has slice 24's
+ * version 1 record keeps it: it is read (strictly) when no version 2 record exists, and removed
+ * only after a version 2 record carrying the same choices and revision has been written.
  */
 
 export type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
@@ -24,25 +31,45 @@ export const APPEARANCE_EVENT = 'aicos:appearance';
 export const RAIL_EVENT = 'aicos:rail';
 export const MODE_ATTR = 'data-appearance-mode';
 export const DENSITY_ATTR = 'data-appearance-density';
+/** Slice 24b: enumerated root attributes; globals.css maps each value to one relative token. */
+export const ZOOM_ATTR = 'data-appearance-zoom';
+export const TEXT_ATTR = 'data-appearance-text';
+export const CHAT_ATTR = 'data-appearance-chat';
+export const MONO_ATTR = 'data-appearance-mono';
+/** Every attribute this module may set on <html>; clearing removes exactly these. */
+export const ROOT_ATTRS = [
+  MODE_ATTR,
+  DENSITY_ATTR,
+  ZOOM_ATTR,
+  TEXT_ATTR,
+  CHAT_ATTR,
+  MONO_ATTR,
+] as const;
 
 /** Opaque person keys are base64url digests; anything else is never used as a storage key. */
 const PERSON_KEY = /^[A-Za-z0-9_-]{16,64}$/;
 /** A valid record is well under this; larger stored text is rejected before parsing. */
 const MAX_STORED = 512;
 
-export const preferenceKey = (personKey: string) => {
+const keyFor = (version: number, personKey: string) => {
   if (!PERSON_KEY.test(personKey)) throw new Error('invalid appearance person key');
-  return `aicos.appearance.v${APPEARANCE_SCHEMA_VERSION}.${personKey}`;
+  return `aicos.appearance.v${version}.${personKey}`;
 };
+/** Where this person's current (version 2) record lives. */
+export const preferenceKey = (personKey: string) => keyFor(APPEARANCE_SCHEMA_VERSION, personKey);
+/** Where slice 24 kept this person's version 1 record. */
+export const legacyPreferenceKey = (personKey: string) =>
+  keyFor(APPEARANCE_SCHEMA_VERSION_V1, personKey);
 
 export type ReadResult =
   /** Storage is blocked or throws: defaults apply and nothing can be kept. */
   | { status: 'unavailable'; choices: AppearanceChoices; revision: 0 }
   /** Nothing saved for this person on this device. */
   | { status: 'none'; choices: AppearanceChoices; revision: 0 }
-  /** A stored value failed validation (corrupt, tampered or an obsolete schema); removed. */
+  /** A stored value failed validation (corrupt, tampered or an unknown schema); removed. */
   | { status: 'rejected'; choices: AppearanceChoices; revision: 0 }
-  | { status: 'saved'; choices: AppearanceChoices; revision: number };
+  /** `legacy`: read from the version 1 record, which has not been upgraded yet. */
+  | { status: 'saved'; choices: AppearanceChoices; revision: number; legacy?: true };
 
 const defaults = (status: 'unavailable' | 'none' | 'rejected'): ReadResult => ({
   status,
@@ -74,39 +101,71 @@ export function browserStorage(): StorageLike | null {
 
 /** Stands for "storage threw or is missing" where a raw stored string is expected. */
 export const UNAVAILABLE = '\u0000unavailable';
+/** Marks stored text that came from the version 1 key (kept a plain string for snapshots). */
+export const LEGACY = '\u0000v1:';
 
-/** The stored text for this person, null when nothing is saved, or UNAVAILABLE. No writes. */
+/**
+ * The stored text for this person, null when nothing is saved, or UNAVAILABLE. Falls back to the
+ * version 1 record (prefixed with LEGACY) only when no version 2 record exists. No writes.
+ */
 export function rawPreference(storage: StorageLike | null, personKey: string): string | null {
   if (!storage) return UNAVAILABLE;
   try {
-    return storage.getItem(preferenceKey(personKey));
+    const current = storage.getItem(preferenceKey(personKey));
+    if (current !== null) return current;
+    const legacy = storage.getItem(legacyPreferenceKey(personKey));
+    return legacy === null ? null : `${LEGACY}${legacy}`;
   } catch {
     return UNAVAILABLE;
   }
 }
 
+const json = (text: string): unknown => {
+  if (text.length > MAX_STORED) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+};
+
 /** Validates stored text as untrusted input. Pure: never touches storage. */
 export function parsePreference(raw: string | null): ReadResult {
   if (raw === UNAVAILABLE) return defaults('unavailable');
   if (raw === null) return defaults('none');
-  let parsed: unknown;
-  try {
-    parsed = raw.length > MAX_STORED ? undefined : JSON.parse(raw);
-  } catch {
-    parsed = undefined;
+  if (raw.startsWith(LEGACY)) {
+    // Version 1 holds only the layout choices; the type choices start at their defaults.
+    const v1 = DeviceAppearancePreferenceV1.safeParse(json(raw.slice(LEGACY.length)));
+    if (!v1.success) return defaults('rejected');
+    const { mode, density, rail, revision } = v1.data;
+    return {
+      status: 'saved',
+      choices: { ...DEFAULT_APPEARANCE, mode, density, rail },
+      revision,
+      legacy: true,
+    };
   }
-  const result = DeviceAppearancePreference.safeParse(parsed);
+  const result = DeviceAppearancePreferenceV2.safeParse(json(raw));
   if (!result.success) return defaults('rejected');
-  const { mode, density, rail, revision } = result.data;
-  return { status: 'saved', choices: { mode, density, rail }, revision };
+  const { mode, density, rail, zoom, appText, chatText, monoText, revision } = result.data;
+  return {
+    status: 'saved',
+    choices: { mode, density, rail, zoom, appText, chatText, monoText },
+    revision,
+  };
 }
+
+/** The key the value behind `raw` was read from. */
+const sourceKey = (raw: string | null, personKey: string) =>
+  raw?.startsWith(LEGACY) ? legacyPreferenceKey(personKey) : preferenceKey(personKey);
 
 /** Reads and validates; a rejected stored value is removed so it is never offered again. */
 export function readPreference(storage: StorageLike | null, personKey: string): ReadResult {
-  const read = parsePreference(rawPreference(storage, personKey));
+  const raw = rawPreference(storage, personKey);
+  const read = parsePreference(raw);
   if (read.status === 'rejected') {
     try {
-      storage?.removeItem(preferenceKey(personKey));
+      storage?.removeItem(sourceKey(raw, personKey));
     } catch {
       // Unremovable: it is ignored on every read anyway.
     }
@@ -116,53 +175,122 @@ export function readPreference(storage: StorageLike | null, personKey: string): 
 
 export type WriteResult =
   | { status: 'saved'; revision: number; choices: AppearanceChoices }
-  | { status: 'reset'; previous: AppearanceChoices | null }
+  /** `previous`: what Undo restores (only the fields that were reset), null if none were saved. */
+  | { status: 'reset'; previous: Partial<AppearanceChoices> | null }
   /** Another tab saved since this one read: nothing written; `current` is the latest. */
   | { status: 'conflict'; current: ReadResult }
   | { status: 'unavailable' };
 
+/** Any subset of the choices; anything outside the contract (unknown keys, CSS, URLs) throws. */
+const ChoicesPatch = AppearanceChoices.partial().strict();
+
 /**
- * Saves `choices` if the stored revision is still `baseRevision` (0 = nothing saved). An
- * obsolete base revision is a conflict, never a silent overwrite of another tab's save.
+ * Writes a version 2 record and reads it back, so a save is reported only once it persisted.
+ * The version 1 record is removed only after that, so a failed upgrade never loses it.
+ */
+function writeRecord(
+  storage: StorageLike,
+  personKey: string,
+  choices: AppearanceChoices,
+  revision: number,
+  legacy: boolean,
+): boolean {
+  const record: DeviceAppearancePreference = {
+    schemaVersion: APPEARANCE_SCHEMA_VERSION,
+    revision,
+    ...choices,
+  };
+  const text = JSON.stringify(record);
+  try {
+    storage.setItem(preferenceKey(personKey), text);
+    if (storage.getItem(preferenceKey(personKey)) !== text) return false;
+  } catch {
+    return false;
+  }
+  if (legacy) {
+    try {
+      storage.removeItem(legacyPreferenceKey(personKey));
+    } catch {
+      // The version 2 record now wins on every read; the old one is never used again.
+    }
+  }
+  return true;
+}
+
+const isLegacy = (read: ReadResult) => read.status === 'saved' && read.legacy === true;
+
+/**
+ * Saves `patch` merged into this person's current choices if the stored revision is still
+ * `baseRevision` (0 = nothing saved). Each editor sends only its own fields, so both merge
+ * against the same record. An obsolete base revision is a conflict, never a silent overwrite.
  */
 export function savePreference(
   storage: StorageLike | null,
   personKey: string,
-  choices: AppearanceChoices,
+  patch: Partial<AppearanceChoices>,
   baseRevision: number,
 ): WriteResult {
-  const clean = AppearanceChoices.parse(choices);
+  const clean = ChoicesPatch.parse(patch);
   const current = readPreference(storage, personKey);
   if (!storage || current.status === 'unavailable') return { status: 'unavailable' };
   if (current.revision !== baseRevision) return { status: 'conflict', current };
-  const record: DeviceAppearancePreference = {
-    schemaVersion: APPEARANCE_SCHEMA_VERSION,
-    revision: baseRevision + 1,
-    ...clean,
-  };
-  try {
-    storage.setItem(preferenceKey(personKey), JSON.stringify(record));
-  } catch {
+  const choices = AppearanceChoices.parse({ ...current.choices, ...clean });
+  const revision = baseRevision + 1;
+  if (!writeRecord(storage, personKey, choices, revision, isLegacy(current))) {
     return { status: 'unavailable' };
   }
-  return { status: 'saved', revision: record.revision, choices: clean };
+  return { status: 'saved', revision, choices };
 }
 
-/** Removes this person's saved preference (same revision check as saving). */
+/**
+ * Resets this person's choices (same revision check as saving). With `fields`, only those go
+ * back to their defaults and the rest stay saved; without, the whole record is removed.
+ */
 export function resetPreference(
   storage: StorageLike | null,
   personKey: string,
   baseRevision: number,
+  fields?: readonly (keyof AppearanceChoices)[],
 ): WriteResult {
   const current = readPreference(storage, personKey);
   if (!storage || current.status === 'unavailable') return { status: 'unavailable' };
   if (current.revision !== baseRevision) return { status: 'conflict', current };
+  if (current.status !== 'saved') return { status: 'reset', previous: null };
+  if (fields) {
+    const previous: Partial<AppearanceChoices> = {};
+    const next: AppearanceChoices = { ...current.choices };
+    for (const f of fields) {
+      Object.assign(previous, { [f]: current.choices[f] });
+      Object.assign(next, { [f]: DEFAULT_APPEARANCE[f] });
+    }
+    if (!writeRecord(storage, personKey, next, baseRevision + 1, isLegacy(current))) {
+      return { status: 'unavailable' };
+    }
+    return { status: 'reset', previous };
+  }
   try {
     storage.removeItem(preferenceKey(personKey));
+    storage.removeItem(legacyPreferenceKey(personKey));
   } catch {
     return { status: 'unavailable' };
   }
-  return { status: 'reset', previous: current.status === 'saved' ? current.choices : null };
+  return { status: 'reset', previous: current.choices };
+}
+
+/**
+ * Upgrades a valid version 1 record to version 2 with the same choices and revision. Leaves
+ * everything as it was when there is nothing to upgrade or the write fails (blocked or full
+ * storage), so the last good record is never deleted.
+ */
+export function migratePreference(
+  storage: StorageLike | null,
+  personKey: string,
+): 'migrated' | 'unchanged' | 'failed' {
+  const current = readPreference(storage, personKey);
+  if (!storage || current.status !== 'saved' || !current.legacy) return 'unchanged';
+  return writeRecord(storage, personKey, current.choices, current.revision, true)
+    ? 'migrated'
+    : 'failed';
 }
 
 export function readActive(storage: StorageLike | null): string | null {
@@ -196,11 +324,23 @@ export function shouldApplyRail(
   return previous !== null || read.status === 'saved';
 }
 
-/** Attribute values for <html>; null removes the attribute (system mode, standard density). */
+/** A non-default enumerated value as attribute text; null keeps the standard Panes value. */
+const unlessDefault = <K extends keyof AppearanceChoices>(choices: AppearanceChoices, k: K) =>
+  choices[k] === DEFAULT_APPEARANCE[k] ? null : String(choices[k]);
+
+/**
+ * Attribute values for <html>; null removes the attribute (system mode, standard density and the
+ * default zoom and sizes). Re-validated here, so nothing but an approved enum reaches the page.
+ */
 export function rootAttributes(choices: AppearanceChoices): Record<string, string | null> {
+  const c = AppearanceChoices.parse(choices);
   return {
-    [MODE_ATTR]: choices.mode === 'system' ? null : choices.mode,
-    [DENSITY_ATTR]: choices.density === 'compact' ? 'compact' : null,
+    [MODE_ATTR]: c.mode === 'system' ? null : c.mode,
+    [DENSITY_ATTR]: c.density === 'compact' ? 'compact' : null,
+    [ZOOM_ATTR]: unlessDefault(c, 'zoom'),
+    [TEXT_ATTR]: unlessDefault(c, 'appText'),
+    [CHAT_ATTR]: unlessDefault(c, 'chatText'),
+    [MONO_ATTR]: unlessDefault(c, 'monoText'),
   };
 }
 
@@ -211,10 +351,9 @@ export function applyAppearance(root: RootLike, choices: AppearanceChoices): voi
   }
 }
 
-/** Back to the safe defaults: no forced mode or density from any person. */
+/** Back to the safe defaults: no forced mode, density, zoom or size from any person. */
 export function clearAppearance(root: RootLike): void {
-  root.removeAttribute(MODE_ATTR);
-  root.removeAttribute(DENSITY_ATTR);
+  for (const name of ROOT_ATTRS) root.removeAttribute(name);
 }
 
 /** What the page actually shows for a mode, given the operating system's current setting. */
@@ -225,8 +364,24 @@ export function effectiveMode(
   return mode === 'system' ? (systemDark ? 'dark' : 'light') : mode;
 }
 
-export const sameChoices = (a: AppearanceChoices, b: AppearanceChoices) =>
-  a.mode === b.mode && a.density === b.density && a.rail === b.rail;
+/** Whether `a` and `b` agree on `keys` (by default, on every choice either one has). */
+export function sameChoices<T extends Partial<AppearanceChoices>>(
+  a: T,
+  b: T,
+  keys: readonly (keyof T)[] = Object.keys({ ...a, ...b }) as (keyof T)[],
+): boolean {
+  return keys.every((k) => a[k] === b[k]);
+}
+
+/** Only `keys` of `choices`, e.g. what one editor owns. */
+export function pick<K extends keyof AppearanceChoices>(
+  choices: AppearanceChoices,
+  keys: readonly K[],
+): Pick<AppearanceChoices, K> {
+  const out = {} as Pick<AppearanceChoices, K>;
+  for (const k of keys) out[k] = choices[k];
+  return out;
+}
 
 /**
  * Shows or hides the sidebar exactly as its toggle does (same attribute and device cookie), and

@@ -76,7 +76,7 @@ const bodyBackground = (page: Page) =>
 const storedAppearance = (page: Page) =>
   page.evaluate(() =>
     Object.keys(localStorage)
-      .filter((k) => k.startsWith('aicos.appearance.v1.'))
+      .filter((k) => k.startsWith('aicos.appearance.v2.'))
       .map((k) => ({ key: k, value: localStorage.getItem(k) ?? '' })),
   );
 
@@ -166,11 +166,15 @@ test('save, reload, reset and undo on the keyboard, with no server write', async
   expect(stored).toHaveLength(1);
   expect(stored[0]!.key).not.toContain('alice');
   expect(JSON.parse(stored[0]!.value)).toEqual({
-    schemaVersion: 1,
+    schemaVersion: 2,
     revision: 1,
     mode: 'dark',
     density: 'compact',
     rail: 'collapsed',
+    zoom: 100,
+    appText: 14,
+    chatText: 15,
+    monoText: 12.5,
   });
 
   // Survives reload for the same person.

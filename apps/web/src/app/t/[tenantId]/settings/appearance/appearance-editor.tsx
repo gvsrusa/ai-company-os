@@ -2,7 +2,12 @@
 
 import { useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Building2 } from 'lucide-react';
-import { DEFAULT_APPEARANCE, type AppearanceChoices } from '@aicos/contracts';
+import {
+  DEFAULT_LAYOUT,
+  LAYOUT_KEYS,
+  type AppearanceChoices,
+  type LayoutChoices,
+} from '@aicos/contracts';
 import { Button } from '@/components/ui/button';
 import { initials } from '@/components/rail';
 import {
@@ -12,6 +17,7 @@ import {
   effectiveMode,
   localStorageOrNull,
   parsePreference,
+  pick,
   rawPreference,
   resetPreference,
   sameChoices,
@@ -28,13 +34,13 @@ type Sample = {
 };
 
 type Notice =
-  | { tone: 'ok'; text: string; undo?: AppearanceChoices }
+  | { tone: 'ok'; text: string; undo?: Partial<AppearanceChoices> }
   | { tone: 'error'; text: string; retry?: boolean };
 
 const OPTIONS: {
-  [K in keyof AppearanceChoices]: {
+  [K in keyof LayoutChoices]: {
     legend: string;
-    choices: { value: AppearanceChoices[K]; label: string; help: string }[];
+    choices: { value: LayoutChoices[K]; label: string; help: string }[];
   };
 } = {
   mode: {
@@ -117,10 +123,11 @@ export function AppearanceEditor({ personKey, sample }: { personKey: string; sam
    * Unsaved choices and the revision they started from; null shows the saved ones (which follow
    * other tabs live). A save from an older revision is a conflict, never a silent overwrite.
    */
-  const [edited, setEdited] = useState<{ choices: AppearanceChoices; base: number } | null>(null);
-  const draft = edited?.choices ?? saved.choices;
+  const [edited, setEdited] = useState<{ choices: LayoutChoices; base: number } | null>(null);
+  const savedLayout = pick(saved.choices, LAYOUT_KEYS);
+  const draft = edited?.choices ?? savedLayout;
   const base = edited?.base ?? saved.revision;
-  const setDraft = (choices: AppearanceChoices) =>
+  const setDraft = (choices: LayoutChoices) =>
     setEdited({ choices, base: edited?.base ?? saved.revision });
   const [notice, setNotice] = useState<Notice | null>(null);
   const noticeRef = useRef<HTMLDivElement>(null);
@@ -147,7 +154,7 @@ export function AppearanceEditor({ personKey, sample }: { personKey: string; sam
       });
       return;
     }
-    const now = result.status === 'saved' ? result.choices : DEFAULT_APPEARANCE;
+    const now = result.status === 'saved' ? result.choices : DEFAULT_LAYOUT;
     if (now.rail !== before.rail) applyRail(now.rail === 'collapsed');
     announce(
       result.status === 'reset' && result.previous
@@ -164,11 +171,11 @@ export function AppearanceEditor({ personKey, sample }: { personKey: string; sam
     );
   const reset = () =>
     settle(
-      resetPreference(browserStorage(), personKey, base),
+      resetPreference(browserStorage(), personKey, base, LAYOUT_KEYS),
       saved.choices,
       'Reset to defaults on this device.',
     );
-  const undo = (previous: AppearanceChoices) =>
+  const undo = (previous: Partial<AppearanceChoices>) =>
     settle(
       savePreference(browserStorage(), personKey, previous, saved.revision),
       saved.choices,
@@ -180,7 +187,7 @@ export function AppearanceEditor({ personKey, sample }: { personKey: string; sam
     else setNotice({ tone: 'ok', text: 'This browser can keep settings again.' });
   };
 
-  const dirty = !sameChoices(draft, saved.choices);
+  const dirty = !sameChoices(draft, savedLayout);
   const shown = effectiveMode(draft.mode, systemDark);
   // Storage problems found while loading show until an action replaces them.
   const shownNotice: Notice | null =
@@ -237,7 +244,7 @@ export function AppearanceEditor({ personKey, sample }: { personKey: string; sam
             type="button"
             size="lg"
             variant="outline"
-            disabled={!loaded || saved.status !== 'saved'}
+            disabled={!loaded || sameChoices(savedLayout, DEFAULT_LAYOUT)}
             onClick={reset}
           >
             Reset to defaults
@@ -334,7 +341,7 @@ export function AppearanceEditor({ personKey, sample }: { personKey: string; sam
   );
 }
 
-function Group<K extends keyof AppearanceChoices>({
+function Group<K extends keyof LayoutChoices>({
   name,
   value,
   disabled,
@@ -342,9 +349,9 @@ function Group<K extends keyof AppearanceChoices>({
   children,
 }: {
   name: K;
-  value: AppearanceChoices[K];
+  value: LayoutChoices[K];
   disabled: boolean;
-  onChange: (v: AppearanceChoices[K]) => void;
+  onChange: (v: LayoutChoices[K]) => void;
   children?: ReactNode;
 }) {
   const { legend, choices } = OPTIONS[name];
