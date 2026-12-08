@@ -15,17 +15,20 @@ use super::request::{SpreadsheetIn, limits_of, spec_of};
 use super::spreadsheet::{CSV_MIME, PRODUCER_BUILD, XLSX_MIME, producer, validator};
 use super::*;
 
-struct Leased {
-    company: String,
-    attempt: i32,
-    owner: String,
-    spec_json: String,
-    limits: String,
+pub(super) struct Leased {
+    pub(super) company: String,
+    pub(super) attempt: i32,
+    pub(super) owner: String,
+    pub(super) spec_json: String,
+    pub(super) limits: String,
     source: Vec<u8>,
 }
 
 /// Run the next attempt of `job` if it is waiting for a worker; false when it is not.
 pub(super) async fn attempt(app: &App, headers: &HeaderMap, task: &str, job: &str) -> Result<bool, Problem> {
+    if let Some(ran) = super::decks::flow::attempt_if_deck(app, headers, task, job).await? {
+        return Ok(ran);
+    }
     let Some(l) = lease(app, headers, task, job).await? else {
         return Ok(false);
     };
@@ -51,7 +54,7 @@ pub(super) async fn attempt(app: &App, headers: &HeaderMap, task: &str, job: &st
     Ok(true)
 }
 
-async fn lease(app: &App, headers: &HeaderMap, task: &str, job: &str) -> Result<Option<Leased>, Problem> {
+pub(super) async fn lease(app: &App, headers: &HeaderMap, task: &str, job: &str) -> Result<Option<Leased>, Problem> {
     let mut ctx = scope(app, headers, None, "task.write").await?;
     let row: Option<(String, String, i32, bool, String, String, i32)> = sqlx::query_as(
         "SELECT company_id::text,state,attempt,coalesce(state='leased' AND lease_expires_at<now(),false),spec::text,limits::text,
@@ -152,7 +155,7 @@ async fn lease(app: &App, headers: &HeaderMap, task: &str, job: &str) -> Result<
     }))
 }
 
-async fn fail(ctx: &mut TenantScope, job: &str, attempt: i32, reason: &str, detail: &str) -> Result<(), Problem> {
+pub(super) async fn fail(ctx: &mut TenantScope, job: &str, attempt: i32, reason: &str, detail: &str) -> Result<(), Problem> {
     let detail: String = detail.chars().take(1000).collect();
     sqlx::query(
         "UPDATE artifact_production_jobs SET state='production_failed',lease_owner=NULL,lease_expires_at=NULL,

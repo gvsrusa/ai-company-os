@@ -91,13 +91,19 @@ import {
   ArtifactDerivativeQuery,
 } from './artifact-derivatives.js';
 import {
-  ArtifactProduction,
   ArtifactProductionConfirm,
-  ArtifactProductionList,
   ArtifactProductionPreview,
   ArtifactProductionReaderReceiptCreate,
   ArtifactProductionRequest,
 } from './artifact-production.js';
+import {
+  AnyArtifactProduction,
+  AnyArtifactProductionList,
+  DeckProductionConfirm,
+  DeckProductionPreview,
+  DeckProductionRequest,
+  DeckReaderReceiptCreate,
+} from './deck-production.js';
 import {
   ArtifactEditCompareQuery,
   ArtifactEditComparison,
@@ -7276,21 +7282,31 @@ export function buildOpenApi(): OpenApiDocument {
         }),
       },
       '/v1/tasks/{taskId}/artifact-productions/preview': {
-        post: tenantPost({ taskId: Uuid }, ArtifactProductionRequest, ArtifactProductionPreview),
+        post: tenantPost(
+          { taskId: Uuid },
+          z.union([ArtifactProductionRequest, DeckProductionRequest]),
+          z.union([ArtifactProductionPreview, DeckProductionPreview]),
+        ),
       },
       '/v1/tasks/{taskId}/artifact-productions': {
-        get: tenantGet({ taskId: Uuid }, ArtifactProductionList),
+        get: tenantGet({ taskId: Uuid }, AnyArtifactProductionList),
         post: op({
           requestParams: {
             path: z.object({ taskId: Uuid }),
             header: tenantHeader.extend({ 'idempotency-key': z.string().min(8).max(128) }),
           },
-          requestBody: { content: { 'application/json': { schema: ArtifactProductionConfirm } } },
+          requestBody: {
+            content: {
+              'application/json': {
+                schema: z.union([ArtifactProductionConfirm, DeckProductionConfirm]),
+              },
+            },
+          },
           responses: {
-            '200': { description: 'Replayed (no-store)', ...json(ArtifactProduction) },
+            '200': { description: 'Replayed (no-store)', ...json(AnyArtifactProduction) },
             '201': {
               description: 'Confirmed; first attempt run (no-store)',
-              ...json(ArtifactProduction),
+              ...json(AnyArtifactProduction),
             },
             ...errors,
             '409': problem('Unavailable, unqualified route or closed task'),
@@ -7300,15 +7316,19 @@ export function buildOpenApi(): OpenApiDocument {
         }),
       },
       '/v1/tasks/{taskId}/artifact-productions/{jobId}': {
-        get: tenantGet({ taskId: Uuid, jobId: Uuid }, ArtifactProduction),
+        get: tenantGet({ taskId: Uuid, jobId: Uuid }, AnyArtifactProduction),
       },
       '/v1/tasks/{taskId}/artifact-productions/{jobId}/attempts': {
-        post: tenantPost({ taskId: Uuid, jobId: Uuid }, null, ArtifactProduction),
+        post: tenantPost({ taskId: Uuid, jobId: Uuid }, null, AnyArtifactProduction),
       },
       '/v1/tasks/{taskId}/artifact-productions/{jobId}/outputs/{role}': {
         get: op({
           requestParams: {
-            path: z.object({ taskId: Uuid, jobId: Uuid, role: z.enum(['workbook', 'csv']) }),
+            path: z.object({
+              taskId: Uuid,
+              jobId: Uuid,
+              role: z.enum(['workbook', 'csv', 'deck']),
+            }),
             header: tenantHeader,
           },
           responses: {
@@ -7319,6 +7339,9 @@ export function buildOpenApi(): OpenApiDocument {
                   schema: { type: 'string', format: 'binary' },
                 },
                 'text/csv': { schema: { type: 'string' } },
+                'application/vnd.openxmlformats-officedocument.presentationml.presentation': {
+                  schema: { type: 'string', format: 'binary' },
+                },
               },
             },
             ...errors,
@@ -7328,8 +7351,8 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/tasks/{taskId}/artifact-productions/{jobId}/reader-receipts': {
         post: tenantPost(
           { taskId: Uuid, jobId: Uuid },
-          ArtifactProductionReaderReceiptCreate,
-          ArtifactProduction,
+          z.union([ArtifactProductionReaderReceiptCreate, DeckReaderReceiptCreate]),
+          AnyArtifactProduction,
           '201',
         ),
       },

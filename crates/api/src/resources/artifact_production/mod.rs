@@ -8,6 +8,7 @@
 //! Inputs are re-read and re-hashed by the attempt; output bytes and their validation are recorded
 //! separately; a validated workbook is offered through the existing evidence review as task
 //! evidence. Reads of a job and its bytes go through the task, never the raw artifact route.
+pub(in crate::resources) mod decks;
 pub(in crate::resources) mod request;
 pub(in crate::resources) mod run;
 pub(in crate::resources) mod spreadsheet;
@@ -67,6 +68,9 @@ fn parse_json(s: &str) -> Result<Value, Problem> {
 
 /// The job as the API presents it (`ArtifactProduction`), read in the caller's transaction.
 pub(super) async fn job_dto(ctx: &mut TenantScope, task: &str, job: &str) -> Result<Value, Problem> {
+    if let Some(deck) = decks::flow::dto(ctx, task, job).await? {
+        return Ok(deck);
+    }
     let row = sqlx::query(concat!(
         "SELECT j.id::text,j.task_id::text,j.task_version,j.criterion_position,j.criterion,j.format,
                 j.agent_id::text,a.name,j.skill_key,j.skill_version_id::text,j.location,j.producer_build,
@@ -251,7 +255,11 @@ async fn preview(
     let result = async {
         let mut ctx = scope(&app, &headers, None, "task.write").await?;
         let task = uuid_param("taskId", &key)?;
-        let r = parse_body(&obj?, false)?;
+        let obj = obj?;
+        if obj.contains_key("deck") {
+            return decks::flow::preview(ctx, &task, &obj).await;
+        }
+        let r = parse_body(&obj, false)?;
         let p = plan(&mut ctx, &task, &r).await?;
         ctx.tx.commit().await?;
         let mut dto = p.preview;
@@ -294,8 +302,12 @@ async fn confirm(
     let result = async {
         let mut ctx = scope(&app, &headers, None, "task.write").await?;
         let task = uuid_param("taskId", &key)?;
+        let obj = obj?;
+        if obj.contains_key("deck") {
+            return decks::flow::confirm(&app, &headers, ctx, &task, &obj).await;
+        }
         let idem = idempotency_key(&headers)?;
-        let r = parse_body(&obj?, true)?;
+        let r = parse_body(&obj, true)?;
         let canonical = serde_json::to_string(&r).map_err(|_| Problem::Internal)?;
         let request_sha = digest(format!("{task}\n{canonical}").as_bytes());
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('artifact_production:' || $1 || ':' || $2, 0))")
@@ -485,7 +497,7 @@ async fn download(
         let mut ctx = scope(&app, &headers, None, "project.read").await?;
         let task = uuid_param("taskId", &key)?;
         let job = uuid_param("jobId", &job)?;
-        if !matches!(role.as_str(), "workbook" | "csv") {
+        if !matches!(role.as_str(), "workbook" | "csv" | "deck") {
             return Err(Problem::Missing);
         }
         let row: Option<(String, String, Vec<u8>)> = sqlx::query_as(
@@ -526,6 +538,8 @@ async fn download(
         let short = &job[..8];
         let (ty, name) = if mime == XLSX_MIME {
             (XLSX_MIME, format!("workbook-{short}.xlsx"))
+        } else if mime == decks::PPTX_MIME {
+            (decks::PPTX_MIME, format!("deck-{short}.pptx"))
         } else {
             (CSV_MIME, format!("workbook-{short}-summary.csv"))
         };
@@ -584,6 +598,9 @@ async fn receipt(
         let mut ctx = scope(&app, &headers, None, "task.review").await?;
         let task = uuid_param("taskId", &key)?;
         let job = uuid_param("jobId", &job)?;
+        if decks::flow::is_deck(&mut ctx, &task, &job).await? {
+            return decks::flow::receipt(ctx, &task, &job, obj?).await;
+        }
         let b: ReceiptIn = serde_json::from_value(Value::Object(obj?)).map_err(|e| {
             Problem::InvalidInput("Request validation failed", json!([crate::tenants::issue("(body)", &e.to_string())]))
         })?;
