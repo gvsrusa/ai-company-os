@@ -521,6 +521,7 @@ async fn main() -> Result<()> {
         .merge(resources::git_changes::router())
         .merge(resources::team_mail::router())
         .merge(resources::team_assignments::router())
+        .merge(resources::team_seats::router())
         .merge(resources::folder_intake::router())
         .merge(resources::artifact_derivatives::router())
         .merge(resources::routines::router())

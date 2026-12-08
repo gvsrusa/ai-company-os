@@ -640,6 +640,8 @@ fn fence_code(message: &str) -> &'static str {
         "mandate_inactive" => "mandate_inactive",
         "knowledge_quarantined" => "knowledge_quarantined",
         "team_assignment_inactive" => "team_assignment_inactive",
+        "team_seat_superseded" => "team_seat_superseded",
+        "team_seat_removed" => "team_seat_removed",
         _ => "run_effect_refused",
     }
 }

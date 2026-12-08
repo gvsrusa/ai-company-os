@@ -39,6 +39,12 @@ export const ERROR_CODES = {
   /** ADR-0230 (17b): the reviewer is not independent of the aggregate (author, proposer,
    * submitter or leader steward). Listed before forbidden. */
   team_assignment_review_ineligible: 403,
+  /** ADR-0230 (17c): only an owner, admin or steward of the leader sets up or edits a team's
+   * roster. Listed before forbidden. */
+  team_roster_authority_required: 403,
+  /** ADR-0230 (17c): only an owner, admin, a steward of the leader or of the seat's assignment
+   * controls a seat. Listed before forbidden. */
+  team_seat_control_forbidden: 403,
   /** ADR-0231: only an owner approves a routine with positive unattended spend. Listed before
    * forbidden. */
   routine_owner_required: 403,
@@ -399,6 +405,24 @@ export const ERROR_CODES = {
   team_assignment_result_unopened: 409,
   /** ADR-0230 (17b): the child run's delegation ended, expired or lost its parent mandate. */
   team_assignment_inactive: 409,
+  /** ADR-0230 (17c): a different request already used this client request id. */
+  team_key_reused: 409,
+  /** ADR-0230 (17c): the applied plan already has an active team. */
+  team_plan_taken: 409,
+  /** ADR-0230 (17c): the seat's assignment, employee or role is not valid for the team. */
+  team_seat_invalid: 409,
+  /** ADR-0230 (17c): the team was closed. */
+  team_closed: 409,
+  /** ADR-0230 (17c): the control is not offered in the seat's current state. */
+  team_seat_control_unavailable: 409,
+  /** ADR-0230 (17c): a paused seat holds back admission of its delegations. */
+  team_seat_paused: 409,
+  /** ADR-0230 (17c): the run belongs to a superseded reasoning generation of its seat. */
+  team_seat_superseded: 409,
+  /** ADR-0230 (17c): the run's team seat was removed. */
+  team_seat_removed: 409,
+  /** ADR-0230 (17c): a result comes from a superseded generation or a removed seat. */
+  team_seat_result_superseded: 409,
   /** ADR-0219 (09b): no approved private path for intake bytes; nothing was sent or requested. */
   folder_intake_unavailable: 409,
   /** ADR-0219 (09b): the folder's installation runs a worker without that capability. */

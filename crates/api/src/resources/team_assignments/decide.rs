@@ -263,6 +263,16 @@ async fn admit_inner(
             "The parent mandate stopped or the delegation expired. Nothing was reserved.",
         ));
     }
+    // Cowork 17c: a paused team seat of the leader or child holds back admission.
+    let key_of = |p: &str| d[p]["key"].as_str().unwrap_or_default();
+    let task_of = |p: &str| d[p]["taskId"].as_str().unwrap_or_default();
+    crate::resources::team_seats::admission_hold(
+        &mut ctx.tx,
+        d["draftId"].as_str().unwrap_or_default(),
+        (key_of("leader"), task_of("leader")),
+        (key_of("child"), task_of("child")),
+    )
+    .await?;
     let child = sqlx::query("SELECT t.state FROM tasks t WHERE t.id=$1::text::uuid")
         .bind(d["child"]["taskId"].as_str())
         .fetch_one(&mut *ctx.tx)

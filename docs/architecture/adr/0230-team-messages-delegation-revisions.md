@@ -2,7 +2,8 @@
 
 - **Status:** Accepted (17a: human-steward mail with artifact and run-file references; 17b
   addendum: run-authenticated agent senders, bounded child delegations, staged results and an
-  independent aggregate review; private-pin attachments not yet offered)
+  independent aggregate review; 17c addendum: team seats, reasoning generations and per-seat
+  controls; private-pin attachments not yet offered)
 - **Date:** 2026-12-08
 - **Owner:** database (0215), api (`team_mail`), contracts (`team-mail.ts`), web (objective Team ›
   Mail)
@@ -142,3 +143,41 @@ that was sent, and losing access must stop the bytes without rewriting history.
 - The web objective Team › Delegation leaf shows leaders, proposals, review, the remaining
   parent bound, per-delegation status and last heartbeat, staged-file conflicts and the
   independent review form, which lists each pinned result to open before deciding.
+
+## Addendum: 17c — team seats, generations and controls (migration 0240)
+
+**Decision.**
+
+- A **team** sits over one applied plan (`teams`, one active per draft; workspace
+  `task_records` only). Each **seat** (`team_seats`) maps one assignment of that plan to one
+  employee; one employee may hold several seats. The seat id, not the employee, is the
+  selection key. Exactly one active leader per team is checked by deferred constraint triggers
+  at commit, so a promotion (new leader, then demote the old one) is one transaction.
+- Roster edits (create, add, remove, change employee, promote, close) belong to owners and
+  admins or a steward of the leader seat's assignment, compare-and-set the team's
+  `roster_revision` (`If-Match`), and are idempotent by `clientRequestId`.
+- A seat carries a **reasoning generation**. Reset, or a change of employee, starts a new
+  generation; the previous generation's run is fenced. `team_seat_run_status` reads a run as
+  `superseded` (named by a reset, or created before the current generation started) or
+  `removed` (created before its seat was removed), and `run_effect_fence` calls
+  `team_seat_fence` after the 17b assignment fence, so late tool calls, callbacks and writes
+  from a superseded generation are refused with `team_seat_superseded` / `team_seat_removed`.
+  A closed team fences nothing new. Staging or pinning a result produced by a superseded run is
+  refused (`team_seat_result_superseded`).
+- **Controls** (`team_seat_controls`, insert-only receipts): `wake` (idle seat), `retry` (after
+  an observed failure or stop), `pause`, `resume` and `reset`. Wake and retry start a run through
+  the ordinary task-start path, so company admission, readiness, policy and spend are re-checked
+  and the starter needs `run.start`. A lost heartbeat (10 minutes without a run event) reads as
+  `dormant`, never as failed: it offers reset, then wake. Controls belong to roster editors or a
+  steward of the seat's assignment; the seat's `version` is the `If-Match`.
+- **Pause** holds admission: while the leader or child seat is paused, a 17b delegation between
+  them is not admitted (`team_seat_paused`, under an advisory lock shared with the control).
+  Pause and removal never release reservations; outstanding charges still settle.
+- Seat reads project mailbox counts only to current stewards of the assignment, approval badges
+  only for requests the reader may decide (role, not self-requested or self-started), and 17b
+  delegation and aggregate decisions with their pinned selections.
+
+**Consequences.** Reset retains runs, mail and receipts attributed to the earlier generation.
+The web objective Team › Seats leaf offers setup, single/parallel/board views, member and state
+filters, per-seat recovery with the retained history named before reset, and the pinned
+aggregate results.
