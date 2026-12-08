@@ -220,6 +220,8 @@ test('member reviews and stages one path, discards a change; auditor only inspec
   // Discard names what is lost and the version it returns to.
   await page.goto(explore);
   await panel.getByRole('button', { name: 'Inspect Git worktrees' }).click();
+  // Wait for the inspection's redirect: reloading first would abandon the submission.
+  await expect(page).toHaveURL(/git=[0-9a-f-]{36}/);
   await expect
     .poll(
       async () => {
@@ -266,6 +268,7 @@ test('member reviews and stages one path, discards a change; auditor only inspec
   await ap.goto(explore);
   const seen = ap.getByRole('region', { name: 'Git changes' });
   await seen.getByRole('button', { name: 'Inspect Git worktrees' }).click();
+  await expect(ap).toHaveURL(/git=[0-9a-f-]{36}/);
   await expect
     .poll(
       async () => {

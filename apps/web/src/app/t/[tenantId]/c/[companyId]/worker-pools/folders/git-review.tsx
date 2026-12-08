@@ -1,7 +1,7 @@
 'use client';
 import type { GitAction, GitChangePreview, GitIndexAttempt, GitWorktree } from '@aicos/contracts';
 import Link from 'next/link';
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { DiffView } from '@/components/artifact-editor';
 import { Button } from '@/components/ui/button';
 import { confirmGitAction, previewGitAction, reinspectGitAction } from './git-actions';
@@ -72,13 +72,20 @@ export function GitWorktreeReview({
   const [error, setError] = useState<{ text: string; stale: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [queued, setQueued] = useState<string | null>(null);
+  // Focus moves only after React commits the element it targets: a state update made after an
+  // awaited server action renders later than a microtask, so the ref would still be empty.
+  const [focusTo, setFocusTo] = useState<{ el: 'message' | 'review' } | null>(null);
+  useEffect(() => {
+    if (!focusTo) return;
+    (focusTo.el === 'message' ? messageRef : reviewRef).current?.focus();
+  }, [focusTo]);
   const editable = availability === 'available' && !queued;
   const changeable = worktree.entries.filter((e) => !e.unsupported);
 
   const say = (text: string, stale = false) => {
     setError({ text, stale });
     setBusy(false);
-    queueMicrotask(() => messageRef.current?.focus());
+    setFocusTo({ el: 'message' });
   };
   const toggle = (p: string, on: boolean) =>
     setSelected((s) => {
@@ -101,7 +108,7 @@ export function GitWorktreeReview({
     if (!r.ok) return say(r.error, r.code === 'folder_grant_changed');
     setPreview(r.preview);
     setNames({});
-    queueMicrotask(() => reviewRef.current?.focus());
+    setFocusTo({ el: 'review' });
   }
 
   async function confirm() {

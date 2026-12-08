@@ -197,7 +197,18 @@ test('member finds duplicates, removes one copy against a kept copy; auditor onl
       { timeout: 30_000 },
     )
     .toContain('plan (1).md');
+  // The manifest lists the path before the installation stages it; publishing opens only once
+  // the stage attempt has answered, so wait for that rather than the listing.
   const publish = page.getByRole('region', { name: 'Publish reviewed changes' });
+  await expect
+    .poll(
+      async () => {
+        await page.reload();
+        return publish.count();
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(1);
   await publish.getByLabel(/1\. Delete/).check();
   await publish.getByLabel(/Type plan \(1\)\.md/).fill('plan (1).md');
   await publish.getByRole('button', { name: 'Publish reviewed changes' }).click();
@@ -230,6 +241,8 @@ test('member finds duplicates, removes one copy against a kept copy; auditor onl
   await ap.goto(explore);
   const seen = ap.getByRole('region', { name: 'Find duplicates' });
   await seen.getByRole('button', { name: 'Scan for duplicates' }).click();
+  // Wait for the scan's redirect: reloading first would abandon the submission.
+  await expect(ap).toHaveURL(/scan=[0-9a-f-]{36}/);
   await expect
     .poll(
       async () => {

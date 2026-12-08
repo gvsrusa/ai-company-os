@@ -84,9 +84,9 @@ export function TurnUsageGauge({
       className="grid gap-1 rounded-md border p-2 text-sm [overflow-wrap:anywhere]"
     >
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <h4 id={id} className="m-0 text-xs font-semibold">
+        <h3 id={id} className="m-0 text-xs font-semibold">
           Context and cost of the latest run
-        </h4>
+        </h3>
         {shown?.observedAt && (
           <span className="text-xs text-muted-foreground">As of {stamp(shown.observedAt)}</span>
         )}

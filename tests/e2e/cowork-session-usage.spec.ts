@@ -1,7 +1,11 @@
+import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { expect, test } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
-import { apiOrigin as API, atApp } from './origins.js';
+import { apiOrigin as API, atApp, serverEnv } from './origins.js';
 import { OIDC } from '../support/env.js';
 
 /**
@@ -9,9 +13,18 @@ import { OIDC } from '../support/env.js';
  * with an expandable per-route breakdown. The scripted route has no declared context limit, so no
  * percentage is shown; its charge is labelled as settled on a free route. A reload shows the same
  * observation (the API's snapshot agrees with the ledger). Real stack: Keycloak sign-in through
- * the UI and BFF, the API, the scripted model route.
+ * the UI and BFF, the API, and the real private worker binary serving the TEST-ONLY scripted
+ * route (`AICOS_PRIVATE_POOL_TEST_MODEL`, accepted only under NODE_ENV=test): the hosted worker
+ * has no `test` provider, so the employee runs on that private pool.
  */
 const run = Date.now().toString(36);
+let worker: ChildProcess | undefined;
+let dir = '';
+
+test.afterAll(async () => {
+  worker?.kill('SIGTERM');
+  if (dir) await rm(dir, { recursive: true, force: true });
+});
 
 async function token(username = 'alice@alpha.test') {
   const res = await fetch(OIDC.tokenUrl, {
@@ -73,6 +86,41 @@ test('the active turn shows its observed context and cost', async ({ page }) => 
     },
     { 'If-Match': '"0"' },
   );
+  const pool = (
+    await call<{ id: string; token: string }>('POST', `/v1/companies/${company}/worker-pools`, {
+      name: 'Workstation',
+    })
+  ).json;
+  dir = await mkdtemp(join(tmpdir(), 'aicos-e2e-usage-'));
+  worker = spawn(
+    serverEnv.AICOS_PRIVATE_WORKER_BIN ?? resolve('apps/worker/dist/aicos-private-worker'),
+    [],
+    {
+      env: {
+        PATH: serverEnv.PATH ?? process.env.PATH,
+        HOME: serverEnv.HOME ?? process.env.HOME,
+        TMPDIR: dir,
+        NODE_ENV: 'test',
+        AICOS_API_URL: API,
+        PRIVATE_POOL_TOKEN: pool.token,
+        PRIVATE_POOL_STATE_DIR: join(dir, 'state'),
+        AICOS_PRIVATE_POOL_TEST_MODEL: 'scripted:Exported last month’s orders.',
+        POOL_CONCURRENCY: '1',
+        HEARTBEAT_INTERVAL_SECONDS: '5',
+        WORKER_HEALTH_PORT: String(20000 + Math.floor(Math.random() * 20000)),
+      },
+      stdio: 'ignore',
+    },
+  );
+  await expect
+    .poll(
+      async () =>
+        (await call<{ online: boolean }>('GET', `/v1/worker-pools/${pool.id}`)).json.online,
+      {
+        timeout: 30_000,
+      },
+    )
+    .toBe(true);
   const agent = (
     await call('POST', `/v1/companies/${company}/agents`, {
       slug: 'builder',
@@ -81,6 +129,7 @@ test('the active turn shows its observed context and cost', async ({ page }) => 
       instructions: 'Build it.',
       allowedTools: ['task_details'],
       modelRoutes: ['test:scripted'],
+      workerPoolId: pool.id,
     })
   ).json.id;
   const task = (
