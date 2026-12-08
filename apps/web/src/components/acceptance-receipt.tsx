@@ -1,7 +1,9 @@
 import Link from 'next/link';
+import type { ReactNode } from 'react';
 import type { z } from 'zod';
 import type { AcceptanceCitationSummary, AcceptanceReceipt, AgentRun } from '@aicos/contracts';
 import { Section } from './bits';
+import { FocusOnHash } from './keep-in-view';
 import { label, when } from './chrome';
 import { personLabel, type People } from './person';
 
@@ -78,11 +80,20 @@ export function AcceptanceReceiptSection({
   receipt: r,
   runs,
   people,
+  inspectFrom,
+  focusKey,
+  children,
 }: {
   tenantId: string;
   receipt: Receipt;
   runs: Pick<z.infer<typeof AgentRun>, 'id' | 'agentName' | 'createdAt'>[];
   people: People;
+  /** Cowork 22a: the task page URL; each recorded criterion links to its evidence reader. */
+  inspectFrom?: string;
+  /** Changes when the reader opens or closes, so Back refocuses the criterion it came from. */
+  focusKey?: string;
+  /** Cowork 22a: the open evidence reader, shown under the criteria. */
+  children?: ReactNode;
 }) {
   const run = r.reviewedRunId ? runs.find((x) => x.id === r.reviewedRunId) : undefined;
   const pr = r.pullRequest;
@@ -149,12 +160,28 @@ export function AcceptanceReceiptSection({
                       {r.acceptanceCriteria.map((c, i) => {
                         const a = r.criterionAssessments?.find((x) => x.position === i);
                         return (
-                          <li key={`${i}-${c}`}>
+                          <li
+                            key={`${i}-${c}`}
+                            id={inspectFrom ? `receipt-criterion-${i}` : undefined}
+                            tabIndex={inspectFrom ? -1 : undefined}
+                          >
+                            {inspectFrom && (
+                              <FocusOnHash key={focusKey} id={`receipt-criterion-${i}`} />
+                            )}
                             {c}
                             {a && (
                               <span className="block text-muted-foreground">
                                 {assessmentText(a, r.evidence)}
                               </span>
+                            )}
+                            {inspectFrom && r.kind === 'recorded' && (
+                              <Link
+                                className="block text-[13px]"
+                                href={`${inspectFrom}?${new URLSearchParams({ crit: String(i), receipt: r.transitionId })}#criterion-reader`}
+                              >
+                                Inspect recorded evidence
+                                <span className="sr-only"> for criterion {i + 1}</span>
+                              </Link>
                             )}
                           </li>
                         );
@@ -184,6 +211,7 @@ export function AcceptanceReceiptSection({
             </dd>
           </dl>
         )}
+        {children}
       </div>
       {r.evidence.length > 0 && (
         <div className="table-wrap">

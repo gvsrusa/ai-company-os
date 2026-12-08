@@ -7,12 +7,12 @@ use serde_json::{Value, json};
 use sqlx::{Row, postgres::PgRow};
 use std::collections::HashMap;
 
-pub(super) struct Query {
+pub(in crate::resources) struct Query {
     up_to: Option<i32>,
     compare: Option<(String, i32)>,
 }
 impl Query {
-    pub(super) fn parse(raw: &str, compare: bool) -> Result<Self, Problem> {
+    pub(in crate::resources) fn parse(raw: &str, compare: bool) -> Result<Self, Problem> {
         let fields = fields(raw);
         let mut errors = Vec::new();
         let max = Some(i64::from(i32::MAX));
@@ -203,7 +203,11 @@ async fn fold(ctx: &mut TenantScope, run: &str, up_to: i32) -> Result<History, P
     Ok(history)
 }
 
-pub(super) async fn view(ctx: &mut TenantScope, run: &str, query: Query) -> Result<Value, Problem> {
+pub(in crate::resources) async fn view(
+    ctx: &mut TenantScope,
+    run: &str,
+    query: Query,
+) -> Result<Value, Problem> {
     let up_to=match query.up_to {
         Some(n)=>Some(n),
         None=>sqlx::query_scalar("SELECT max(seq) FROM run_events WHERE tenant_id=$1::text::uuid AND run_id=$2::text::uuid")

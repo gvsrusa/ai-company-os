@@ -47,6 +47,8 @@ import { StartRunForm } from './start-run';
 import { MandateStart } from './mandate-start';
 import { DependencyPicker } from '@/components/dependency-picker';
 import { AcceptanceReceiptSection } from '@/components/acceptance-receipt';
+import { CriterionEvidenceReader } from '@/components/criterion-evidence';
+import { FocusOnHash } from '@/components/keep-in-view';
 import { KnowledgeOriginSection } from '@/components/knowledge-origin';
 import { TaskCoordinatorSection } from '@/components/task-coordinator';
 import { briefChangeText } from '@/components/run-brief-text';
@@ -152,6 +154,9 @@ export default async function TaskRecord({
     from?: string;
     seq?: string;
     digest?: string;
+    crit?: string;
+    ev?: string;
+    receipt?: string;
   }>;
 }) {
   const { tenantId, taskId } = await params;
@@ -165,7 +170,13 @@ export default async function TaskRecord({
     from: pinnedRun,
     seq: pinnedSeq,
     digest: pinnedDigest,
+    crit,
+    ev,
+    receipt: readerReceipt,
   } = await searchParams;
+  // Cowork 22a: the criterion (and evidence) open in the evidence reader, from the URL.
+  const readerPos = crit && /^\d{1,2}$/.test(crit) ? Number(crit) : null;
+  const readerEv = ev && /^[0-9a-f-]{36}$/i.test(ev) ? ev : null;
   const tab = TABS.find((x) => x === asked) ?? 'overview';
   const t = { tenantId };
   const [tenant, d, people, assignment, reviewerIds] = await Promise.all([
@@ -1230,8 +1241,23 @@ export default async function TaskRecord({
                     </h3>
                     {d.task.acceptanceCriteria.length ? (
                       <ol className="m-0 mt-1 list-decimal pl-5">
-                        {d.task.acceptanceCriteria.map((c) => (
-                          <li key={c}>{c}</li>
+                        {d.task.acceptanceCriteria.map((c, i) => (
+                          <li
+                            key={`${i}-${c}`}
+                            id={`criterion-${i}`}
+                            tabIndex={-1}
+                            aria-current={!readerReceipt && readerPos === i ? 'true' : undefined}
+                          >
+                            <FocusOnHash key={crit ?? 'none'} id={`criterion-${i}`} />
+                            {c}
+                            <Link
+                              className="block text-[13px]"
+                              href={`${here}?crit=${i}#criterion-reader`}
+                            >
+                              Inspect evidence
+                              <span className="sr-only"> for criterion {i + 1}</span>
+                            </Link>
+                          </li>
                         ))}
                       </ol>
                     ) : (
@@ -1280,6 +1306,25 @@ export default async function TaskRecord({
                       </li>
                     </ul>
                   </div>
+                  {!readerReceipt &&
+                    readerPos !== null &&
+                    readerPos < d.task.acceptanceCriteria.length && (
+                      <CriterionEvidenceReader
+                        tenantId={tenantId}
+                        taskId={taskId}
+                        here={here}
+                        address={{ kind: 'live', taskVersion: d.task.version }}
+                        position={readerPos}
+                        criterion={d.task.acceptanceCriteria[readerPos] ?? ''}
+                        evidenceId={readerEv}
+                        choices={citable.map((e) => ({
+                          id: e.id,
+                          evidenceType: e.evidenceType,
+                          origin: e.origin,
+                          observedAt: e.observedAt,
+                        }))}
+                      />
+                    )}
                   <div className="basis-full">
                     <DecisionChoice
                       choices={[
@@ -1453,7 +1498,42 @@ export default async function TaskRecord({
                     receipt={d.acceptance}
                     runs={d.runs}
                     people={people}
-                  />
+                    inspectFrom={here}
+                    focusKey={crit ?? 'none'}
+                  >
+                    {d.acceptance.kind === 'recorded' &&
+                      readerReceipt === d.acceptance.transitionId &&
+                      readerPos !== null &&
+                      d.acceptance.acceptanceCriteria &&
+                      readerPos < d.acceptance.acceptanceCriteria.length && (
+                        <>
+                          <CriterionEvidenceReader
+                            tenantId={tenantId}
+                            taskId={taskId}
+                            here={here}
+                            address={{
+                              kind: 'recorded',
+                              transitionId: d.acceptance.transitionId,
+                            }}
+                            position={readerPos}
+                            criterion={d.acceptance.acceptanceCriteria[readerPos] ?? ''}
+                            evidenceId={readerEv}
+                            choices={d.acceptance.evidence
+                              .filter((e) =>
+                                d.acceptance?.criterionAssessments
+                                  ?.find((a) => a.position === readerPos)
+                                  ?.evidenceIds.includes(e.evidenceId),
+                              )
+                              .map((e) => ({
+                                id: e.evidenceId,
+                                evidenceType: e.evidenceType,
+                                origin: e.origin,
+                                observedAt: e.observedAt,
+                              }))}
+                          />
+                        </>
+                      )}
+                  </AcceptanceReceiptSection>
                 )}
               </div>
             </div>

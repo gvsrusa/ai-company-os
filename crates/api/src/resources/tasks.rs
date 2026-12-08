@@ -1,3 +1,4 @@
+mod criterion_evidence;
 mod detail;
 mod transition;
 pub(super) use detail::run_view;
@@ -34,6 +35,14 @@ pub fn router() -> Router<App> {
         .route(
             "/v1/tasks/{task_id}/evidence",
             axum::routing::get(evidence::task),
+        )
+        .route(
+            "/v1/tasks/{task_id}/criterion-evidence",
+            axum::routing::get(criterion_evidence::read),
+        )
+        .route(
+            "/v1/tasks/{task_id}/criterion-evidence/png",
+            axum::routing::get(criterion_evidence::png),
         )
         .route(
             "/v1/pull-requests/{pull_request_id}",
