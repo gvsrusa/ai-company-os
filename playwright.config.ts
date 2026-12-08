@@ -14,13 +14,17 @@ const serviceEnv = {
   // Development defaults the API and worker take under NODE_ENV=development/test. This throwaway
   // local stack runs without NODE_ENV, so name them unless the environment or .env decides:
   // the MCP and model-endpoint journeys verify against servers the tests start on loopback
-  // (ADR-0034/0036), and the folder journey previews files through the API relay.
+  // (ADR-0034/0036), the folder journey previews files through the API relay, and the file-batch
+  // journey writes back to a temp-dir root its own private worker enrolls (ADR-0226).
   ...unlessConfigured({ ALLOW_LOOPBACK_INTEGRATION_TARGETS: 'true' }),
   ...unlessConfigured({ ALLOW_LOOPBACK_MODEL_ENDPOINTS: 'true' }),
   ...unlessConfigured({ FOLDER_PREVIEW_DELIVERY: 'api-relay' }),
+  ...unlessConfigured({ FOLDER_WRITE_BACK: 'enabled' }),
   // Every journey creates its own tenants as alice; the production default (10 a minute) turns a
   // fast run or a re-run worker's beforeAll into 429s. The API integration harness uses 100 too.
   ...unlessConfigured({ TENANT_CREATE_LIMIT_PER_MIN: '100' }),
+  // MCP OAuth returns to this web app (ADR-0224); .env.example sets the same origin.
+  ...unlessConfigured({ MCP_OAUTH_REDIRECT_ORIGINS: appOrigin }),
   ...unlessConfigured({
     SECRET_STORE_MASTER_KEY_REF: 'env:E2E_SECRET_STORE_MASTER_KEY',
     E2E_SECRET_STORE_MASTER_KEY: randomBytes(32).toString('base64'),

@@ -122,6 +122,15 @@ test('Cowork assistants: order, identity, pickers, duplicate and remembered defa
 
   for (const width of [375, 768, 1440]) {
     await page.setViewportSize({ width, height: 900 });
+    // Let the save toast finish its fade/reflow: mid-transition its text reads as half-opaque.
+    await page.evaluate(() =>
+      Promise.all(
+        document
+          .getAnimations()
+          .filter((a) => a.effect?.getComputedTiming().endTime !== Infinity)
+          .map((a) => a.finished.catch(() => null)),
+      ),
+    );
     const scan = await new AxeBuilder({ page }).analyze();
     expect(scan.violations, `axe at ${width}px`).toEqual([]);
   }

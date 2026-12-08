@@ -139,6 +139,11 @@ export async function publishFileBatchAction(
     const name = text(fd, `confirm-${operationId}`);
     return name ? [{ operationId, name }] : [];
   });
+  // A refused publish keeps the selection and the typed names, so the person fixes one thing.
+  const values: Record<string, string> = {
+    operations: operations.join('\n'),
+    ...Object.fromEntries(confirmations.map((c) => [`confirm-${c.operationId}`, c.name])),
+  };
   const r = await api(FileBatch, `/v1/file-batches/${enc(batchId)}/publish`, {
     method: 'POST',
     tenantId,
@@ -148,7 +153,7 @@ export async function publishFileBatchAction(
     canWriteCookies: true,
   });
   revalidatePath(`${batches(tenantId, companyId)}/${batchId}`);
-  if (!r.ok) return fromProblem(r.problem, {});
+  if (!r.ok) return fromProblem(r.problem, values);
   return { done: `Publishing ${operations.length} reviewed change(s). Receipts appear below.` };
 }
 

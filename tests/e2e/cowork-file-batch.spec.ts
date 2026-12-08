@@ -98,7 +98,8 @@ test.beforeAll(async () => {
     ]),
   );
   worker = spawn(
-    serverEnv.AICOS_PRIVATE_WORKER_BIN ?? resolve('target/debug/aicos-private-worker'),
+    // The binary `pnpm build` installs (as tests/e2e/private-worker.ts uses), not a stale debug one.
+    serverEnv.AICOS_PRIVATE_WORKER_BIN ?? resolve('apps/worker/dist/aicos-private-worker'),
     [],
     {
       env: {
