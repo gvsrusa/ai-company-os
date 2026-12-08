@@ -956,6 +956,7 @@ export default async function RunInspector({
               tenantId={tenantId}
               runId={runId}
               granted={run.authzCtx.tools.includes('web_search')}
+              canOpen={write}
             />
 
             {leasesRes &&

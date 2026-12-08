@@ -71,7 +71,7 @@ model. Nothing in the platform can reserve or reconcile a per-query search charg
 | Sourced search  | `search-json-v1` → controlled local responder | Tested (not a qualification) | `tests/integration/cowork-web-retrieval.api.test.ts`, 2026-12-07                    |
 | Sourced search  | SearXNG (self-hosted, permitted endpoint)     | **Not yet qualified**        | No instance or approved credentials available locally                               |
 | Sourced search  | Brave Web Search API                          | **Not yet qualified**        | Needs `X-Subscription-Token` (the adapter sends Bearer) and paid-charge reservation |
-| Page inspection | Isolated renderer                             | **Not yet qualified**        | Slice 13b                                                                           |
+| Page inspection | Isolated renderer                             | **Not yet qualified**        | Slice 13b control plane only (see the addendum); no browser runtime is qualified    |
 
 A provider is qualified only by a recorded real retrieval with its destination and cost bounds;
 the invalidation condition is any change to the adapter's request or response shape.
@@ -83,3 +83,70 @@ the invalidation condition is any change to the adapter's request or response sh
 - An `http:<alias>` grant used for search also permits ordinary GETs inside the same path scope,
   as it already did.
 - Paid providers and page inspection remain off until their own qualification.
+
+## Addendum (2026-12-08): isolated browser sessions (Cowork 13b)
+
+**Source:** `docs/design/cowork/BATCH4.md` §13b, migration 0213. Decided under the founder's
+delegation; Astra's Batch 4 reservations (`DECISIONS.md`).
+
+9. **Control plane, execution disabled.** A person may ask to open one citation of a recorded
+   `web_search` receipt (run, tool sequence, citation number, resolved through §6's read model and
+   checked again by the database) in an isolated browser session
+   (`POST /v1/agent-runs/{runId}/browser-sessions`, `run.start`). The API refuses with
+   `browser_isolation_unavailable` and records nothing unless the deployment sets
+   `AICOS_BROWSER_SESSIONS=enabled`, which an operator may set only once a browser worker is
+   qualified (below). `aicos_render::browser::QUALIFIED_RUNTIMES` is empty, so the read model
+   reports every runtime as not qualified. The ordinary external link stays available in every
+   case, and a search keeps its own receipt whether or not a page is ever opened.
+10. **Session record** (`browser_sessions`, ENABLE+FORCE RLS, owner-only: the opening person
+    while an active member; another person, even an admin, gets 404). It holds the receipt's
+    facts (query, retrieval time, response digest, broker receipt), the citation's origin and
+    path but never its query string, the approved origins (the citation's origin only), the
+    lifecycle state, a **generation**, an expiring **worker lease** (only the SHA-256 of the
+    worker's token), the runtime identity the worker reported, and the **control holder**
+    (`person`, or the run's own employee with an expiry of 1–30 minutes). Cookies, credentials,
+    profiles, page bodies and URL queries are never stored; a queued navigation keeps its full
+    address only until a worker takes it, then the address is erased.
+11. **Lifecycle.** States: `requested`, `active`, `stopping`, `stopped`, `clearing`, `cleared`,
+    `worker_lost` (lease expired, or no worker claimed a request within 2 minutes; computed on
+    read), `isolation_failed`, `destination_denied` (a literal non-public address is denied at
+    open; resolved addresses are denied by the worker) and `cleanup_unconfirmed`. A trigger
+    enforces the transitions, a +1 version per change and a non-decreasing generation and
+    control revision. Every person action needs `If-Match` with the session version. **Stop**
+    and **clear** first revoke agent control (a new control revision) and supersede queued
+    commands. Clear advances the generation, drops the worker's lease and asks for the profile
+    (logins, local storage, cache) to be destroyed; a worker reports `cleared` only when disposal
+    is verified, otherwise the session is `cleanup_unconfirmed` (quarantined) and stays claimable
+    for another disposal attempt. A session no worker ever claimed has no profile: stop and clear
+    settle at once (`not_started`, `nothing_to_clear`).
+12. **Worker interface (frozen).** An isolated worker uses only SECURITY DEFINER functions granted
+    to `aicos_worker`: `browser_session_claim` (oldest fresh request, or a clear awaiting
+    disposal), `browser_session_renew` (returns the state to act on, or NULL when the lease or
+    generation no longer holds), `browser_session_next_command` (fenced to the current generation
+    and control revision), `browser_session_report` (≤200 sanitized events: origin, path,
+    disposition, reason) and `browser_session_finish`. The run's agent runtime navigates only
+    through `browser_session_agent_navigate`, inside its own run context, while it holds an
+    unexpired grant at that control revision. Page text is untrusted data and never changes
+    control, grants or destinations.
+13. **Network policy** (`aicos_render::browser::Policy`), applied by the API to every requested
+    address and by the worker at every boundary it controls (document, each redirect hop, each
+    subresource, after resolving the host): absolute http(s), no credentials, no Fetch bad port,
+    origin among the approved origins, every resolved address public (loopback, private,
+    link-local and reserved space are refused even where the integration transport may allow
+    them), GET only. Uploads, form posts, downloads to the host and credential transfer are
+    blocked and reported as `blocked_action`.
+
+### Qualification (addendum)
+
+| Operation              | Runtime / location                           | Status                       | Evidence                                                               |
+| ---------------------- | -------------------------------------------- | ---------------------------- | ---------------------------------------------------------------------- |
+| Session control plane  | API + PostgreSQL, worker role played by test | Tested (not a qualification) | `tests/integration/cowork-browser-sessions.api.test.ts`, 2026-12-08    |
+| Lifecycle and policy   | `aicos_render::browser` with a stand-in      | Tested (not a qualification) | `cargo test -p aicos-render` (in-memory profiles; isolates nothing)    |
+| Isolated live browsing | Any browser runtime                          | **Not yet qualified**        | Needs a 2a browser runtime with constrained network, stop and disposal |
+
+Qualifying a runtime needs a dated record naming the runtime build and sandbox, the deployment,
+the owner, one real cited result followed, control granted and revoked, the job stopped and the
+profile's disposal demonstrated (a login marker unreadable after clear and from another
+session), with redirect/subresource denial and worker-loss recovery observed. Its invalidation
+condition is any change to the runtime build, its sandbox profile or this policy. Until then
+`AICOS_BROWSER_SESSIONS` stays unset in every deployment.

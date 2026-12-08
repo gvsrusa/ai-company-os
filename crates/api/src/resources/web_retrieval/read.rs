@@ -140,7 +140,7 @@ pub(super) fn cited(text: &str, known: &BTreeSet<i64>) -> (Vec<i64>, Vec<i64>) {
     used.into_iter().partition(|n| known.contains(n))
 }
 
-async fn retrievals(ctx: &mut TenantScope, run: &str) -> Result<(Value, Vec<Value>), Problem> {
+pub(in crate::resources) async fn retrievals(ctx: &mut TenantScope, run: &str) -> Result<(Value, Vec<Value>), Problem> {
     let r = sqlx::query(
         "SELECT company_id::text AS company, state, output FROM agent_runs WHERE tenant_id=$1::text::uuid AND id=$2::text::uuid",
     )

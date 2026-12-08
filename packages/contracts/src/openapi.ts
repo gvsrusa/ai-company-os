@@ -271,6 +271,15 @@ import {
 } from './session-history.js';
 import { TeamBoard, TeamBoardQuery } from './team-board.js';
 import {
+  BrowserSession,
+  BrowserSessionClear,
+  BrowserSessionControl,
+  BrowserSessionCreate,
+  BrowserSessionNavigate,
+  BrowserSessionStop,
+  RunBrowserSessions,
+} from './browser-sessions.js';
+import {
   ChannelBindingDisconnect,
   ChannelBindingDisconnected,
   ChannelChallenge,
@@ -979,6 +988,14 @@ export const API_ROUTES = [
   // Cowork 13 (ADR-0227): the run's bounded, sourced web searches and their receipts.
   ['get', '/v1/agent-runs/:runId/web-retrievals'],
   ['get', '/v1/agent-runs/:runId/web-retrievals/:toolSeq'],
+  // ADR-0227 addendum (Cowork 13b): a citation opened in a controlled, isolated browser session.
+  ['get', '/v1/agent-runs/:runId/browser-sessions'],
+  ['post', '/v1/agent-runs/:runId/browser-sessions'],
+  ['get', '/v1/browser-sessions/:sessionId'],
+  ['post', '/v1/browser-sessions/:sessionId/navigation'],
+  ['post', '/v1/browser-sessions/:sessionId/control'],
+  ['post', '/v1/browser-sessions/:sessionId/stop'],
+  ['post', '/v1/browser-sessions/:sessionId/clear'],
   // ADR-0167: read-only check of what a terminal publication left on GitHub.
   ['get', '/v1/agent-runs/:runId/publication-checks'],
   ['post', '/v1/agent-runs/:runId/publication-checks'],
@@ -1468,6 +1485,62 @@ const tenantIfMatch = (
 const op = (o: ZodOpenApiOperationObject) => ({ security: [{ bearer: [] }], ...o });
 
 /** ADR-0226: the file-batch routes (installation transport and people's endpoints). */
+/** ADR-0227 addendum (Cowork 13b): isolated browser sessions opened from a search citation. */
+function browserSessionPaths() {
+  const session = { sessionId: Uuid };
+  const change = (body: z.ZodType, what: string) =>
+    op({
+      requestParams: {
+        path: z.object(session),
+        header: tenantHeader.extend({ 'if-match': z.string() }),
+      },
+      requestBody: json(body),
+      responses: {
+        '200': { description: what, ...json(BrowserSession) },
+        ...errors,
+        '403': problem(
+          'Wrong role, or the address is outside the approved destinations (`browser_destination_denied`)',
+        ),
+        '409': problem(
+          'The session does not accept the action (`browser_session_inactive`), the employee holds control (`browser_control_required`) or the navigation limit was reached (`browser_navigation_limit`)',
+        ),
+        '412': problem('Stale session version'),
+        '428': problem('If-Match required'),
+      },
+    });
+  return {
+    '/v1/agent-runs/{runId}/browser-sessions': {
+      get: tenantGet({ runId: Uuid }, RunBrowserSessions),
+      post: op({
+        requestParams: { path: z.object({ runId: Uuid }), header: tenantHeader },
+        requestBody: json(BrowserSessionCreate),
+        responses: {
+          '200': { description: 'The open session for this citation', ...json(BrowserSession) },
+          '201': { description: 'Requested (or denied) session', ...json(BrowserSession) },
+          ...errors,
+          '403': problem('Wrong role, or the citation is not an http(s) address'),
+          '409': problem(
+            'No isolated browser on this deployment (`browser_isolation_unavailable`); nothing recorded',
+          ),
+        },
+      }),
+    },
+    '/v1/browser-sessions/{sessionId}': { get: tenantGet(session, BrowserSession) },
+    '/v1/browser-sessions/{sessionId}/navigation': {
+      post: change(BrowserSessionNavigate, 'Navigation queued for the worker'),
+    },
+    '/v1/browser-sessions/{sessionId}/control': {
+      post: change(BrowserSessionControl, 'Control granted or taken back'),
+    },
+    '/v1/browser-sessions/{sessionId}/stop': {
+      post: change(BrowserSessionStop, 'Stopped, or stop requested'),
+    },
+    '/v1/browser-sessions/{sessionId}/clear': {
+      post: change(BrowserSessionClear, 'Cleared, or clear requested'),
+    },
+  };
+}
+
 /** ADR-0232 (Cowork 20): Telegram chat bindings, chat drafts and the web sign-in handoff. */
 function channelBindingPaths() {
   const company = z.object({ companyId: Uuid });
@@ -3855,6 +3928,7 @@ export function buildOpenApi(): OpenApiDocument {
       ...folderIntakePaths(),
       ...oneShotRoutinePaths(),
       ...channelBindingPaths(),
+      ...browserSessionPaths(),
       '/v1/companies/{companyId}/execution-policy': {
         get: tenantGet({ companyId: Uuid }, ExecutionPolicy),
         put: op({

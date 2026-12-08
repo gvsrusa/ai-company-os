@@ -8,6 +8,7 @@ pub mod assistant_settings;
 pub mod baselines;
 pub mod blueprints;
 pub mod briefs;
+pub mod browser_sessions;
 pub mod cancellation;
 pub mod capabilities;
 pub mod catalog;
