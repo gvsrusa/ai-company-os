@@ -6,7 +6,13 @@ import {
   ACTIVE_KEY,
   DENSITY_ATTR,
   MODE_ATTR,
+  MONO_ATTR,
+  ROOT_ATTRS,
+  TEXT_ATTR,
+  ZOOM_ATTR,
   applyAppearance,
+  legacyPreferenceKey,
+  migratePreference,
   clearAppearance,
   effectiveMode,
   preferenceKey,
@@ -60,6 +66,7 @@ class FakeRoot {
 const alice = appearanceKeyFor('11111111-1111-4111-8111-111111111111');
 const bob = appearanceKeyFor('22222222-2222-4222-8222-222222222222');
 const dark = { mode: 'dark', density: 'compact', rail: 'collapsed' } as const;
+const darkAll = { ...DEFAULT_APPEARANCE, ...dark };
 
 describe('person key', () => {
   it('is opaque, stable and distinct per subject', () => {
@@ -135,19 +142,23 @@ describe('saving, revisions and reset', () => {
     expect(savePreference(s, alice, dark, 0)).toEqual({
       status: 'saved',
       revision: 1,
-      choices: dark,
+      choices: darkAll,
     });
-    expect(readPreference(s, alice)).toEqual({ status: 'saved', choices: dark, revision: 1 });
+    expect(readPreference(s, alice)).toEqual({ status: 'saved', choices: darkAll, revision: 1 });
     // A second account on the same browser starts with its own (default) settings.
     expect(readPreference(s, bob).status).toBe('none');
     // Stored text carries no identity, only enums and counters.
     const stored = s.getItem(preferenceKey(alice)) ?? '';
     expect(Object.keys(JSON.parse(stored)).sort()).toEqual([
+      'appText',
+      'chatText',
       'density',
       'mode',
+      'monoText',
       'rail',
       'revision',
       'schemaVersion',
+      'zoom',
     ]);
   });
 
@@ -175,7 +186,7 @@ describe('saving, revisions and reset', () => {
     const s = new MemoryStorage();
     savePreference(s, alice, dark, 0);
     savePreference(s, bob, { ...dark, mode: 'light' }, 0);
-    expect(resetPreference(s, alice, 1)).toEqual({ status: 'reset', previous: dark });
+    expect(resetPreference(s, alice, 1)).toEqual({ status: 'reset', previous: darkAll });
     expect(readPreference(s, alice).status).toBe('none');
     expect(readPreference(s, bob).choices.mode).toBe('light');
     // Undo is a save from revision 0.
@@ -189,8 +200,11 @@ describe('saving, revisions and reset', () => {
 
 describe('applying to the page', () => {
   it('system mode and standard density set no attribute, so the OS setting applies', () => {
-    expect(rootAttributes(DEFAULT_APPEARANCE)).toEqual({ [MODE_ATTR]: null, [DENSITY_ATTR]: null });
-    expect(rootAttributes(dark)).toEqual({ [MODE_ATTR]: 'dark', [DENSITY_ATTR]: 'compact' });
+    expect(Object.values(rootAttributes(DEFAULT_APPEARANCE)).every((v) => v === null)).toBe(true);
+    expect(rootAttributes(darkAll)).toMatchObject({
+      [MODE_ATTR]: 'dark',
+      [DENSITY_ATTR]: 'compact',
+    });
   });
 
   it('follows system changes only in system mode', () => {
@@ -202,17 +216,17 @@ describe('applying to the page', () => {
 
   it('switching to system removes a forced mode; clearing leaves no prior person values', () => {
     const root = new FakeRoot();
-    applyAppearance(root, dark);
+    applyAppearance(root, darkAll);
     expect(root.attrs.get(MODE_ATTR)).toBe('dark');
-    applyAppearance(root, { ...dark, mode: 'system', density: 'comfortable' });
+    applyAppearance(root, { ...darkAll, mode: 'system', density: 'comfortable' });
     expect(root.attrs.size).toBe(0);
-    applyAppearance(root, dark);
+    applyAppearance(root, darkAll);
     clearAppearance(root);
     expect(root.attrs.size).toBe(0);
   });
 
   it('moves the sidebar for a new person, not on a reload by the same person', () => {
-    const saved = { status: 'saved', choices: dark, revision: 1 } as const;
+    const saved = { status: 'saved', choices: darkAll, revision: 1 } as const;
     const none = { status: 'none', choices: DEFAULT_APPEARANCE, revision: 0 } as const;
     expect(shouldApplyRail(alice, alice, saved)).toBe(false);
     expect(shouldApplyRail(alice, bob, none)).toBe(true);
@@ -235,9 +249,50 @@ describe('no server writes', () => {
       './appearance.ts',
       './appearance-initializer.tsx',
       '../app/t/[tenantId]/settings/appearance/appearance-editor.tsx',
+      '../app/t/[tenantId]/settings/appearance/typography/typography-editor.tsx',
     ].map((f) => readFileSync(fileURLToPath(new URL(f, import.meta.url)), 'utf8'));
     for (const src of files) {
       expect(src).not.toMatch(/\bfetch\(|@\/server\/|['"]use server['"]|-actions'/);
     }
+  });
+});
+
+describe('zoom and text sizes (slice 24b)', () => {
+  it('sets one enumerated attribute per non-default choice and clears all of them', () => {
+    const root = new FakeRoot();
+    applyAppearance(root, { ...DEFAULT_APPEARANCE, zoom: 150, appText: 16, monoText: 12.5 });
+    expect(Object.fromEntries(root.attrs)).toEqual({ [ZOOM_ATTR]: '150', [TEXT_ATTR]: '16' });
+    applyAppearance(root, { ...DEFAULT_APPEARANCE, monoText: 13 });
+    expect(Object.fromEntries(root.attrs)).toEqual({ [MONO_ATTR]: '13' });
+    applyAppearance(root, { ...darkAll, zoom: 90, chatText: 18 });
+    clearAppearance(root);
+    expect(root.attrs.size).toBe(0);
+    expect(ROOT_ATTRS).toHaveLength(6);
+  });
+
+  it('never puts anything but an approved enum on the page', () => {
+    const root = new FakeRoot();
+    expect(() =>
+      applyAppearance(root, { ...DEFAULT_APPEARANCE, zoom: '150%' } as unknown as typeof darkAll),
+    ).toThrow();
+    expect(root.attrs.size).toBe(0);
+  });
+
+  it('reads a version 1 record and upgrades it with the same revision', () => {
+    const s = new MemoryStorage();
+    s.setItem(
+      legacyPreferenceKey(alice),
+      JSON.stringify({ schemaVersion: 1, revision: 4, ...dark }),
+    );
+    expect(readPreference(s, alice)).toEqual({
+      status: 'saved',
+      choices: darkAll,
+      revision: 4,
+      legacy: true,
+    });
+    expect(migratePreference(s, alice)).toBe('migrated');
+    expect(s.map.has(legacyPreferenceKey(alice))).toBe(false);
+    expect(readPreference(s, alice)).toEqual({ status: 'saved', choices: darkAll, revision: 4 });
+    expect(migratePreference(s, alice)).toBe('unchanged');
   });
 });

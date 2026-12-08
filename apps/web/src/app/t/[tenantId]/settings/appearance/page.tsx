@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { CompanyPage } from '@aicos/contracts';
 import { label } from '@/components/chrome';
 import { PageHead } from '@/components/bits';
@@ -37,6 +38,11 @@ export default async function AppearancePage({
         meta={<span className="appearance-scope-label">On this device</span>}
         lede="These choices apply to you in this browser only. Other people and your other devices are unchanged."
       />
+      <p className="appearance-subnav">
+        <Link href={`/t/${encodeURIComponent(tenantId)}/settings/appearance/typography`}>
+          Zoom and text size
+        </Link>
+      </p>
       <AppearanceEditor
         personKey={personKey}
         sample={{
