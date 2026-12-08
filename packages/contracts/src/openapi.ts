@@ -279,6 +279,17 @@ import {
   SessionSharing,
   SessionWindowQuery,
 } from './session-history.js';
+import {
+  SessionTurnList,
+  TurnActions,
+  TurnCreate,
+  TurnCreated,
+  TurnDetail,
+  TurnEventPage,
+  TurnEventsQuery,
+  TurnPreview,
+  TurnPreviewRequest,
+} from './session-turns.js';
 import { TeamBoard, TeamBoardQuery } from './team-board.js';
 import {
   BrowserSession,
@@ -1266,6 +1277,13 @@ export const API_ROUTES = [
   ['delete', '/v1/cowork-sessions/:sessionId/participants/:userId'],
   ['post', '/v1/companies/:companyId/cowork-session-lifecycle/preview'],
   ['post', '/v1/companies/:companyId/cowork-session-lifecycle'],
+  // Cowork 14c (ADR-0237): governed live turns and their resumable events.
+  ['get', '/v1/cowork-sessions/:sessionId/turn-actions'],
+  ['post', '/v1/cowork-sessions/:sessionId/turns/preview'],
+  ['post', '/v1/cowork-sessions/:sessionId/turns'],
+  ['get', '/v1/cowork-sessions/:sessionId/turns'],
+  ['get', '/v1/cowork-sessions/:sessionId/turns/:turnId'],
+  ['get', '/v1/cowork-sessions/:sessionId/turns/:turnId/events'],
   // ADR-0204: the company's runs that executed one runtime component (for an operator's retirement).
   ['get', '/v1/companies/:companyId/runtime-exposure'],
   ['post', '/v1/companies/:companyId/changes/reviews'],
@@ -2916,6 +2934,44 @@ export function buildOpenApi(): OpenApiDocument {
             '422': problem('The client request ID was used with another request'),
           },
         }),
+      },
+      // Cowork 14c (ADR-0237): governed live turns and their resumable events.
+      '/v1/cowork-sessions/{sessionId}/turn-actions': {
+        get: tenantGet({ sessionId: Uuid }, TurnActions),
+      },
+      '/v1/cowork-sessions/{sessionId}/turns/preview': {
+        post: op({
+          requestParams: { path: z.object({ sessionId: Uuid }), header: tenantHeader },
+          requestBody: json(TurnPreviewRequest),
+          responses: {
+            '200': {
+              description: 'The effect as it stands now; nothing ran',
+              ...json(TurnPreview),
+            },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/cowork-sessions/{sessionId}/turns': {
+        get: tenantGet({ sessionId: Uuid }, SessionTurnList),
+        post: op({
+          requestParams: { path: z.object({ sessionId: Uuid }), header: tenantHeader },
+          requestBody: json(TurnCreate),
+          responses: {
+            '201': { description: 'Recorded and dispatched', headers: etag, ...json(TurnCreated) },
+            '200': { description: 'The turn this client send ID created', ...json(TurnCreated) },
+            ...errors,
+            '409': problem('The start was refused or a pinned file is unavailable; nothing ran'),
+            '412': problem('New messages arrived or the reviewed effect changed; nothing ran'),
+            '422': problem('The client send ID was used for another request'),
+          },
+        }),
+      },
+      '/v1/cowork-sessions/{sessionId}/turns/{turnId}': {
+        get: tenantGet({ sessionId: Uuid, turnId: Uuid }, TurnDetail),
+      },
+      '/v1/cowork-sessions/{sessionId}/turns/{turnId}/events': {
+        get: tenantGet({ sessionId: Uuid, turnId: Uuid }, TurnEventPage, TurnEventsQuery),
       },
       '/v1/companies/{companyId}/runtime-exposure': {
         get: tenantGet({ companyId: Uuid }, RuntimeExposure, RuntimeExposureQuery),

@@ -2,7 +2,10 @@
 //! project-scoped, person-owned session records: ordered history, record references and draft.
 mod history;
 mod records;
+pub(crate) mod turns;
 
 pub fn router() -> axum::Router<crate::App> {
-    records::router().merge(history::router())
+    records::router()
+        .merge(history::router())
+        .merge(turns::router())
 }
