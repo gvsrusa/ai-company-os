@@ -12,6 +12,9 @@ export const ERROR_CODES = {
   broker_destination_denied: 403,
   /** ADR-0207: a brokered call names no authorized tool call of the run. */
   broker_call_unauthorized: 403,
+  /** ADR-0243 (14e): only the turn's starter, or the session's owner or a manager, decides on a
+   * turn's questions, invocations and command stops. Listed before forbidden. */
+  session_decision_authority_required: 403,
   /** ADR-0219: only an enrolled installation's own credential registers roots or answers reads;
    * the shared pool token cannot. Listed before forbidden. */
   installation_required: 403,
@@ -504,6 +507,30 @@ export const ERROR_CODES = {
   artifact_production_inactive: 409,
   /** ADR-0224 addendum (07d): the session's MCP configuration ended; its tools cannot change. */
   session_mcp_selection_ended: 409,
+  /** ADR-0243 (14e): the question or invocation was already decided; nothing changed. */
+  session_decision_resolved: 409,
+  /** ADR-0243 (14e): the request expired or its turn ended; nothing was decided or used. */
+  session_decision_expired: 409,
+  /** ADR-0243 (14e): the tool is not granted, or the revision is not the turn's; nothing asked. */
+  session_invocation_unavailable: 409,
+  /** ADR-0243 (14e): the invocation was not allowed (pending or denied); it must not run. */
+  session_invocation_not_allowed: 409,
+  /** ADR-0243 (14e): an allow applies once; this one was already used. */
+  session_invocation_used: 409,
+  /** ADR-0243 (14e): arguments, tool revision or authority changed; a new decision is needed. */
+  session_invocation_changed: 409,
+  /** ADR-0243 (14e): the turn's reviewed maximum charge is used up at effect time. */
+  session_invocation_spend_exhausted: 409,
+  /** ADR-0243 (14e): the backend running the command advertised no stop for it. */
+  session_command_stop_unsupported: 409,
+  /** ADR-0243 (14e): the command already ended; there is nothing to stop or end again. */
+  session_command_terminal: 409,
+  /** ADR-0243 (14e): a stop of this command was already requested. */
+  session_command_stop_requested: 409,
+  /** ADR-0243 (14e): a stop receipt for a command nobody asked to stop. */
+  session_command_stop_not_requested: 409,
+  /** ADR-0243 (14e): the instance id and generation are already registered for the run. */
+  session_command_instance_taken: 409,
   conflict: 409,
   /** ADR-0168: the review a form was opened in is no longer the one the task is in (it ended,
    * or a later review began, even with the same reviewer); nothing was recorded. Listed before
@@ -533,6 +560,12 @@ export const ERROR_CODES = {
   /** ADR-0224 addendum (07d): the grant, policy or discovery changed since the selection was
    * reviewed. Listed before precondition_failed. */
   session_mcp_selection_stale: 412,
+  /** ADR-0243 (14e): the reviewed request digest is not the request's. Listed before
+   * precondition_failed. */
+  session_decision_stale: 412,
+  /** ADR-0243 (14e): the command identity names another generation now. Listed before
+   * precondition_failed. */
+  session_command_generation_changed: 412,
   precondition_failed: 412,
   payload_too_large: 413,
   /** ADR-0234 (25): the registry's archive is not a readable ZIP of exactly one package. */

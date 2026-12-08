@@ -365,6 +365,22 @@ import {
 } from './session-turns.js';
 import { TurnUsage } from './session-usage.js';
 import {
+  CommandStopRequest,
+  DecisionOutcome,
+  InvocationDecision,
+  QuestionAnswer,
+  QuestionDecline,
+  SessionCommandReceipt,
+  SessionCommandRecord,
+  SessionCommandRegister,
+  SessionCommandStops,
+  SessionDecisionAsk,
+  SessionDecisionRequestState,
+  SessionInvocationUse,
+  SessionInvocationUsed,
+  TurnDecisions,
+} from './session-command-decisions.js';
+import {
   SessionMcpCleanupReceipt,
   SessionMcpCleanupRequest,
   SessionMcpSelectionUpdate,
@@ -1514,6 +1530,18 @@ export const API_ROUTES = [
   ['get', '/v1/cowork-sessions/:sessionId/turns/:turnId'],
   ['get', '/v1/cowork-sessions/:sessionId/turns/:turnId/events'],
   ['get', '/v1/cowork-sessions/:sessionId/turns/:turnId/usage'], // Cowork 08c
+  // Cowork 14e (ADR-0243): questions, invocation decisions and command stops.
+  ['get', '/v1/cowork-sessions/:sessionId/turns/:turnId/decisions'],
+  ['post', '/v1/cowork-sessions/:sessionId/turns/:turnId/questions/:requestId/answer'],
+  ['post', '/v1/cowork-sessions/:sessionId/turns/:turnId/questions/:requestId/decline'],
+  ['post', '/v1/cowork-sessions/:sessionId/turns/:turnId/invocations/:requestId/decision'],
+  ['post', '/v1/cowork-sessions/:sessionId/turns/:turnId/commands/:commandId/stop'],
+  ['post', '/v1/agent-runs/:runId/session-decisions'],
+  ['get', '/v1/agent-runs/:runId/session-decisions/:requestId'],
+  ['post', '/v1/agent-runs/:runId/session-decisions/:requestId/use'],
+  ['post', '/v1/agent-runs/:runId/session-commands'],
+  ['get', '/v1/agent-runs/:runId/session-command-stops'],
+  ['post', '/v1/agent-runs/:runId/session-commands/:commandId/receipts'],
   // Cowork 07d (ADR-0224 addendum): narrow MCP tools for one session; end its configuration.
   ['get', '/v1/cowork-sessions/:sessionId/mcp-selection/:agentId'],
   ['put', '/v1/cowork-sessions/:sessionId/mcp-selection/:agentId'],
@@ -1764,6 +1792,28 @@ const tenantPost = (
       [status]: { description: 'OK', ...json(schema) },
       ...errors,
       '409': problem('Conflict'),
+    },
+  });
+/** Cowork 14e: an operation of the run itself (its signed run envelope as bearer). */
+const runEnvelopeOp = (
+  path: Record<string, z.ZodType>,
+  body: z.ZodType | null,
+  schema: z.ZodType,
+  status: '200' | '201' = '200',
+) =>
+  op({
+    security: [{ bearer: [] }],
+    requestParams: { path: z.object(path) },
+    ...(body ? { requestBody: json(body) } : {}),
+    responses: {
+      [status]: { description: 'OK', ...json(schema) },
+      ...(status === '201' ? { '200': { description: 'Replayed', ...json(schema) } } : {}),
+      '400': errors['400'],
+      '401': problem('No valid run envelope for this run'),
+      '404': errors['404'],
+      '409': problem('Refused by the run fence, the decision state or the command state'),
+      '412': problem('Another command generation (`session_command_generation_changed`)'),
+      '422': problem('The client request ID was used for another request'),
     },
   });
 /** Catalog operations share one shape: X-Tenant-Id, optional idempotency, standard errors. */
@@ -3998,6 +4048,80 @@ export function buildOpenApi(): OpenApiDocument {
       // Cowork 08c: observed context and cost of the turn's actual run.
       '/v1/cowork-sessions/{sessionId}/turns/{turnId}/usage': {
         get: tenantGet({ sessionId: Uuid, turnId: Uuid }, TurnUsage),
+      },
+      // Cowork 14e (ADR-0243): questions, invocation decisions and command stops of one turn.
+      '/v1/cowork-sessions/{sessionId}/turns/{turnId}/decisions': {
+        get: tenantGet({ sessionId: Uuid, turnId: Uuid }, TurnDecisions),
+      },
+      ...Object.fromEntries(
+        (
+          [
+            ['questions/{requestId}/answer', 'requestId', QuestionAnswer],
+            ['questions/{requestId}/decline', 'requestId', QuestionDecline],
+            ['invocations/{requestId}/decision', 'requestId', InvocationDecision],
+            ['commands/{commandId}/stop', 'commandId', CommandStopRequest],
+          ] as const
+        ).map(([tail, key, body]) => [
+          `/v1/cowork-sessions/{sessionId}/turns/{turnId}/${tail}`,
+          {
+            post: op({
+              requestParams: {
+                path: z.object({ sessionId: Uuid, turnId: Uuid, [key]: Uuid }),
+                header: tenantHeader,
+              },
+              requestBody: json(body),
+              responses: {
+                '201': { description: 'Recorded', ...json(DecisionOutcome) },
+                '200': {
+                  description: 'The decision this client ID recorded',
+                  ...json(DecisionOutcome),
+                },
+                ...errors,
+                '403': problem('No decision authority (`session_decision_authority_required`)'),
+                '409': problem(
+                  'Already decided, expired, unsupported or ended: `session_decision_resolved`, `session_decision_expired`, `session_command_stop_unsupported`, `session_command_terminal`, `session_command_stop_requested`',
+                ),
+                '412': problem(
+                  'Reviewed something else: `session_decision_stale`, `session_command_generation_changed`',
+                ),
+                '422': problem('The client decision ID was used for another decision'),
+              },
+            }),
+          },
+        ]),
+      ),
+      // Cowork 14e: the run's side, authenticated by its signed run envelope only.
+      '/v1/agent-runs/{runId}/session-decisions': {
+        post: runEnvelopeOp(
+          { runId: Uuid },
+          SessionDecisionAsk,
+          SessionDecisionRequestState,
+          '201',
+        ),
+      },
+      '/v1/agent-runs/{runId}/session-decisions/{requestId}': {
+        get: runEnvelopeOp({ runId: Uuid, requestId: Uuid }, null, SessionDecisionRequestState),
+      },
+      '/v1/agent-runs/{runId}/session-decisions/{requestId}/use': {
+        post: runEnvelopeOp(
+          { runId: Uuid, requestId: Uuid },
+          SessionInvocationUse,
+          SessionInvocationUsed,
+        ),
+      },
+      '/v1/agent-runs/{runId}/session-commands': {
+        post: runEnvelopeOp({ runId: Uuid }, SessionCommandRegister, SessionCommandRecord, '201'),
+      },
+      '/v1/agent-runs/{runId}/session-command-stops': {
+        get: runEnvelopeOp({ runId: Uuid }, null, SessionCommandStops),
+      },
+      '/v1/agent-runs/{runId}/session-commands/{commandId}/receipts': {
+        post: runEnvelopeOp(
+          { runId: Uuid, commandId: Uuid },
+          SessionCommandReceipt,
+          SessionCommandRecord,
+          '201',
+        ),
       },
       // Cowork 07d (ADR-0224 addendum): narrow MCP tools for one session; end its configuration.
       '/v1/cowork-sessions/{sessionId}/mcp-selection/{agentId}': {
