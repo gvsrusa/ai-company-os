@@ -72,6 +72,7 @@ pub mod subscriptions;
 pub mod task_coordinator;
 pub mod task_dependencies;
 pub mod tasks;
+pub mod team_mail;
 pub mod trackers;
 pub mod web_retrieval;
 pub mod work_queue;

@@ -174,7 +174,10 @@ export default async function ObjectiveTeam({
               <div className="sec-head">
                 <h2 id="team-board-h">Assignments</h2>
                 <span className="text-[13px] text-muted-foreground tabular-nums">
-                  {board.tasks.length} from this plan · read {when(board.observedAt)}
+                  {board.tasks.length} from this plan · read {when(board.observedAt)} ·{' '}
+                  <Link href={`${base}/mail?${new URLSearchParams({ draft: plan.draftId })}`}>
+                    Mail
+                  </Link>
                 </span>
               </div>
               <div className="sec-body">

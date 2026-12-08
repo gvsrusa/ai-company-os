@@ -65,6 +65,7 @@ export * from './employee-mcp-grants.js';
 export * from './model-route-verification.js';
 export * from './model-capabilities.js';
 export * from './team-board.js';
+export * from './team-mail.js';
 export * from './role-hire.js';
 export * from './cli-inventory.js';
 export * from './folder-grants.js';

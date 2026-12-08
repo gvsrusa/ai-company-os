@@ -198,6 +198,13 @@ import {
 } from './cowork-sessions.js';
 import { TeamBoard, TeamBoardQuery } from './team-board.js';
 import {
+  TeamMailMailbox,
+  TeamMailMailboxQuery,
+  TeamMailMessage,
+  TeamMailRevoke,
+  TeamMailSend,
+} from './team-mail.js';
+import {
   CliInventoryReceipt,
   CliInventoryReport,
   InstallationCliInventory,
@@ -1204,6 +1211,13 @@ export const API_ROUTES = [
   ['get', '/v1/objectives/:objectiveId/plan-draft-preview'],
   // Cowork 16: an applied plan of the objective as a team board.
   ['get', '/v1/objectives/:objectiveId/team-board'],
+  // ADR-0230 (Cowork 17a): recipient-bound team mail between assignments of an applied plan.
+  ['get', '/v1/objectives/:objectiveId/team-mail'],
+  ['post', '/v1/objectives/:objectiveId/team-mail'],
+  ['get', '/v1/team-mail/:messageId'],
+  ['post', '/v1/team-mail/:messageId/acknowledgement'],
+  ['get', '/v1/team-mail/:messageId/attachments/:position'],
+  ['post', '/v1/team-mail/:messageId/attachments/:position/revocation'],
   ['post', '/v1/plan-drafts/:draftId/objective-confirmations'],
   ['post', '/v1/plan-drafts/:draftId/review-answers'],
 ] as const;
@@ -1282,6 +1296,98 @@ const tenantIfMatch = (
 const op = (o: ZodOpenApiOperationObject) => ({ security: [{ bearer: [] }], ...o });
 
 /** ADR-0226: the file-batch routes (installation transport and people's endpoints). */
+/** ADR-0230: team mail between assignments of an applied plan. */
+function teamMailPaths() {
+  const message = z.object({ messageId: Uuid });
+  const attachment = z.object({ messageId: Uuid, position: z.coerce.number().int().min(0).max(4) });
+  const recipientOnly = problem(
+    'Not a steward of the addressed assignment (`team_mail_recipient_required`)',
+  );
+  return {
+    '/v1/objectives/{objectiveId}/team-mail': {
+      get: op({
+        requestParams: {
+          path: z.object({ objectiveId: Uuid }),
+          header: tenantHeader,
+          query: TeamMailMailboxQuery,
+        },
+        responses: {
+          '200': {
+            description: 'Assignments and, if asked, one mailbox page',
+            ...json(TeamMailMailbox),
+          },
+          ...errors,
+          '403': recipientOnly,
+        },
+      }),
+      post: op({
+        requestParams: { path: z.object({ objectiveId: Uuid }), header: tenantHeader },
+        requestBody: json(TeamMailSend),
+        responses: {
+          '200': { description: 'Replay of the same message', ...json(TeamMailMessage) },
+          '201': { description: 'Sent (delivered or undelivered)', ...json(TeamMailMessage) },
+          ...errors,
+          '403': problem(
+            'Wrong role, or not a steward of the sender assignment (`team_mail_sender_unauthorized`)',
+          ),
+          '409': problem(
+            'Client message id reused (`team_mail_key_reused`) or a reference not produced by the sender assignment (`team_mail_reference_ineligible`)',
+          ),
+        },
+      }),
+    },
+    '/v1/team-mail/{messageId}': {
+      get: op({
+        requestParams: { path: message, header: tenantHeader },
+        responses: { '200': { description: 'The message', ...json(TeamMailMessage) }, ...errors },
+      }),
+    },
+    '/v1/team-mail/{messageId}/acknowledgement': {
+      post: op({
+        requestParams: { path: message, header: tenantHeader },
+        responses: {
+          '200': { description: 'Already acknowledged', ...json(TeamMailMessage) },
+          '201': { description: 'Receipt confirmed', ...json(TeamMailMessage) },
+          ...errors,
+          '403': recipientOnly,
+          '409': problem('Not delivered (`team_mail_undelivered`)'),
+        },
+      }),
+    },
+    '/v1/team-mail/{messageId}/attachments/{position}': {
+      get: op({
+        requestParams: { path: attachment, header: tenantHeader },
+        responses: {
+          '200': {
+            description: 'The referenced bytes (image/png or text/plain), never cached',
+            content: {
+              'image/png': { schema: { type: 'string', format: 'binary' } },
+              'text/plain': { schema: { type: 'string' } },
+            },
+          },
+          ...errors,
+          '403': recipientOnly,
+          '409': problem(
+            'Undelivered, revoked (`team_mail_attachment_revoked`), sender authority ended (`team_mail_authority_expired`) or bytes changed (`team_mail_attachment_inaccessible`)',
+          ),
+        },
+      }),
+    },
+    '/v1/team-mail/{messageId}/attachments/{position}/revocation': {
+      post: op({
+        requestParams: { path: attachment, header: tenantHeader },
+        requestBody: json(TeamMailRevoke),
+        responses: {
+          '200': { description: 'Already revoked', ...json(TeamMailMessage) },
+          '201': { description: 'Revoked', ...json(TeamMailMessage) },
+          ...errors,
+          '403': problem('Not the sender (`team_mail_sender_unauthorized`)'),
+        },
+      }),
+    },
+  };
+}
+
 function fileBatchPaths() {
   const base = '/v1/worker-pools/installations/{installationId}/file-batch-jobs';
   const attempt = z.object({ installationId: Uuid, attemptId: Uuid });
@@ -2898,6 +3004,7 @@ export function buildOpenApi(): OpenApiDocument {
         get: tenantGet({ taskId: Uuid }, TaskFolderPinList),
       },
       ...fileBatchPaths(),
+      ...teamMailPaths(),
       '/v1/companies/{companyId}/execution-policy': {
         get: tenantGet({ companyId: Uuid }, ExecutionPolicy),
         put: op({
