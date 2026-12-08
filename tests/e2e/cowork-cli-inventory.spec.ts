@@ -168,7 +168,10 @@ test('an owner follows an installation to its last CLI observation and sees it r
   }
   await page.getByRole('link', { name: 'Check again' }).click();
   await expect(codex).toContainText('Stale');
-  await expect(page.getByText('The latest report expired')).toBeVisible();
+  // The page-level notice (each stale row also explains itself).
+  await expect(
+    page.getByRole('status').filter({ hasText: 'The latest report expired' }),
+  ).toBeVisible();
 
   // The installation reports again: detected now.
   await call('/v1/worker-pools/heartbeat', {
@@ -181,7 +184,14 @@ test('an owner follows an installation to its last CLI observation and sees it r
   await expect(codex).toContainText('Detected');
   await expect(codex).not.toContainText('Stale');
 
-  // Keyboard: the record link and Check again are reachable and focus is visible.
-  await page.keyboard.press('Tab');
-  await expect(page.locator(':focus')).toBeVisible();
+  // Keyboard: from the top of a freshly loaded page, Check again is reachable by Tab and every
+  // stop on the way shows its focus. (Clicking Check again re-renders the same URL and leaves
+  // focus on it; the next Tab would leave the page, as nothing focusable follows it.)
+  await page.reload();
+  const again = page.getByRole('link', { name: 'Check again' });
+  for (let i = 0; i < 40 && !(await again.evaluate((el) => el === document.activeElement)); i++) {
+    await page.keyboard.press('Tab');
+    await expect(page.locator(':focus')).toBeVisible();
+  }
+  await expect(again).toBeFocused();
 });

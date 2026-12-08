@@ -74,7 +74,8 @@ test('an owner authorizes unattended spend from Operations with the keyboard', a
   expect(axe.violations).toEqual([]);
 
   // Keyboard only: open the form, fill it, submit.
-  const trigger = page.getByRole('button', { name: 'Authorize unattended spend: Acme' });
+  // The company name is a visually hidden suffix; Chromium joins it with a space before the colon.
+  const trigger = page.getByRole('button', { name: /^Authorize unattended spend\s?: Acme$/ });
   await trigger.focus();
   await page.keyboard.press('Enter');
   const dialog = page.getByRole('dialog', { name: 'Unattended paid work for Acme' });
@@ -93,7 +94,7 @@ test('an owner authorizes unattended spend from Operations with the keyboard', a
   ).toBeVisible();
 
   // Someone else changes it first: the stale form is refused and nothing is overwritten.
-  await page.getByRole('button', { name: 'Change unattended spend: Acme' }).click();
+  await page.getByRole('button', { name: /^Change unattended spend\s?: Acme$/ }).click();
   const expiresAt = new Date(Date.now() + 86_400_000).toISOString();
   const other = await call(
     'PUT',

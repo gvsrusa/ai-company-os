@@ -71,6 +71,11 @@ function watchWrites(page: Page) {
   return writes;
 }
 
+/**
+ * The save/reset announcement. The zoom readout is an <output> (implicit role "status", muted
+ * with aria-live="off"), so the explicit live region is singled out by its role attribute.
+ */
+const saved = (page: Page) => page.locator('[role="status"]');
 const htmlAttr = (page: Page, name: string) =>
   page.evaluate((n) => document.documentElement.getAttribute(n), name);
 const stored = (page: Page, version: 1 | 2) =>
@@ -153,7 +158,7 @@ test('save, reopen, reset and undo on the keyboard, with no server write', async
   await page.getByRole('button', { name: 'Save preferences' }).focus();
   await page.keyboard.press('Enter');
 
-  await expect(page.getByRole('status')).toContainText('Saved on this device.');
+  await expect(saved(page)).toContainText('Saved on this device.');
   expect(await htmlAttr(page, 'data-appearance-zoom')).toBe('150');
   expect(await htmlAttr(page, 'data-appearance-text')).toBe('16');
   expect(await htmlAttr(page, 'data-appearance-chat')).toBe('18');
@@ -195,19 +200,19 @@ test('save, reopen, reset and undo on the keyboard, with no server write', async
   await page.keyboard.press('Enter');
   await dialog.getByRole('button', { name: 'Reset', exact: true }).focus();
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('status')).toContainText('back to their defaults');
+  await expect(saved(page)).toContainText('back to their defaults');
   expect(await htmlAttr(page, 'data-appearance-zoom')).toBeNull();
   expect(await htmlAttr(page, 'data-appearance-text')).toBeNull();
   await page.getByRole('button', { name: 'Undo' }).focus();
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('status')).toContainText('Restored your previous zoom');
+  await expect(saved(page)).toContainText('Restored your previous zoom');
   expect(await htmlAttr(page, 'data-appearance-zoom')).toBe('150');
 
   // The Appearance page's choices merge into the same record without dropping these.
   await page.goto(`/t/${tenant}/settings/appearance`);
   await page.getByRole('radio', { name: /^Dark/ }).check();
   await page.getByRole('button', { name: 'Save preferences' }).click();
-  await expect(page.getByRole('status')).toContainText('Saved on this device.');
+  await expect(saved(page)).toContainText('Saved on this device.');
   expect(await htmlAttr(page, 'data-appearance-zoom')).toBe('150');
   expect(await htmlAttr(page, 'data-appearance-mode')).toBe('dark');
 
@@ -217,9 +222,11 @@ test('save, reopen, reset and undo on the keyboard, with no server write', async
   await other.getByLabel('Chat messages').selectOption('14'); // edited from the current revision
   await page.getByRole('radio', { name: /^Light/ }).check();
   await page.getByRole('button', { name: 'Save preferences' }).click();
-  await expect(page.getByRole('status')).toContainText('Saved on this device.');
+  await expect(saved(page)).toContainText('Saved on this device.');
   await other.getByRole('button', { name: 'Save preferences' }).click();
-  await expect(other.getByRole('alert')).toContainText('changed in another tab');
+  await expect(
+    other.getByRole('alert').filter({ hasText: 'changed in another tab' }),
+  ).toBeVisible();
   await expect(other.getByLabel('Chat messages')).toHaveValue('18');
   await other.close();
 
@@ -238,7 +245,7 @@ test('largest zoom and text stay usable at 375 px, 200% browser zoom and on touc
   await page.getByLabel('App text').selectOption('16');
   for (let i = 0; i < 5; i++) await page.getByRole('button', { name: 'Zoom in' }).click();
   await page.getByRole('button', { name: 'Save preferences' }).click();
-  await expect(page.getByRole('status')).toContainText('Saved on this device.');
+  await expect(saved(page)).toContainText('Saved on this device.');
 
   // 720 CSS px is a 1440 px window at 200% browser zoom.
   for (const width of [375, 720, 768, 1440]) {
@@ -304,12 +311,14 @@ test('a version 1 record is kept and upgraded in place', async ({ browser }) => 
   const page = await context.newPage();
   await signIn(page, 'alice@alpha.test');
   await page.goto(`/t/${tenant}/settings/appearance`);
+  // A fresh context has no saved record; the active person key is written once the page applies
+  // (possibly default) preferences, and is all a version 1 record needs.
+  await page.waitForFunction(() => localStorage.getItem('aicos.appearance.active') !== null);
   // Turn this person's record back into what slice 24 wrote.
   await page.evaluate(() => {
-    const key = Object.keys(localStorage).find((k) => k.startsWith('aicos.appearance.v2.'));
-    const person = key?.slice('aicos.appearance.v2.'.length);
-    if (!key || !person) throw new Error('no saved appearance for this person');
-    localStorage.removeItem(key);
+    const person = localStorage.getItem('aicos.appearance.active');
+    if (!person) throw new Error('no active appearance person on this device');
+    localStorage.removeItem(`aicos.appearance.v2.${person}`);
     localStorage.setItem(
       `aicos.appearance.v1.${person}`,
       JSON.stringify({
@@ -342,7 +351,7 @@ test('a second account, a foreign tenant and a suspended membership see none of 
   await openTypography(page);
   for (let i = 0; i < 3; i++) await page.getByRole('button', { name: 'Zoom in' }).click();
   await page.getByRole('button', { name: 'Save preferences' }).click();
-  await expect(page.getByRole('status')).toContainText('Saved on this device.');
+  await expect(saved(page)).toContainText('Saved on this device.');
   expect(await htmlAttr(page, 'data-appearance-zoom')).not.toBeNull();
   await signOut(page);
   expect(await htmlAttr(page, 'data-appearance-zoom')).toBeNull();

@@ -96,7 +96,7 @@ test('Cowork role gallery: preview, stale re-review, hire, roster and composer',
 
   // Search with no match, then clear.
   await page.getByLabel('Search roles').fill('invoice');
-  await page.getByRole('button', { name: 'Search' }).click();
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
   await expect(page.getByText('No role matches “invoice”.')).toBeVisible();
   await page.getByRole('link', { name: 'Clear search' }).click();
 

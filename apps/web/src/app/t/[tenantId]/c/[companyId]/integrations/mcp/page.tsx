@@ -168,9 +168,12 @@ export default async function McpAccess({
           <>
             {/* Phones: pick an employee and a server first, then edit native checkboxes. */}
             <form method="get" action={`${here}#grant`} className="grid gap-3 py-2 sm:hidden">
-              <label className="grid gap-1 text-sm">
-                <span className="font-medium">Employee</span>
+              <div className="grid gap-1 text-sm">
+                <label htmlFor="mcp-pick-agent" className="font-medium">
+                  Employee
+                </label>
                 <select
+                  id="mcp-pick-agent"
                   name="agent"
                   defaultValue={pickedAgent?.id}
                   className="h-11 rounded-md border bg-background px-2"
@@ -181,10 +184,13 @@ export default async function McpAccess({
                     </option>
                   ))}
                 </select>
-              </label>
-              <label className="grid gap-1 text-sm">
-                <span className="font-medium">Server</span>
+              </div>
+              <div className="grid gap-1 text-sm">
+                <label htmlFor="mcp-pick-server" className="font-medium">
+                  Server
+                </label>
                 <select
+                  id="mcp-pick-server"
                   name="server"
                   defaultValue={pickedServer?.id}
                   className="h-11 rounded-md border bg-background px-2"
@@ -195,7 +201,7 @@ export default async function McpAccess({
                     </option>
                   ))}
                 </select>
-              </label>
+              </div>
               <Button type="submit" variant="outline" size="lg" className="justify-self-start">
                 Show tools
               </Button>

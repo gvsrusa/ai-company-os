@@ -23,6 +23,17 @@
       "passThroughEnv": ["AICOS_API_BIN", "CARGO_TARGET_DIR"],
       "outputs": ["dist/aicos-api"]
     },
+    "@aicos/worker#build": {
+      "dependsOn": ["^build"],
+      "cache": false,
+      "passThroughEnv": [
+        "AICOS_WORKFLOW_WORKER_BIN",
+        "AICOS_WORKFLOW_REPLAY_BIN",
+        "AICOS_PRIVATE_WORKER_BIN",
+        "CARGO_TARGET_DIR"
+      ],
+      "outputs": ["dist/**"]
+    },
     "@aicos/api#dev": {
       "cache": false,
       "persistent": true,

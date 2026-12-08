@@ -82,7 +82,7 @@ test('reviews pasted definitions, creates one connection, authorizes, tests and 
     }),
   );
   await page.getByRole('button', { name: 'Preview manifest' }).click();
-  const manifest = page.getByRole('region', { name: 'Manifest preview' });
+  const manifest = page.getByRole('region', { name: 'Manifest preview', exact: true });
   await expect(manifest.getByRole('row', { name: /docs.*Imports/ })).toBeVisible();
   await expect(manifest.getByRole('row', { name: /shell.*Skipped/ })).toBeVisible();
   await expect(manifest.getByRole('row', { name: /keyed.*Skipped/ })).toBeVisible();

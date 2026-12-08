@@ -895,26 +895,39 @@ pub(super) async fn publish(
             let sources: Vec<String> = r.try_get("sources")?;
             let dest: Option<String> = r.try_get("destination")?;
             if !matches!(check.as_deref(), Some("ready" | "overwrite" | "delete")) {
-                blocked.push(json!({"operationId": op, "check": check}));
+                // Problem `errors` are `{path, message}` items (the shared contract).
+                blocked.push(issue(
+                    "operations",
+                    &format!(
+                        "Operation {op} cannot be published ({}).",
+                        check.as_deref().unwrap_or("not checked")
+                    ),
+                ));
                 continue;
             }
             let need = confirm_name(check.as_deref(), &sources, dest.as_deref());
             if need != confirmations.get(&op).map(String::as_str) {
-                unconfirmed.push(json!({"operationId": op, "name": need}));
+                unconfirmed.push(issue(
+                    "confirmations",
+                    &format!(
+                        "Type the exact file name {} to confirm operation {op}.",
+                        need.unwrap_or("of the file")
+                    ),
+                ));
             }
         }
         if !blocked.is_empty() {
             return Err(Problem::CodedConflict(
                 "file_batch_operation_blocked",
                 "A selected operation has a collision, a missing or refused source, or is unsupported; deselect it or stage the batch again. Nothing was published.".into(),
-                Some(json!({"operations": blocked})),
+                Some(json!(blocked)),
             ));
         }
         if !unconfirmed.is_empty() {
             return Err(Problem::CodedConflict(
                 "file_batch_confirmation_required",
                 "Every overwrite and delete needs its exact file name typed to confirm it; nothing was published.".into(),
-                Some(json!({"operations": unconfirmed})),
+                Some(json!(unconfirmed)),
             ));
         }
         let selection = json!({

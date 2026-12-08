@@ -2,7 +2,8 @@ import { ProjectFolderGrantList, TaskFolderPinList, type TaskFolderPin } from '@
 import { Mono, Section, StatusBadge } from '@/components/bits';
 import { when } from '@/components/chrome';
 import { api } from '@/server/api';
-import { FolderSourcePicker, bytes } from './picker';
+import { bytes } from './bytes';
+import { FolderSourcePicker } from './picker';
 
 const SOURCE: Record<TaskFolderPin['sourceState'], { status: string; text: string } | null> = {
   current: null,

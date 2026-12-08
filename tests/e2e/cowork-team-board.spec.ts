@@ -134,6 +134,22 @@ test('Team board: blocker → source task → pinned review → Back, and a stal
   const dbName = new URL(serverEnv.DATABASE_URL ?? 'postgres://x@h/aicos').pathname.slice(1);
   const su = new pg.Client({ connectionString: pgUrl('postgres', dbName) });
   await su.connect();
+  /**
+   * Arrange a run as the worker would have finished it. The journey cancels its runs only so the
+   * live worker leaves it alone, and the cancellation fence (migration 0079) refuses to let a
+   * cancel-requested run succeed; this fixture write skips triggers for its own transaction.
+   */
+  const arrangeSucceeded = async (sql: string, id: string) => {
+    await su.query('BEGIN');
+    try {
+      await su.query('SET LOCAL session_replication_role = replica');
+      await su.query(sql, [id]);
+      await su.query('COMMIT');
+    } catch (e) {
+      await su.query('ROLLBACK');
+      throw e;
+    }
+  };
   try {
     // A ready plan as generation records it; applied below through the API.
     const draft = (
@@ -197,10 +213,14 @@ test('Team board: blocker → source task → pinned review → Back, and a stal
       .poll(async () => (await call(`/v1/agent-runs/${runId}`, { h })).state, { timeout: 90_000 })
       .toMatch(/succeeded|failed|cancelled/);
     // The implementing run's published change, arranged as the worker and GitHub record it.
-    await su.query(
+    await arrangeSucceeded(
       `UPDATE agent_runs SET state = 'succeeded', outcome = 'completed_unverified', ended_at = now() WHERE id = $1`,
-      [runId],
+      runId,
     );
+    // A run cancelled while still queued never moved its task to running; walk the legal path.
+    await su.query(`UPDATE tasks SET state = 'running' WHERE id = $1 AND state = 'ready'`, [
+      schema,
+    ]);
     await su.query(`UPDATE tasks SET state = 'in_review' WHERE id = $1`, [schema]);
     await su.query(
       `INSERT INTO pull_requests (tenant_id, company_id, repository_id, task_id, run_id, number, url, head_branch, head_sha, base_branch, base_sha, state, observed_at)
@@ -220,9 +240,9 @@ test('Team board: blocker → source task → pinned review → Back, and a stal
     await expect
       .poll(async () => (await call(`/v1/agent-runs/${review}`, { h })).state, { timeout: 90_000 })
       .toMatch(/succeeded|failed|cancelled/);
-    await su.query(
+    await arrangeSucceeded(
       `UPDATE agent_runs SET state = 'succeeded', outcome = 'completed_unverified' WHERE id = $1`,
-      [review],
+      review,
     );
     await su.query(`DELETE FROM run_review_findings WHERE run_id = $1`, [review]);
     await su.query(
@@ -241,7 +261,8 @@ test('Team board: blocker → source task → pinned review → Back, and a stal
       .click();
     await expect(page).toHaveURL(new RegExp(`${base}/team`));
     // 375 px: ordered groups, the blocked assignment names its blocker as a link.
-    await expect(page.getByText('Waiting on other work')).toBeVisible();
+    // The board's group (the list pane, "Assignments in this plan", repeats the group names).
+    await expect(page.getByText('Waiting on other work').first()).toBeVisible();
     const row = page.locator(`#assignment-${tasks.api}`);
     const blocker = row.getByRole('link', { name: 'Design the schema' });
     await blocker.focus();
@@ -291,7 +312,9 @@ test('Team board: blocker → source task → pinned review → Back, and a stal
       h: { ...h, 'If-Match': `"${await version(docs)}"` },
     });
     await page.getByRole('button', { name: 'Authorize and start' }).click();
-    await expect(page.getByRole('alert')).toContainText(/changed|version|reload/i);
+    await expect(
+      page.getByRole('alert').filter({ hasText: /changed|version|reload/i }),
+    ).toBeVisible();
     await page.goto(`${base}/team?draft=${draft}`);
     await expect(page.locator(`#assignment-${docs}`)).not.toContainText('Underway');
   } finally {

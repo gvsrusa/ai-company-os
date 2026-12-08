@@ -17,6 +17,8 @@ use temporalio_sdk::{WorkflowContext, WorkflowResult, WorkflowTermination};
 pub struct AgentRun;
 type Step = Value;
 const FENCE: &str = "run-deadline-and-cancel-fence-v1";
+/// Histories from before this patch closed a run cancelled during startRun without finishing it.
+const START_CANCEL: &str = "finish-run-cancelled-before-start-v1";
 
 #[workflow_methods]
 impl AgentRun {
@@ -26,6 +28,19 @@ impl AgentRun {
             Ok(value) => value,
             Err(e) => {
                 if e.cancelled {
+                    // Cancelled before startRun ran: record the run as cancelled (finishRun runs
+                    // on its own cancellation token), or it would stay queued forever.
+                    if wf.patched(START_CANCEL) {
+                        finish(
+                            wf,
+                            &token,
+                            2,
+                            "cancelled",
+                            &Usage::default(),
+                            json!({"reason":"cancelled by a person"}),
+                        )
+                        .await?;
+                    }
                     return Err(WorkflowTermination::cancelled());
                 }
                 let cancelled = e.kind == "RunCancelRequested" && wf.patched(FENCE);

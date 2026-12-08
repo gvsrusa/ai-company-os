@@ -59,6 +59,7 @@ export type FieldSpec =
       defaultValue: number;
     }
   | { kind: 'select'; name: string; label: string; options: Option[]; defaultValue?: string }
+  /** After a refused submission, `values[name]` (newline-separated) restores the ticked boxes. */
   | { kind: 'checkboxes'; name: string; label: string; options: Option[]; defaultValues?: string[] }
   | { kind: 'checkbox'; name: string; label: string; help?: string; defaultChecked?: boolean }
   /** Write-only value (a secret): never pre-filled, never echoed back after an error. */
@@ -310,7 +311,7 @@ export function ActionForm({
                   type="checkbox"
                   name={f.name}
                   value={o.value}
-                  defaultChecked={f.defaultValues?.includes(o.value)}
+                  defaultChecked={(v[f.name]?.split('\n') ?? f.defaultValues)?.includes(o.value)}
                   // On each box too, so useFocusInvalid can move focus into the group.
                   aria-invalid={err ? true : undefined}
                   aria-describedby={err ? `${fid}-error` : undefined}

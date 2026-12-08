@@ -91,7 +91,7 @@ test('two project sessions resume independently and a stale draft sends once', a
   await signIn(page);
   const base = `/t/${tenant}/c/${company}/cowork/sessions`;
   await page.goto(`/t/${tenant}/c/${company}/cowork`);
-  await page.getByRole('link', { name: 'Sessions' }).click();
+  await page.getByRole('link', { name: 'Sessions', exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`${base}$`));
   await expect(page.getByRole('heading', { name: 'Commerce' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Analytics' })).toBeVisible();
@@ -102,10 +102,12 @@ test('two project sessions resume independently and a stale draft sends once', a
   await expect(history).toContainText('Commerce first note');
   await expect(history).not.toContainText('Analytics first note');
   await expect(page.getByText(/Folders: No private folder path is qualified/)).toBeVisible();
+  // The other session in the pane: its first link is the pane title (the sessions index), and
+  // the open session is marked current.
   await page
     .getByRole('navigation', { name: /recent sessions/ })
-    .getByRole('link')
-    .nth(0)
+    .locator('a:not([aria-current])')
+    .filter({ hasText: 'Export plan' })
     .click();
   await expect(page.getByRole('list', { name: 'Messages in order' })).toContainText(
     'Analytics first note',
@@ -114,7 +116,7 @@ test('two project sessions resume independently and a stale draft sends once', a
   // Write, save a draft, let another tab append, then send: the person sees the new message and
   // sends deliberately; exactly one copy is recorded.
   await page.goto(`${base}/${a}`);
-  await page.getByLabel('Message').fill('My considered reply');
+  await page.getByLabel('Message', { exact: true }).fill('My considered reply');
   await page.getByLabel(/Task: Rank export markets/).check();
   await page.getByRole('button', { name: 'Save draft' }).click();
   await expect(page.getByText('Draft saved.')).toBeVisible();
@@ -124,13 +126,14 @@ test('two project sessions resume independently and a stale draft sends once', a
     h,
   });
   await page.reload();
-  await expect(page.getByLabel('Message')).toHaveValue('My considered reply');
+  await expect(page.getByLabel('Message', { exact: true })).toHaveValue('My considered reply');
   await page.getByRole('button', { name: 'Send' }).click();
   await expect(page.getByText(/New messages arrived while you were writing/)).toBeVisible();
   await expect(page.getByText('From another tab').last()).toBeVisible();
-  await expect(page.getByLabel('Message')).toHaveValue('My considered reply');
+  await expect(page.getByLabel('Message', { exact: true })).toHaveValue('My considered reply');
   await page.getByRole('button', { name: 'Send after reading' }).click();
-  await expect(page.getByText('Sent.')).toBeVisible();
+  // Exact: the stale notice ("…was not sent. Read them…") contains the same letters.
+  await expect(page.getByText('Sent.', { exact: true })).toBeVisible();
   const messages = await call(`/v1/cowork-sessions/${a}/messages`, { h });
   expect(messages.items.map((m: { body: string }) => m.body)).toEqual([
     'Commerce first note',
