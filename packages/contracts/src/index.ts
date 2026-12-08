@@ -96,6 +96,7 @@ export * from './channel-adapters.js';
 export * from './feedback.js';
 export * from './browser-sessions.js';
 export * from './role-hire.js';
+export * from './role-qualification.js';
 export * from './cli-inventory.js';
 export * from './harness-certification.js';
 export * from './acp-registration.js';

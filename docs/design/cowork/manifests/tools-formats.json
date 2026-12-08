@@ -1,0 +1,135 @@
+{
+  "manifest": "cowork-tools-formats",
+  "version": 1,
+  "recordedAt": "2026-12-08",
+  "entries": [
+    {
+      "id": "formats:xlsx.edit-reopen",
+      "label": "Write and reopen an editable workbook",
+      "ownerSlice": "23a",
+      "status": "notQualified",
+      "blocker": "No workload evidence is recorded for this operation (owner slice 23a).",
+      "evidence": null
+    },
+    {
+      "id": "formats:xlsx.formula-recalc",
+      "label": "Recalculate workbook formulas in a named engine",
+      "ownerSlice": "23a",
+      "status": "notQualified",
+      "blocker": "No workload evidence is recorded for this operation (owner slice 23a).",
+      "evidence": null
+    },
+    {
+      "id": "formats:xlsx.chart-objects",
+      "label": "Native chart objects bound to source cells",
+      "ownerSlice": "23a",
+      "status": "notQualified",
+      "blocker": "No workload evidence is recorded for this operation (owner slice 23a).",
+      "evidence": null
+    },
+    {
+      "id": "formats:docx.edit-reopen",
+      "label": "Edit and reopen a native Word document",
+      "ownerSlice": "23c",
+      "status": "notQualified",
+      "blocker": "No workload evidence is recorded for this operation (owner slice 23c).",
+      "evidence": null
+    },
+    {
+      "id": "formats:docx.form-controls",
+      "label": "Native form controls that keep filled values",
+      "ownerSlice": "23c",
+      "status": "notQualified",
+      "blocker": "No workload evidence is recorded for this operation (owner slice 23c).",
+      "evidence": null
+    },
+    {
+      "id": "formats:pptx.edit-reopen",
+      "label": "Edit and reopen native slide objects",
+      "ownerSlice": "23b",
+      "status": "notQualified",
+      "blocker": "No workload evidence is recorded for this operation (owner slice 23b).",
+      "evidence": null
+    },
+    {
+      "id": "formats:pptx.morph-playback",
+      "label": "Morph transition playback in a capable reader",
+      "ownerSlice": "23b",
+      "status": "notQualified",
+      "blocker": "Advanced playback needs an equipped reader; no playback has been observed on this host.",
+      "evidence": null
+    },
+    {
+      "id": "formats:pptx.embedded-3d",
+      "label": "Embedded, manipulable 3D objects",
+      "ownerSlice": "23b",
+      "status": "notQualified",
+      "blocker": "The merged deck producer reports embedded 3D as unsupported.",
+      "evidence": null
+    },
+    {
+      "id": "formats:html.isolated-render",
+      "label": "Render and interact with an untrusted HTML artifact in isolation",
+      "ownerSlice": "22c",
+      "status": "notQualified",
+      "blocker": "No workload evidence is recorded for this operation (owner slice 22c).",
+      "evidence": null
+    },
+    {
+      "id": "formats:mermaid.render",
+      "label": "Render Mermaid source with a qualified profile",
+      "ownerSlice": "22c",
+      "status": "notQualified",
+      "blocker": "No workload evidence is recorded for this operation (owner slice 22c).",
+      "evidence": null
+    },
+    {
+      "id": "tools:sourced-search",
+      "label": "Sourced search against authorized sources",
+      "ownerSlice": "13",
+      "status": "notQualified",
+      "blocker": "No workload evidence is recorded for this operation (owner slice 13).",
+      "evidence": null
+    },
+    {
+      "id": "tools:governed-task",
+      "label": "Complete a governed task with evidence and an independent decision",
+      "ownerSlice": "02-04",
+      "status": "notQualified",
+      "blocker": "No workload evidence is recorded for this operation (owner slice 02-04).",
+      "evidence": null
+    },
+    {
+      "id": "tools:pinned-file-plan",
+      "label": "Plan against pinned file revisions and refuse a changed file",
+      "ownerSlice": "09",
+      "status": "notQualified",
+      "blocker": "No workload evidence is recorded for this operation (owner slice 09).",
+      "evidence": null
+    },
+    {
+      "id": "tools:accessibility-check",
+      "label": "Automated accessibility check of a rendered UI",
+      "ownerSlice": "22c",
+      "status": "notQualified",
+      "blocker": "No workload evidence is recorded for this operation (owner slice 22c).",
+      "evidence": null
+    },
+    {
+      "id": "tools:roleplay-card-import",
+      "label": "Import reviewed PNG/JSON character cards and world information",
+      "ownerSlice": "05c",
+      "status": "notQualified",
+      "blocker": "No workload evidence is recorded for this operation (owner slice 05c).",
+      "evidence": null
+    },
+    {
+      "id": "tools:butler-settings-diff",
+      "label": "Butler proposes a settings diff applied by the authorized editor",
+      "ownerSlice": "05c",
+      "status": "notQualified",
+      "blocker": "No workload evidence is recorded for this operation (owner slice 05c).",
+      "evidence": null
+    }
+  ]
+}

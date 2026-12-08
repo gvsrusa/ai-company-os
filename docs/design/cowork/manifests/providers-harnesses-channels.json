@@ -1,0 +1,39 @@
+{
+  "manifest": "cowork-providers-harnesses-channels",
+  "version": 1,
+  "recordedAt": "2026-12-08",
+  "entries": [
+    {
+      "id": "providers:model.qualified-route",
+      "label": "A model route qualified with a real call, denial and settlement",
+      "ownerSlice": "08",
+      "status": "notQualified",
+      "blocker": "No model route has qualification evidence recorded for a role workload.",
+      "evidence": null
+    },
+    {
+      "id": "providers:gateway.openclaw-execution",
+      "label": "Execution through a verified OpenClaw gateway peer",
+      "ownerSlice": "12/14f",
+      "status": "notQualified",
+      "blocker": "No real OpenClaw gateway peer is available; refused-mode pairing is pairing evidence only.",
+      "evidence": null
+    },
+    {
+      "id": "providers:connector.social-publish",
+      "label": "Publishing a job post through an authorized social connector",
+      "ownerSlice": "07",
+      "status": "notQualified",
+      "blocker": "No authorized social publishing connector or destination is configured; outcomes are draft-only.",
+      "evidence": null
+    },
+    {
+      "id": "providers:connector.moltbook",
+      "label": "Scoped interaction through an authorized moltbook connector",
+      "ownerSlice": "07",
+      "status": "notQualified",
+      "blocker": "No authorized moltbook connector or destination is configured.",
+      "evidence": null
+    }
+  ]
+}

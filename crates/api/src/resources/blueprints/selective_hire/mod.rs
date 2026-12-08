@@ -50,21 +50,21 @@ async fn lock(tx: &mut Tx, company: &str) -> Result<(), Problem> {
 }
 
 /// An immutable source version visible to the caller (tenant RLS), with the one role asked for.
-struct Source {
-    blueprint_id: String,
-    blueprint_name: String,
-    number: i32,
+pub(super) struct Source {
+    pub(super) blueprint_id: String,
+    pub(super) blueprint_name: String,
+    pub(super) number: i32,
     digest: String,
     content: Content,
     index: usize,
 }
 impl Source {
-    fn role(&self) -> &content::Agent {
+    pub(super) fn role(&self) -> &content::Agent {
         &self.content.agents[self.index]
     }
 }
 
-async fn source(tx: &mut Tx, version: &str, key: &str) -> Result<Source, Problem> {
+pub(super) async fn source(tx: &mut Tx, version: &str, key: &str) -> Result<Source, Problem> {
     let row = sqlx::query(
         "SELECT v.blueprint_id::text AS blueprint_id,b.name,v.number,v.digest,v.content::text AS content
          FROM blueprint_versions v JOIN blueprints b ON b.tenant_id=v.tenant_id AND b.id=v.blueprint_id
@@ -131,23 +131,23 @@ impl Dependency {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct Conflict {
+pub(super) struct Conflict {
     code: &'static str,
     agent: String,
-    detail: String,
+    pub(super) detail: String,
 }
 
 /// The employee holding a role key: id, version, version number, status, name.
 type Held = (String, Option<String>, Option<i32>, String, String);
 
 /// What is true now in the destination for one role.
-struct Assessment {
-    policy: Value,
+pub(super) struct Assessment {
+    pub(super) policy: Value,
     policy_version: i64,
     dependencies: Vec<Dependency>,
     /// The employee holding this exact lineage (same version and key), not retired.
-    existing: Option<String>,
-    conflicts: Vec<Conflict>,
+    pub(super) existing: Option<String>,
+    pub(super) conflicts: Vec<Conflict>,
 }
 impl Assessment {
     fn id(&self, kind: &str) -> Option<&str> {
@@ -164,7 +164,7 @@ impl Assessment {
             .map(|d| d.kind)
             .collect()
     }
-    fn disposition(&self) -> &'static str {
+    pub(super) fn disposition(&self) -> &'static str {
         if self.existing.is_some() {
             "alreadyInstalled"
         } else if self.conflicts.is_empty() {
@@ -181,7 +181,7 @@ impl Assessment {
 }
 
 /// `lock`: read the related rows FOR SHARE (the hire), so they cannot change before commit.
-async fn assess(
+pub(super) async fn assess(
     tx: &mut Tx,
     company: &str,
     version: &str,
@@ -329,7 +329,7 @@ fn slug_conflict((agent, name): (String, String), slug: &str) -> Conflict {
 }
 
 /// Requested names split into those the destination policy permits and those it refuses.
-fn split(requested: &[String], permitted: &Value) -> Value {
+pub(super) fn split(requested: &[String], permitted: &Value) -> Value {
     let allowed = |s: &String| {
         permitted
             .as_array()
@@ -341,7 +341,7 @@ fn split(requested: &[String], permitted: &Value) -> Value {
 }
 
 /// Whether the policy lets the role plan: ordered routing needs the first route allowed.
-fn route_allowed(routes: &[String], policy: &Value) -> bool {
+pub(super) fn route_allowed(routes: &[String], policy: &Value) -> bool {
     let permitted = |r: &String| {
         policy["allowedModelRoutes"]
             .as_array()

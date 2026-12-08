@@ -10,6 +10,7 @@ import {
   BlueprintVersion,
   Company,
   RoleHirePreview,
+  RoleQualificationList,
 } from '@aicos/contracts';
 import { Mono, PageHead, Section, Strip } from '@/components/bits';
 import { shortDigest } from '@/components/catalog-bits';
@@ -31,6 +32,11 @@ import { api, type ApiResult } from '@/server/api';
 import { canManageCompanies, loadTenant, must } from '@/server/data';
 import { hireRoleAction } from './actions';
 import {
+  catalogCount,
+  catalogFor,
+  catalogGroups,
+  catalogReason,
+  catalogStatus,
   changes,
   filterRoles,
   galleryHref,
@@ -39,6 +45,7 @@ import {
   readQuery,
   roleLine,
   toolLabel,
+  type CatalogRole,
   type Preview,
   type RoleRow,
 } from './model';
@@ -82,13 +89,19 @@ export default async function RoleGallery({
   const T = { tenantId };
   const c = encodeURIComponent(companyId);
   const base = `/t/${tenantId}/c/${companyId}`;
-  const [tenant, company, list, installed] = await Promise.all([
+  const [tenant, company, list, installed, qualifications] = await Promise.all([
     loadTenant(tenantId),
     api(Company, `/v1/companies/${c}`, T).then(must),
     maybe(api(BlueprintList, '/v1/blueprints', T)),
     maybe(api(AgentList, `/v1/companies/${c}/agents`, T)),
+    maybe(api(RoleQualificationList, `/v1/companies/${c}/role-qualifications`, T)),
   ]);
   const manage = canManageCompanies(tenant.role);
+  // Cowork 23f: the canonical role catalog, qualified per revision and installable here. A failed
+  // read leaves availability unknown; nothing is shown as available.
+  const catalog = qualifications?.ok ? qualifications.data : null;
+  const count = catalogCount(catalog, company.name);
+  const chosen = query.catalog ? catalog?.items.find((x) => x.id === query.catalog) : undefined;
 
   // Role templates: the roles of each blueprint's latest version, and of a chosen other revision.
   const blueprints = list?.ok ? list.data.items : [];
@@ -163,6 +176,11 @@ export default async function RoleGallery({
   const keep = { q: query.q, source: query.source };
   const roleHref = (r: RoleRow) =>
     galleryHref(tenantId, companyId, { ...keep, version: r.versionId, role: r.role.key }, 'role');
+  /** A template bound to a canonical role carries that role's state; others are unqualified. */
+  const templateState = (r: RoleRow) => {
+    const bound = catalogFor(catalog, r.versionId, r.role.key);
+    return bound ? catalogStatus(bound).word : 'Not yet qualified';
+  };
 
   const crumbs = (
     <nav aria-label="Breadcrumb" className="crumbs">
@@ -171,6 +189,11 @@ export default async function RoleGallery({
         <>
           <Link href={galleryHref(tenantId, companyId, keep)}>Role gallery</Link> ›{' '}
           <span aria-current="page">{selected.role.name}</span>
+        </>
+      ) : chosen ? (
+        <>
+          <Link href={galleryHref(tenantId, companyId, keep)}>Role gallery</Link> ›{' '}
+          <span aria-current="page">{chosen.name}</span>
         </>
       ) : (
         <span aria-current="page">Role gallery</span>
@@ -295,7 +318,7 @@ export default async function RoleGallery({
                           {roleLine(r.role)}
                         </span>
                       </div>
-                      <span className="inbox-age">Not yet qualified</span>
+                      <span className="inbox-age">{templateState(r)}</span>
                     </li>
                   ))}
                 </ul>
@@ -305,9 +328,74 @@ export default async function RoleGallery({
         </div>
       )}
       <p className="mt-4 text-[13px] text-muted-foreground">
-        No role template has been qualified on a real workload yet: a hired employee is checked by
-        the work it is given, not by the gallery.
+        A template captured from your blueprints keeps its ordinary authority: a hired employee is
+        checked by the work it is given. Only a canonical role’s tested revision counts toward
+        availability.
       </p>
+    </Section>
+  );
+
+  const catalogUrl = (r: CatalogRole) =>
+    galleryHref(tenantId, companyId, { q: query.q, catalog: r.id }, 'catalog-role');
+  const groupsOfCatalog = catalog ? catalogGroups(catalog, query.q) : [];
+  const catalogSection = (
+    <Section
+      id="catalog-h"
+      title="Canonical roles"
+      {...(catalog ? { count: catalog.totals.roles } : {})}
+    >
+      {!catalog ? (
+        <div className="notice error" role="alert">
+          <strong>Availability unknown.</strong> Which canonical roles are qualified and installable
+          in {company.name} could not be read
+          {qualifications && !qualifications.ok ? `: ${qualifications.problem.detail}` : '.'} No
+          role is shown as available.{' '}
+          <Link href={galleryHref(tenantId, companyId, query)}>Try again</Link>
+        </div>
+      ) : (
+        <>
+          <p className="m-0 mb-3 px-4 text-[13px]">
+            <strong className="tabular-nums">{count.text}.</strong> {count.detail}
+          </p>
+          {groupsOfCatalog.length === 0 ? (
+            <div className="notice" role="status">
+              No canonical role matches “{query.q}”.
+            </div>
+          ) : (
+            <div className="inbox">
+              {groupsOfCatalog.map((g) => (
+                <div key={g.family} className="list-group">
+                  <p className="list-group-head">
+                    {g.family} <span className="tabular-nums">{g.roles.length}</span>
+                  </p>
+                  <ul>
+                    {g.roles.map((r) => (
+                      <li key={r.id} className="inbox-row">
+                        <div className="min-w-0">
+                          <Link className="inbox-title break-words" href={catalogUrl(r)}>
+                            {r.name}
+                          </Link>
+                          <span className="block text-[13px] break-words text-muted-foreground">
+                            {catalogReason(r) ?? r.workload.acceptedOutput}
+                          </span>
+                        </div>
+                        <StatusWord status={catalogStatus(r)} />
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          )}
+          <p className="mt-4 px-4 text-[13px] text-muted-foreground">
+            Reconciled against {catalog.manifest.source.repository} at{' '}
+            <Mono>{catalog.manifest.source.commit.slice(0, 7)}</Mono> (
+            {catalog.manifest.source.count} roles; {catalog.manifest.baseline.product}{' '}
+            {catalog.manifest.baseline.release}). A role counts as available only when its exact
+            revision passed its workload and {company.name} can install it now.
+          </p>
+        </>
+      )}
     </Section>
   );
 
@@ -334,6 +422,7 @@ export default async function RoleGallery({
       </Section>
     ) : null;
 
+  if (!selected && chosen) return catalogRecord(chosen);
   if (!selected)
     return (
       <>
@@ -341,6 +430,7 @@ export default async function RoleGallery({
         <PageHead
           title="Role gallery"
           lede={lede}
+          meta={<span className="tabular-nums">{count.text}</span>}
           readOnly={manage ? undefined : 'Read-only: owners and admins hire.'}
           actions={otherWays}
         />
@@ -352,10 +442,205 @@ export default async function RoleGallery({
             <Link href={galleryHref(tenantId, companyId, keep)}>Show every role</Link>
           </p>
         )}
+        {query.catalog && catalog && (
+          <p className="notice" role="status">
+            That canonical role is not in the catalog.{' '}
+            <Link href={galleryHref(tenantId, companyId, keep)}>Show every role</Link>
+          </p>
+        )}
+        {catalogSection}
         {roleList}
         {employees}
       </>
     );
+
+  /** One canonical role's record: its tested revision, workload, dependencies and blockers. */
+  function catalogRecord(r: CatalogRole) {
+    const t = r.destination.template;
+    const templateHref =
+      t && galleryHref(tenantId, companyId, { version: t.versionId, role: t.roleKey }, 'role');
+    const paneGroups: PaneGroup[] = (catalog ? catalogGroups(catalog, query.q) : []).map((g) => ({
+      name: g.family,
+      items: g.roles.map((x) => ({ id: x.id, href: catalogUrl(x), title: x.name })),
+    }));
+    const e = r.qualification.evidence;
+    return (
+      <>
+        {crumbs}
+        <div className="pane-split">
+          <div className="pane-record">
+            <FocusOnHash key={r.id} id="catalog-role" />
+            <div id="catalog-role" role="region" aria-label={`${r.name}, canonical role`}>
+              <PageHead
+                title={r.name}
+                reading={`Canonical role ${r.id}`}
+                meta={
+                  <>
+                    <StatusWord status={catalogStatus(r)} />
+                    <span>{r.family}</span>
+                  </>
+                }
+                readOnly={manage ? undefined : 'Read-only: owners and admins hire.'}
+                actions={
+                  <>
+                    {templateHref && r.available && r.canHire && (
+                      <Link href={templateHref} className={buttonVariants({ variant: 'default' })}>
+                        Preview and hire…
+                      </Link>
+                    )}
+                    {templateHref && !(r.available && r.canHire) && (
+                      <Link href={templateHref} className={buttonVariants({ variant: 'outline' })}>
+                        Open its template
+                      </Link>
+                    )}
+                    {otherWays}
+                  </>
+                }
+              />
+            </div>
+            {!r.available && (
+              <div className="notice" role="status">
+                <p className="m-0 font-medium">
+                  {r.qualification.state === 'qualified'
+                    ? `Qualified, but ${company.name} cannot install it now.`
+                    : 'Not qualified: it is not offered as ready anywhere.'}
+                </p>
+                <ul className="m-0 mt-1 pl-5">
+                  {[
+                    ...(r.qualification.state === 'qualified' ? [] : r.qualification.blockers),
+                    ...r.destination.blockers.filter((b) => b.code !== 'no_local_template'),
+                  ].map((b, i) => (
+                    <li key={`${b.code}:${i}`} className="break-words">
+                      {b.detail}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            <Strip
+              label={`Revision facts of ${r.name}`}
+              bays={[
+                { label: 'Canonical id', value: r.id, mono: true },
+                {
+                  label: 'Tested revision',
+                  value: r.revision ? shortDigest(r.revision) : 'None pinned',
+                  mono: Boolean(r.revision),
+                },
+                {
+                  label: 'Local template',
+                  value: r.local ? r.local.roleKey : 'None pinned',
+                  mono: Boolean(r.local),
+                },
+                { label: 'Upstream rules', value: shortDigest(r.upstream.ruleDigest), mono: true },
+                {
+                  label: 'Upstream skills',
+                  value: r.upstream.skills.length ? r.upstream.skills.join(', ') : 'None',
+                },
+              ]}
+            />
+            <Section id="workload-h" title="Workload">
+              <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 px-4 text-[13px]">
+                <dt className="text-muted-foreground">Task</dt>
+                <dd className="m-0 break-words">{r.workload.task}</dd>
+                <dt className="text-muted-foreground">Passes when</dt>
+                <dd className="m-0 break-words">{r.workload.criterion}</dd>
+                <dt className="text-muted-foreground">Accepted output</dt>
+                <dd className="m-0 break-words">{r.workload.acceptedOutput}</dd>
+              </dl>
+            </Section>
+            <Section id="evidence-h" title="Evidence">
+              {!e ? (
+                <p className="m-0 px-4 text-[13px] text-muted-foreground">
+                  No workload exercise is recorded for {r.revision ? 'this revision' : 'this role'}.
+                </p>
+              ) : (
+                <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 px-4 text-[13px]">
+                  <dt className="text-muted-foreground">Outcome</dt>
+                  <dd className="m-0">
+                    {e.outcome === 'passed' ? 'Passed' : 'Failed'} on {e.recordedAt}, recorded by{' '}
+                    {e.owner}
+                  </dd>
+                  <dt className="text-muted-foreground">Environment</dt>
+                  <dd className="m-0 break-words">{e.environment}</dd>
+                  <dt className="text-muted-foreground">Independent check</dt>
+                  <dd className="m-0 break-words">
+                    {e.reader.name} {e.reader.version}:{' '}
+                    {e.reader.outcome === 'notRequired' ? 'not required' : e.reader.outcome}
+                    {e.reader.observed ? ` (${e.reader.observed})` : ''}
+                  </dd>
+                  {e.outputDigest && (
+                    <>
+                      <dt className="text-muted-foreground">Output</dt>
+                      <dd className="m-0">
+                        <Mono>{shortDigest(e.outputDigest)}</Mono>
+                      </dd>
+                    </>
+                  )}
+                  {e.references.taskId && (
+                    <>
+                      <dt className="text-muted-foreground">Task</dt>
+                      <dd className="m-0">
+                        <Link href={`/t/${tenantId}/task/${e.references.taskId}`}>
+                          Open the task
+                        </Link>
+                      </dd>
+                    </>
+                  )}
+                  {e.referencesWithheld && (
+                    <>
+                      <dt className="text-muted-foreground">Records</dt>
+                      <dd className="m-0">Kept in the company where it ran; not shown here.</dd>
+                    </>
+                  )}
+                </dl>
+              )}
+            </Section>
+            <Section id="operations-h" title="Required operations" count={r.operations.length}>
+              <ul className="m-0 list-none p-0">
+                {r.operations.map((o) => (
+                  <li key={o.id} className="inbox-row">
+                    <div className="min-w-0">
+                      <span className="inbox-title break-words">{o.label}</span>
+                      <span className="block text-[13px] break-words text-muted-foreground">
+                        {o.blocker ?? `Owner slice ${o.ownerSlice}`}
+                      </span>
+                    </div>
+                    <span className="inbox-age">
+                      {o.status === 'qualified' ? 'Qualified' : 'Not qualified'}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </Section>
+            <Section id="destination-h" title={`In ${company.name}`}>
+              <p className="m-0 px-4 text-[13px]">
+                {r.destination.state === 'installed'
+                  ? `Hired here from revision ${t?.versionNumber} of ${t?.blueprintName}.`
+                  : r.destination.state === 'installable'
+                    ? `Can be installed from revision ${t?.versionNumber} of ${t?.blueprintName}.${r.canHire ? ' The preview signs a fresh basis; a changed policy or revision needs a new preview.' : ' Owners and admins hire.'}`
+                    : r.destination.blockers.map((b) => b.detail).join(' ')}
+              </p>
+            </Section>
+            <Section id="invalidators-h" title="Invalidated by" count={r.invalidators.length}>
+              <ul className="m-0 px-4 pl-9 text-[13px]">
+                {r.invalidators.map((x) => (
+                  <li key={x}>{x}</li>
+                ))}
+              </ul>
+            </Section>
+          </div>
+          <ListPane
+            label="Canonical roles"
+            title="Canonical roles"
+            href={galleryHref(tenantId, companyId, keep)}
+            {...(catalog ? { count: catalog.totals.roles } : {})}
+            groups={paneGroups}
+            currentId={r.id}
+          />
+        </div>
+      </>
+    );
+  }
 
   // The chosen role's record, with the role list beside it from 1280 px.
   const r = selected.role;
@@ -396,7 +681,11 @@ export default async function RoleGallery({
                 <>
                   {p && <StatusWord status={previewStatus(p)} />}
                   <span>{r.roleTitle}</span>
-                  <span>Not yet qualified on a workload</span>
+                  <span>
+                    {catalogFor(catalog, selected.versionId, r.key)
+                      ? `Canonical role: ${templateState(selected)}`
+                      : 'Not yet qualified on a workload'}
+                  </span>
                 </>
               }
               readOnly={manage ? undefined : 'Read-only: owners and admins hire.'}
