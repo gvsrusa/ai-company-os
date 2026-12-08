@@ -133,6 +133,21 @@ import {
   SkillTaskExclusions,
 } from './skill-versions.js';
 import {
+  PlanDraftSkillReceipt,
+  SkillIntake,
+  SkillIntakeCreate,
+  SkillIntakeInstallReceipt,
+  SkillIntakeItemDetail,
+  SkillIntakeSelection,
+  SkillRevocationBatch,
+  SkillRevocationBatchCreate,
+  SkillRevocationImpact,
+  SkillRevocationSet,
+  SkillUsedBy,
+  SkillVersionFile,
+  SkillVersionFileQuery,
+} from './skill-intake.js';
+import {
   ModelRouteVerificationList,
   ModelRouteVerificationRequest,
   ModelRouteVerificationResult,
@@ -752,6 +767,16 @@ export const API_ROUTES = [
   ['put', '/v1/tasks/:taskId/skill-exclusions/:key'],
   ['delete', '/v1/tasks/:taskId/skill-exclusions/:key'],
   ['get', '/v1/runs/:runId/skills'],
+  // Cowork 06b (ADR-0223 addendum): package intake, used-by, exact files and batch revocation.
+  ['post', '/v1/companies/:companyId/skill-intakes'],
+  ['get', '/v1/companies/:companyId/skill-intakes/:intakeId'],
+  ['get', '/v1/companies/:companyId/skill-intakes/:intakeId/items/:itemId'],
+  ['post', '/v1/companies/:companyId/skill-intakes/:intakeId/installations'],
+  ['get', '/v1/companies/:companyId/skills/:key/used-by'],
+  ['get', '/v1/companies/:companyId/skill-versions/:versionId/files'],
+  ['post', '/v1/companies/:companyId/skill-revocation-previews'],
+  ['post', '/v1/companies/:companyId/skill-revocation-batches'],
+  ['get', '/v1/plan-drafts/:draftId/skills'],
   ['get', '/v1/companies/:companyId/execution-policy'],
   ['put', '/v1/companies/:companyId/execution-policy'],
   ['post', '/v1/companies/:companyId/model-endpoints'],
@@ -2428,6 +2453,93 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/runs/{runId}/skills': {
         get: tenantGet({ runId: Uuid }, RunSkillReceipt),
+      },
+      // Cowork 06b (ADR-0223 addendum): package intake, used-by, exact files and batch revocation.
+      '/v1/companies/{companyId}/skill-intakes': {
+        post: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid }),
+            header: tenantHeader.extend({ 'idempotency-key': z.string().min(8).max(128) }),
+          },
+          requestBody: json(SkillIntakeCreate),
+          responses: {
+            '201': {
+              description: 'One result per candidate; nothing installed',
+              ...json(SkillIntake),
+            },
+            ...errors,
+            '413': problem('The upload exceeds an intake ceiling; nothing stored'),
+            '422': problem('Idempotency key reused with different body'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/skill-intakes/{intakeId}': {
+        get: tenantGet({ companyId: Uuid, intakeId: Uuid }, SkillIntake),
+      },
+      '/v1/companies/{companyId}/skill-intakes/{intakeId}/items/{itemId}': {
+        get: tenantGet({ companyId: Uuid, intakeId: Uuid, itemId: Uuid }, SkillIntakeItemDetail),
+      },
+      '/v1/companies/{companyId}/skill-intakes/{intakeId}/installations': {
+        post: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid, intakeId: Uuid }),
+            header: tenantHeader.extend({ 'idempotency-key': z.string().min(8).max(128) }),
+          },
+          requestBody: json(SkillIntakeSelection),
+          responses: {
+            '201': {
+              description: 'Installed (owner/admin) or recorded as private drafts',
+              ...json(SkillIntakeInstallReceipt),
+            },
+            ...errors,
+            '409': problem('Not the reviewed digest, rejected, disposed of, taken or revoked'),
+            '412': problem('The installation changed since it was reviewed; nothing written'),
+            '422': problem('Idempotency key reused with different body'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/skills/{key}/used-by': {
+        get: tenantGet({ companyId: Uuid, key: SkillKey }, SkillUsedBy),
+      },
+      '/v1/companies/{companyId}/skill-versions/{versionId}/files': {
+        get: tenantGet(
+          { companyId: Uuid, versionId: Uuid },
+          SkillVersionFile,
+          SkillVersionFileQuery,
+        ),
+      },
+      '/v1/companies/{companyId}/skill-revocation-previews': {
+        post: op({
+          requestParams: { path: z.object({ companyId: Uuid }), header: tenantHeader },
+          requestBody: json(SkillRevocationSet),
+          responses: {
+            '200': {
+              description: 'What revoking would affect; nothing written',
+              ...json(SkillRevocationImpact),
+            },
+            ...errors,
+            '409': problem('A selected version is not installed and active'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/skill-revocation-batches': {
+        post: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid }),
+            header: tenantHeader.extend({ 'idempotency-key': z.string().min(8).max(128) }),
+          },
+          requestBody: json(SkillRevocationBatchCreate),
+          responses: {
+            '201': { description: 'Every selected version revoked', ...json(SkillRevocationBatch) },
+            ...errors,
+            '409': problem('A selected version is not installed and active'),
+            '412': problem('The impact changed since it was reviewed; nothing revoked'),
+            '422': problem('Idempotency key reused with different body'),
+          },
+        }),
+      },
+      '/v1/plan-drafts/{draftId}/skills': {
+        get: tenantGet({ draftId: Uuid }, PlanDraftSkillReceipt),
       },
       '/v1/companies/{companyId}/model-endpoints': {
         post: tenantCreate({ companyId: Uuid }, ModelEndpointCreate, ModelEndpoint),

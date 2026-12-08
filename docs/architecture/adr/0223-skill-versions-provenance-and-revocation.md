@@ -66,3 +66,51 @@ exactly which skills it was given.
 - Built-in content ships with the API; changing it is a new version and needs another review.
 - Plan drafts (planner runs) do not yet record skill receipts; `resolve` is exported for that.
 - Executable skills remain out of scope until a qualified worker path exists.
+
+## Addendum — package intake and batch revocation (Cowork 06b, 2026-12-08)
+
+Source: `docs/design/cowork/BATCH4.md` §06b; migration 0209.
+
+1. **Intake sources and ceilings.** `POST /v1/companies/{id}/skill-intakes` (members who direct
+   work, Idempotency-Key) accepts a picked folder, a parent folder of several packages, a ZIP or
+   one SKILL.md. Before any candidate is evaluated the whole input is bounded — 512 KiB received,
+   2 MiB declared and actual expansion, 256 entries, 6 path segments, 600-byte paths, 16
+   candidates, 2 s — so a rejected sibling costs no more than an accepted one (413
+   `payload_too_large`, nothing stored). ZIPs are read in memory from the central directory;
+   encrypted, ZIP64, multi-disk and non-stored/deflate entries are refused (400).
+2. **One result per candidate.** A candidate is a folder whose root holds `SKILL.md`. Links,
+   special files, traversal, case-folded duplicate paths, program files (mode bit, program
+   extension, `#!` or a binary magic), non-UTF-8 text and 06's package limits reject that
+   candidate with content-free issues; a `..` that escapes before naming any candidate refuses the
+   whole upload. Loose files beside parent packages are listed as ignored.
+3. **Normalization and review.** SKILL.md front matter (`name`, `description`, optional `key`,
+   `version` — default 1.0.0 — and `required-tools`) is the derived metadata; the publisher and
+   source reference are the uploader's claim (company, or third party with a reference suffixed by
+   the candidate folder). Accepted candidates become `aicos.skill/v1` with exact file bytes and pass
+   the same manifest verifier as a pasted package. Installing requires an explicit selection of
+   item, reviewed digest and reviewed installation revision (`.../installations`); the staged
+   package is verified again, then the 0204 flow applies unchanged (owner/admin pins, other members
+   record a private draft that another owner/admin approves). One selection per item, one version
+   per key per confirmation, keys locked in order.
+4. **Retention.** Raw uploads are never stored. Rejected candidates keep only issues. The staged
+   package of every item is removed once its intake is 24 h old: `skill_intake_dispose()` runs for
+   the tenant before every intake read/write and `skill_intake_purge()` is an owner-run maintenance
+   purge for all tenants (operated at least daily). A disposed candidate cannot be installed.
+5. **Used by and exact files.** `GET .../skills/{key}/used-by` lists visible assignments, recent
+   run receipts (in flight marked) and plan-draft receipts; `GET .../skill-versions/{id}/files?path=`
+   returns one file exactly as digested. Both read under the caller's row security.
+6. **Batch revocation.** Owners/admins preview a set of installed active versions
+   (`skill-revocation-previews`): assignments, queued/running runs and planning drafts affected,
+   with an impact digest over versions+installation revisions, assignment revisions, run ids and
+   draft ids. Confirming (`skill-revocation-batches`, Idempotency-Key) takes the activation lock
+   and every key lock in key order, recomputes the impact and revokes all or nothing (412 when it
+   changed). The content-free `skill_revocation_batches` row records versions, digests, new
+   revisions, impact digest and counts.
+7. **Plan-draft receipts.** `skill_plan_receipts` (immutable, bound to the draft's own planning
+   run and planner while it is a draft or generating) record what a planning run was given;
+   `record_plan` writes them and `GET /v1/plan-drafts/{id}/skills` reads them (empty for older
+   drafts: "None recorded"). A trigger on `model_spend_reservations` with a plan draft calls
+   `skill_planning_fence`, refusing the next planning model call once a pinned version is revoked
+   (both planner paths reserve spend). `auth.plan_skill_instructions()` serves the active pinned
+   instructions to the planning worker. Wiring `record_plan` into plan create/retry and the
+   planners' prompts is the integrator's.

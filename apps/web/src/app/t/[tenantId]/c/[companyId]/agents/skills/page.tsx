@@ -31,6 +31,8 @@ import {
   skillsHref,
   toolList,
 } from './model';
+import { readIntakeQuery } from './intake-model';
+import { IntakeDialog, IntakeView, RevokeSet, UsedBy, VersionFileView } from './intake-view';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
 export const metadata: Metadata = { title: 'Skills' };
@@ -102,7 +104,9 @@ export default async function Skills({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { tenantId, companyId } = await params;
-  const query = readQuery(await searchParams);
+  const sp = await searchParams;
+  const query = readQuery(sp);
+  const iq = readIntakeQuery(sp);
   const T = { tenantId };
   const c = encodeURIComponent(companyId);
   const base = `/t/${tenantId}/c/${companyId}`;
@@ -176,6 +180,12 @@ export default async function Skills({
       />
     </FormOverlay>
   );
+  const actions = author ? (
+    <>
+      {importer}
+      <IntakeDialog tenantId={tenantId} company={company} />
+    </>
+  ) : undefined;
   const listError = !cat && (
     <div className="notice error" role="alert">
       <strong>Skills unavailable.</strong>{' '}
@@ -238,6 +248,28 @@ export default async function Skills({
     </nav>
   );
 
+  // ---------------------------------------------------------------- Cowork 06b views
+  if (iq.intake)
+    return (
+      <IntakeView
+        tenantId={tenantId}
+        company={company}
+        intakeId={iq.intake}
+        itemId={iq.item}
+        crumbs={crumbs('Uploaded packages')}
+      />
+    );
+  if (iq.version && iq.path)
+    return (
+      <VersionFileView
+        tenantId={tenantId}
+        companyId={companyId}
+        versionId={iq.version}
+        path={iq.path}
+        crumbs={crumbs(iq.path)}
+      />
+    );
+
   // ---------------------------------------------------------------- the catalog
   if (!query.skill)
     return (
@@ -247,7 +279,7 @@ export default async function Skills({
           title="Skills"
           lede="Versioned instructions an employee is given for its runs. Installing pins one exact package digest for the company; it grants no tools. Revoking stops every run using it at its next step."
           readOnly={readOnly}
-          actions={importer || undefined}
+          actions={actions}
         />
         {listError}
         {filters}
@@ -298,6 +330,20 @@ export default async function Skills({
               </Link>
             </EmptyContent>
           </Empty>
+        )}
+        {manage && cat && (
+          <RevokeSet
+            tenantId={tenantId}
+            companyId={companyId}
+            installed={cat.installed
+              .filter((i) => i.state === 'active')
+              .map((i) => ({
+                versionId: i.versionId,
+                name: i.version.name,
+                version: i.version.version,
+              }))}
+            selected={iq.revoke}
+          />
         )}
       </>
     );
@@ -552,6 +598,8 @@ export default async function Skills({
                 </p>
               )}
             </Section>
+
+            <UsedBy tenantId={tenantId} companyId={companyId} skillKey={key} />
 
             {files.length > 0 && (
               <Section id="files-h" title="Files" count={files.length}>
