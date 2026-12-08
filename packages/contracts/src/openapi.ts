@@ -84,6 +84,7 @@ import {
   ModelRouteVerificationResult,
 } from './model-route-verification.js';
 import { CoworkWorkPage, CoworkWorkQuery } from './cowork-work.js';
+import { TeamBoard, TeamBoardQuery } from './team-board.js';
 import {
   RunAbandonmentReview,
   RunAbandonment,
@@ -983,6 +984,8 @@ export const API_ROUTES = [
   ['get', '/v1/plan-drafts/:draftId/review'],
   ['post', '/v1/plan-drafts/:draftId/review-handoffs'],
   ['get', '/v1/objectives/:objectiveId/plan-draft-preview'],
+  // Cowork 16: an applied plan of the objective as a team board.
+  ['get', '/v1/objectives/:objectiveId/team-board'],
   ['post', '/v1/plan-drafts/:draftId/objective-confirmations'],
   ['post', '/v1/plan-drafts/:draftId/review-answers'],
 ] as const;
@@ -1286,6 +1289,10 @@ export function buildOpenApi(): OpenApiDocument {
       // ADR-0148: whether the selected planner can draft a plan now (read-only).
       '/v1/objectives/{objectiveId}/plan-draft-preview': {
         get: tenantGet({ objectiveId: Uuid }, PlanDraftPreview, PlanDraftPreviewQuery),
+      },
+      // Cowork 16: an applied plan of the objective as a team board.
+      '/v1/objectives/{objectiveId}/team-board': {
+        get: tenantGet({ objectiveId: Uuid }, TeamBoard, TeamBoardQuery),
       },
       // ADR-0148: confirm that a ready plan serves the changed objective.
       '/v1/plan-drafts/{draftId}/objective-confirmations': {
