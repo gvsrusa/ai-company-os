@@ -144,7 +144,15 @@ export default async function Blueprints({
         companyId={companyId}
         companyName={company.name}
         title="Blueprints"
-        lede="A blueprint captures a company’s departments, AI employee roles, execution and approval policies and project templates, never secrets, worker pools, endpoint credentials or integration tools. Applying one adds what is missing; it never overwrites what a company already decided."
+        lede={
+          <>
+            A blueprint captures a company’s departments, AI employee roles, execution and approval
+            policies and project templates, never secrets, worker pools, endpoint credentials or
+            integration tools. Applying one adds what is missing; it never overwrites what a company
+            already decided.{' '}
+            <Link href={`/t/${tenantId}/c/${companyId}/agents/gallery`}>Hire a single role</Link>
+          </>
+        }
         readOnly={manage ? undefined : 'Read-only: owners and admins make changes.'}
         actions={manage && details.length > 0 && newBlueprint('New blueprint')}
       />
