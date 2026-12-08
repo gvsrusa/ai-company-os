@@ -452,6 +452,12 @@ export const ERROR_CODES = {
   artifact_workbench_snapshot_mismatch: 409,
   /** ADR-0237 (14c): a pinned file is no longer qualified for the session's project. */
   session_turn_pin_unavailable: 409,
+  /** ADR-0238 (23a): an input, employee, skill or task cannot be produced from now; nothing ran. */
+  artifact_production_unavailable: 409,
+  /** ADR-0238 (23a): the route the inputs or employee require has no qualified producer. */
+  artifact_production_route_unqualified: 409,
+  /** ADR-0238 (23a): the job does not accept this action in its current state. */
+  artifact_production_inactive: 409,
   conflict: 409,
   /** ADR-0168: the review a form was opened in is no longer the one the task is in (it ended,
    * or a later review began, even with the same reviewer); nothing was recorded. Listed before
@@ -472,6 +478,9 @@ export const ERROR_CODES = {
   /** ADR-0237 (14c): what the turn's command would do changed since its review. Listed before
    * precondition_failed. */
   session_turn_preview_stale: 412,
+  /** ADR-0238 (23a): what would be produced changed since the preview was reviewed. Listed
+   * before precondition_failed. */
+  artifact_production_preview_stale: 412,
   precondition_failed: 412,
   payload_too_large: 413,
   /** ADR-0234 (25): the registry's archive is not a readable ZIP of exactly one package. */

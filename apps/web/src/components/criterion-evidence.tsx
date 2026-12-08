@@ -11,6 +11,7 @@ import { FileComparisonView } from '@/components/run-file-compare';
 import { ArtifactDerivativePanel } from '@/components/artifact-derivative';
 import { ArtifactEditor } from '@/components/artifact-editor';
 import { ArtifactWorkbenchPanel } from '@/components/artifact-workbench';
+import { ArtifactProductionPanel } from '@/components/artifact-production';
 import { api } from '@/server/api';
 
 type Projection = z.infer<typeof CriterionEvidence>;
@@ -262,6 +263,27 @@ export async function CriterionEvidenceReader({
                       evidenceId: p.evidence.evidenceId,
                     },
                   }}
+                />
+              )}
+            {/* Cowork 23a: an editable workbook produced from text (CSV) evidence. */}
+            {p.evidence &&
+              address.kind === 'live' &&
+              (p.source.kind === 'artifact' || p.source.kind === 'run_file') &&
+              p.preview.disposition === 'text' && (
+                <ArtifactProductionPanel
+                  tenantId={tenantId}
+                  taskId={taskId}
+                  position={position}
+                  criterion={criterion}
+                  taskVersion={address.taskVersion}
+                  evidenceId={p.evidence.evidenceId}
+                  headers={(p.preview.text ?? '')
+                    .split(/\r?\n/, 1)
+                    .join('')
+                    .split(',')
+                    .map((h) => h.trim())
+                    .filter(Boolean)
+                    .slice(0, 30)}
                 />
               )}
           </>

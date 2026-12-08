@@ -524,6 +524,7 @@ async fn main() -> Result<()> {
         .merge(resources::feedback::router())
         .merge(resources::artifact_edits::router())
         .merge(resources::artifact_workbench::router())
+        .merge(resources::artifact_production::router())
         .merge(resources::notifications::router())
         .merge(resources::subscriptions::router())
         .merge(resources::connections::router())
