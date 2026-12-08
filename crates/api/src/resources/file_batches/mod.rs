@@ -5,7 +5,7 @@
 //! confirmed operations, with a per-path receipt for each. Customer bytes and host paths never
 //! reach the platform.
 mod batches;
-mod duplicates;
+pub(crate) mod duplicates;
 mod jobs;
 mod write;
 use super::{Tx, input, scope, uuid_param};
@@ -116,18 +116,18 @@ fn availability() -> &'static str {
     }
 }
 
-fn unavailable() -> Problem {
+pub(crate) fn unavailable() -> Problem {
     coded(
         "folder_write_unavailable",
         "Write-back to private folders is not qualified on this deployment; nothing was staged or published.",
     )
 }
 
-fn coded(code: &'static str, detail: &str) -> Problem {
+pub(crate) fn coded(code: &'static str, detail: &str) -> Problem {
     Problem::CodedConflict(code, detail.to_owned(), None)
 }
 
-fn grant_required(capability: &str) -> Problem {
+pub(crate) fn grant_required(capability: &str) -> Problem {
     Problem::Refused(
         StatusCode::FORBIDDEN,
         "folder_write_grant_required",
@@ -137,7 +137,7 @@ fn grant_required(capability: &str) -> Problem {
     )
 }
 
-fn installation_required() -> Problem {
+pub(crate) fn installation_required() -> Problem {
     Problem::Refused(
         StatusCode::FORBIDDEN,
         "installation_required",
@@ -145,7 +145,7 @@ fn installation_required() -> Problem {
     )
 }
 
-fn wrong_installation() -> Problem {
+pub(crate) fn wrong_installation() -> Problem {
     coded(
         "installation_mismatch",
         "This is another installation's attempt; only that installation answers it. Nothing changed.",
@@ -156,7 +156,7 @@ fn handle_param(value: &str) -> Result<String, Problem> {
     uuid_param("rootHandle", value)
 }
 
-fn string_field<'a>(
+pub(crate) fn string_field<'a>(
     obj: &'a Map<String, Value>,
     field: &str,
     errors: &mut Vec<Value>,
@@ -172,7 +172,11 @@ fn string_field<'a>(
     s
 }
 
-fn uuid_field(obj: &Map<String, Value>, field: &str, errors: &mut Vec<Value>) -> Option<String> {
+pub(crate) fn uuid_field(
+    obj: &Map<String, Value>,
+    field: &str,
+    errors: &mut Vec<Value>,
+) -> Option<String> {
     let s = string_field(obj, field, errors)?;
     match crate::http::parsed_uuid(s) {
         Some(u) => Some(u.to_string()),
@@ -192,7 +196,7 @@ pub(crate) fn valid_path(p: &str) -> bool {
         && !p.chars().any(|c| c.is_control() || c == '\\')
 }
 
-fn idempotency_key(headers: &HeaderMap) -> Result<String, Problem> {
+pub(crate) fn idempotency_key(headers: &HeaderMap) -> Result<String, Problem> {
     let key = headers
         .get("idempotency-key")
         .and_then(|v| v.to_str().ok())
@@ -241,14 +245,14 @@ async fn active_root(
     .await?)
 }
 
-fn respond(
+pub(crate) fn respond(
     id: &RequestId,
     result: Result<axum::response::Response, Problem>,
 ) -> axum::response::Response {
     result.unwrap_or_else(|p| p.response(id))
 }
 
-fn ok_json(body: Value) -> axum::response::Response {
+pub(crate) fn ok_json(body: Value) -> axum::response::Response {
     use axum::response::IntoResponse;
     Entity(body).into_response()
 }

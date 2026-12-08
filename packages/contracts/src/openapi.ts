@@ -265,6 +265,18 @@ import {
   FileDuplicateScanResult,
 } from './file-duplicates.js';
 import {
+  GitChangeConfirm,
+  GitChangePreview,
+  GitChangeRequest,
+  GitIndexAttempt,
+  GitIndexFailure,
+  GitIndexLease,
+  GitIndexRenew,
+  GitIndexRenewed,
+  GitIndexResult,
+  GitInspectionCreate,
+} from './git-changes.js';
+import {
   FolderBatchStaged,
   FolderCapabilitiesRecorded,
   FolderCapabilitiesReport,
@@ -1086,6 +1098,15 @@ export const API_ROUTES = [
   ['get', '/v1/file-duplicate-scans/:scanId'],
   ['post', '/v1/file-duplicate-scans/:scanId/cleanup-preview'],
   ['post', '/v1/file-duplicate-scans/:scanId/cleanups'],
+  // ADR-0235 (10c): Git worktree inspection and reviewed index changes.
+  ['post', '/v1/worker-pools/installations/:installationId/git-index-jobs/lease'],
+  ['post', '/v1/worker-pools/installations/:installationId/git-index-jobs/:attemptId/renew'],
+  ['post', '/v1/worker-pools/installations/:installationId/git-index-jobs/:attemptId/result'],
+  ['post', '/v1/worker-pools/installations/:installationId/git-index-jobs/:attemptId/fail'],
+  ['post', '/v1/projects/:projectId/folder-grants/:rootHandle/git-inspections'],
+  ['get', '/v1/git-index-attempts/:attemptId'],
+  ['post', '/v1/git-index-attempts/:attemptId/mutation-preview'],
+  ['post', '/v1/git-index-attempts/:attemptId/mutations'],
   // ADR-0219 addendum (09b): file intake, multi-root explorer, save and copy.
   ['put', '/v1/worker-pools/installations/:installationId/folder-capabilities'],
   ['post', '/v1/worker-pools/installations/:installationId/folder-intake-jobs/lease'],
@@ -2513,6 +2534,97 @@ function teamAssignmentPaths() {
 }
 
 /** Cowork 10b: duplicate scans, cleanup review and confirmation, and the scan transport. */
+function gitChangePaths() {
+  const base = '/v1/worker-pools/installations/{installationId}/git-index-jobs';
+  const attempt = z.object({ installationId: Uuid, attemptId: Uuid });
+  const transport = (params: z.ZodObject, body: z.ZodType, ok: Record<string, unknown>) => ({
+    post: {
+      security: [{ bearer: [] }],
+      requestParams: { path: params },
+      requestBody: json(body),
+      responses: {
+        ...ok,
+        '400': errors['400'],
+        '401': errors['401'],
+        '403': problem(
+          'The shared pool token cannot answer Git attempts (`installation_required`)',
+        ),
+        '404': errors['404'],
+        '409': problem(
+          'Ended, lease lost, the grant changed (`folder_grant_changed`) or another installation (`installation_mismatch`)',
+        ),
+        '429': problem('Rate limited'),
+      },
+    },
+  });
+  const changeConflicts = problem(
+    'Not a completed inspection (`git_inspection_not_ready`), no capability (`git_inspection_unsupported`), no exact diff or no such change (`git_change_unsupported`), review changed (`git_change_review_changed`), untracked removal unconfirmed (`git_change_confirmation_required`), folder changed (`folder_grant_changed`) or write-back unavailable (`folder_write_unavailable`)',
+  );
+  const grants = problem('Wrong role, or no publish grant (`folder_write_grant_required`)');
+  const attemptPath = z.object({ attemptId: Uuid });
+  return {
+    [`${base}/lease`]: transport(z.object({ installationId: Uuid }), FileBatchLeaseRequest, {
+      '200': { description: 'An attempt leased for 60 seconds', ...json(GitIndexLease) },
+      '204': { description: 'No attempt for this installation within the wait' },
+    }),
+    [`${base}/{attemptId}/renew`]: transport(attempt, GitIndexRenew, {
+      '200': { description: 'Renewed', ...json(GitIndexRenewed) },
+    }),
+    [`${base}/{attemptId}/result`]: transport(attempt, GitIndexResult, {
+      '204': { description: 'Inspection or receipts recorded' },
+    }),
+    [`${base}/{attemptId}/fail`]: transport(attempt, GitIndexFailure, {
+      '204': { description: 'Failure recorded (a failed change needs reconciliation)' },
+    }),
+    '/v1/projects/{projectId}/folder-grants/{rootHandle}/git-inspections': {
+      post: op({
+        requestParams: {
+          path: z.object({ projectId: Uuid, rootHandle: Uuid }),
+          header: tenantHeader,
+        },
+        requestBody: json(GitInspectionCreate),
+        responses: {
+          '202': { description: "Queued on the folder's installation", ...json(GitIndexAttempt) },
+          ...errors,
+          '409': problem('The installation cannot inspect Git (`git_inspection_unsupported`)'),
+        },
+      }),
+    },
+    '/v1/git-index-attempts/{attemptId}': {
+      get: tenantGet({ attemptId: Uuid }, GitIndexAttempt),
+    },
+    '/v1/git-index-attempts/{attemptId}/mutation-preview': {
+      post: op({
+        requestParams: { path: attemptPath, header: tenantHeader },
+        requestBody: json(GitChangeRequest),
+        responses: {
+          '200': { description: 'The reviewed change', ...json(GitChangePreview) },
+          ...errors,
+          '403': grants,
+          '409': changeConflicts,
+        },
+      }),
+    },
+    '/v1/git-index-attempts/{attemptId}/mutations': {
+      post: op({
+        requestParams: {
+          path: attemptPath,
+          header: tenantHeader.extend({ 'idempotency-key': z.string().min(8).max(128) }),
+        },
+        requestBody: json(GitChangeConfirm),
+        responses: {
+          '200': { description: 'Replay of the same confirmation', ...json(GitIndexAttempt) },
+          '202': { description: "Queued on the folder's installation", ...json(GitIndexAttempt) },
+          ...errors,
+          '403': grants,
+          '409': changeConflicts,
+          '422': problem('Idempotency key reused with a different change'),
+        },
+      }),
+    },
+  };
+}
+
 function fileDuplicatePaths() {
   const base = '/v1/worker-pools/installations/{installationId}/file-duplicate-jobs';
   const scan = z.object({ installationId: Uuid, scanId: Uuid });
@@ -4811,6 +4923,7 @@ export function buildOpenApi(): OpenApiDocument {
       },
       ...fileBatchPaths(),
       ...fileDuplicatePaths(),
+      ...gitChangePaths(),
       ...teamMailPaths(),
       ...teamAssignmentPaths(),
       ...folderIntakePaths(),

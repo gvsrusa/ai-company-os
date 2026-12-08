@@ -34,6 +34,7 @@ import {
 import { api } from '@/server/api';
 import { must } from '@/server/data';
 import { FindDuplicates } from '../../duplicates';
+import { GitChanges } from '../../git-changes';
 import { copyFileAction } from '../../intake-actions';
 import { IntakePicker } from '../../intake-picker';
 
@@ -57,10 +58,19 @@ export default async function ProjectFolders({
   searchParams,
 }: {
   params: Promise<{ tenantId: string; companyId: string; projectId: string }>;
-  searchParams: Promise<{ q?: string; cursor?: string; scan?: string }>;
+  searchParams: Promise<{
+    q?: string;
+    cursor?: string;
+    scan?: string;
+    git?: string;
+    wt?: string;
+    change?: string;
+    act?: string;
+    sel?: string;
+  }>;
 }) {
   const { tenantId, companyId, projectId } = await params;
-  const { q, cursor, scan } = await searchParams;
+  const { q, cursor, scan, git, wt, change, act, sel } = await searchParams;
   const t = { tenantId };
   const query = new URLSearchParams();
   if (q) query.set('q', q);
@@ -261,6 +271,18 @@ export default async function ProjectFolders({
         roots={x.roots}
         scanId={scan}
         here={here}
+      />
+
+      <GitChanges
+        tenantId={tenantId}
+        companyId={companyId}
+        projectId={projectId}
+        roots={x.roots}
+        here={here}
+        inspectionId={git}
+        worktreeId={wt}
+        changeId={change}
+        keep={{ action: act, paths: sel ? sel.split('\n').filter(Boolean) : [] }}
       />
 
       {x.writePermitted && (

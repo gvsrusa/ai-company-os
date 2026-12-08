@@ -3,6 +3,7 @@
 pub mod actions;
 mod contract;
 pub mod file_duplicates;
+pub mod git_index;
 pub mod filesystem;
 pub mod folder_batches;
 pub mod folder_intake;
