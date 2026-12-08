@@ -38,6 +38,7 @@ export * from './session-history.js';
 export * from './session-turns.js';
 export * from './session-usage.js';
 export * from './session-command-decisions.js';
+export * from './session-media.js';
 export * from './session-mcp-selection.js';
 export * from './session-draft-queue.js';
 export * from './session-lineage.js';

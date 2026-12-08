@@ -10,6 +10,7 @@ import {
   Project,
   SESSION_TITLE_MAX,
   SessionMessagePage,
+  SessionMediaList,
   SessionMessageWindow,
   SessionSharing,
   SessionRecent,
@@ -43,6 +44,7 @@ import { TurnDecisionCards } from '../command-decisions/turn-decisions';
 import { SessionTools } from '../session-tools';
 import { DraftQueuePane } from '../draft-queue/draft-queue';
 import { LineageBanner, MessageLineage } from '../lineage/lineage';
+import { SessionMediaPane } from '../media/session-media';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
 export const metadata: Metadata = { title: 'Cowork session' };
@@ -83,7 +85,7 @@ export default async function CoworkSessionPage({
   // A session of another company opened under this company's URL is not found here.
   if (session.companyId !== companyId) notFound();
   const p$ = `/v1/projects/${encodeURIComponent(session.project.id)}`;
-  const [history, project, tasks, turnAids, turns, queue, lineage] = await Promise.all([
+  const [history, project, tasks, turnAids, turns, queue, lineage, media] = await Promise.all([
     // Cowork 14b: a search hit opens the window around its message, even far back in history.
     message && !older
       ? attempt(
@@ -113,6 +115,8 @@ export default async function CoworkSessionPage({
     api(DraftQueue, `${s$}/draft-queue`, t),
     // Cowork 14f: fork and @@ lineage; if it cannot be read, only its marks disappear.
     api(SessionLineage, `${s$}/lineage`, t),
+    // Cowork 14g: images and audio; if they cannot be read, only their section says so.
+    api(SessionMediaList, `${s$}/media`, t),
   ]);
   const cowork = `/t/${tenantId}/c/${companyId}/cowork`;
   const base = `${cowork}/sessions`;
@@ -402,6 +406,23 @@ export default async function CoworkSessionPage({
               />
             </Section>
           )}
+          {/* Cowork 14g (ADR-0245): consented images and audio for this session. */}
+          <Section id="media" title="Images and audio">
+            {media.ok ? (
+              <SessionMediaPane
+                key={`${me.id}:${session.id}`}
+                tenantId={tenantId}
+                companyId={companyId}
+                sessionId={session.id}
+                revision={session.revision}
+                initial={media.data}
+              />
+            ) : (
+              <p className="notice m-0" role="status">
+                Images and audio could not be read. Nothing changed; reload to try again.
+              </p>
+            )}
+          </Section>
           <Section id="write" title="Write">
             <SessionComposer
               // A different person (account switch) or session never inherits this one's text.

@@ -4,6 +4,7 @@ mod draft_queue;
 mod command_decisions;
 mod history;
 mod lineage;
+pub(crate) mod media;
 pub(crate) mod mcp_selection;
 mod records;
 pub(crate) mod turns;
@@ -18,4 +19,5 @@ pub fn router() -> axum::Router<crate::App> {
         .merge(draft_queue::router())
         .merge(command_decisions::router())
         .merge(lineage::router())
+        .merge(media::router())
 }
