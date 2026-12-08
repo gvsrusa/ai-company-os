@@ -67,6 +67,7 @@ describe('team mail contracts', () => {
       sender: {
         assignment: { key: 'schema', taskId: id(), title: 'Design the schema' },
         employee: { id: id(), name: 'Ada' },
+        runId: null,
         actingPrincipal: { type: 'user', id: id() },
         authority: { kind: 'membership', mandateId: null, membershipVersion: 1, status: 'current' },
       },

@@ -1,7 +1,8 @@
 # ADR-0230: Team messages, delegation and revisions
 
-- **Status:** Accepted (17a: human-steward mail with artifact and run-file references; agent
-  senders and private-pin attachments not yet offered)
+- **Status:** Accepted (17a: human-steward mail with artifact and run-file references; 17b
+  addendum: run-authenticated agent senders, bounded child delegations, staged results and an
+  independent aggregate review; private-pin attachments not yet offered)
 - **Date:** 2026-12-08
 - **Owner:** database (0215), api (`team_mail`), contracts (`team-mail.ts`), web (objective Team ›
   Mail)
@@ -64,8 +65,80 @@ that was sent, and losing access must stop the bytes without rewriting history.
 
 - Two assignments held by one employee keep separate mailboxes; a sibling's steward sees nothing.
 - Changing a task's reviewer or revoking/expiring a mandate moves mail access immediately.
-- **Not yet offered:** agent senders resolved from a run's authenticated execution context (no
-  run-authenticated API path or tool exists yet; 17b wires it with child reservations), and
-  private-pin attachments. Starting child work stays a separately admitted action (17b).
+- **Not yet offered:** private-pin attachments. Agent senders arrived with 17b (addendum below);
+  starting child work stays a separately admitted action.
 - 17b/17c extend this ADR for delegation, staged revisions and seats; 14f may consume the
   recipient identity.
+
+## Addendum: 17b — bounded child delegation and independent review (migration 0224)
+
+**Source:** docs/design/cowork/BATCH5.md §17b and the 17a agent-sender follow-up.
+
+### Agent senders (17a follow-up)
+
+- `POST /v1/agent-runs/{runId}/team-mail` authenticates the hosted worker's signed run envelope
+  (as for brokered calls). The sender assignment, plan, employee, acting sponsor and mandate are
+  resolved from the run; `senderKey`, `draftId`, `actingUserId` and `senderRunId` in the body are
+  refused (400). The run must pass `run_effect_fence`, be its assignment's current implementing
+  (non-review) run, and work under an active mandate whose sponsor is still an active owner,
+  admin or member. Recipient and source-disclosure checks are the same as for a person.
+- `team_mail_envelopes.sender_run_id` records the run (exposed as `sender.runId`); such rows
+  have authority `mandate`, acting user = sponsor, and only the service principal inserts them
+  (re-checked by `team_mail_envelope_check`). Delivery and acknowledgement confer no authority to
+  start, bind or admit a child.
+
+### Delegations
+
+- `team_assignments`: a leader assignment of an applied plan delegates to another assignment of
+  the same plan under the leader task's **active mandate** (the parent authority). Terms (child,
+  scope summary and up to 20 permitted paths, cap, expiry, client request id + digest) are
+  immutable; the cap must fit the parent envelope (`budget − review share`) and the expiry the
+  mandate's. A steward of the leader, or the leader's run (envelope-authenticated,
+  `POST /v1/agent-runs/{runId}/team-assignments`), proposes; replays return the original and a
+  reused key with different terms is `team_assignment_key_reused`.
+- Only the mandate sponsor or an owner/admin reviews (approve/reject) and, as a **separate
+  decision**, admits. Admission locks the parent (advisory lock on the mandate, then the mandate
+  row, then the delegation), requires the parent active and the child open with an employee, and
+  reserves the cap only when `envelope − parent spend − Σ child charges ≥ cap`
+  (`team_assignment_headroom_exhausted` otherwise). Every transition bumps `generation`
+  (`If-Match`); a re-delivered admission of an admitted delegation replays (200).
+- A child steward binds exactly one non-review run of the child task started after admission
+  (`child-run`). Descendant spend is counted once: bound child runs are excluded from the
+  parent's own spend and charged to their delegation as `max(reserved, used)` while admitted,
+  then `settled + ambiguous` after settlement.
+- `team_assignment_fence(tenant, run)` (SECURITY DEFINER) is called from the redefined
+  `run_effect_fence`: a bound child run whose delegation is ended, expired or whose parent
+  mandate is no longer active is refused (`run_effect_refused: team_assignment_inactive`), so
+  removal, parent stop, expiry and revocation fence new effects immediately.
+- Outcomes keep timeout, failure and removal distinct: awaiting_review / awaiting_admission /
+  awaiting_run / running / **timeout** (no run event for 600 s) / succeeded / **failed** /
+  **removed** / parent_stopped / expired / rejected. Reconciliation (sponsor or owner/admin)
+  ends descendants of a stopped, expired or finished parent and settles each admitted one:
+  settled model spend, plus held or unknown-outcome charges kept as **ambiguous**
+  (`reconciliation_required`) rather than released.
+
+### Results and review
+
+- `team_assignment_results` (insert-only): a child steward stages a successor of a shared file
+  from the bound run's verified artifact against an exact base digest (null = new file), inside
+  the permitted paths. Two results for one path and base conflict; the sponsor or an owner/admin
+  records an immutable resolution choosing one.
+- Reading result bytes (`/v1/team-assignment-results/{id}/content`, task.write scope) verifies
+  the digest and records that the viewer opened it.
+- `team_assignment_reviews` (insert-only) records the aggregate decision for a leader: a
+  reviewer who is an owner/admin/member and **not** the author (sponsor), a leader steward, a
+  proposer or a submitter (self-review is refused, `team_assignment_review_ineligible`). Each
+  selected result must be intact and opened by the reviewer (`team_assignment_result_unopened`);
+  conflicting results must be resolved and the chosen one selected. The selection (result ids,
+  pinned digests), per-criterion verdicts against the leader's acceptance criteria, resolved
+  conflicts and a selection digest are stored immutably. Accepting requires every criterion met.
+
+### Consequences of the addendum
+
+- `run_effect_fence` is a shared function: 0224 copies the 0185 body and adds one `PERFORM`.
+  Integrators touching the fence must keep it.
+- Descendant stop propagation is explicit (reconciliation), not a background job; ambiguous
+  charges stay counted against the parent until settled out of band.
+- The web objective Team › Delegation leaf shows leaders, proposals, review, the remaining
+  parent bound, per-delegation status and last heartbeat, staged-file conflicts and the
+  independent review form, which lists each pinned result to open before deciding.

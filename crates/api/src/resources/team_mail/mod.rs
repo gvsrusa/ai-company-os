@@ -26,6 +26,7 @@ pub fn router() -> Router<App> {
             "/v1/objectives/{objective_id}/team-mail",
             get(read::mailbox).post(send::send),
         )
+        .route("/v1/agent-runs/{run_id}/team-mail", post(send::send_as_run))
         .route("/v1/team-mail/{message_id}", get(read::detail))
         .route(
             "/v1/team-mail/{message_id}/acknowledgement",
@@ -223,7 +224,7 @@ const MESSAGES: &str = concat!(
        e.recipient_agent_id::text, ra.name AS recipient_agent_name,
        e.recipient_run_id::text, e.recipient_mandate_id::text,
        e.acting_user_id::text, e.acting_membership_version, e.authority_kind, e.authority_mandate_id::text,
-       e.client_message_id, e.request_digest, e.body, e.related_approval_id::text, "#,
+       e.client_message_id, e.request_digest, e.body, e.related_approval_id::text, e.sender_run_id::text, "#,
     iso!("e.created_at"),
     r#" AS sent_at, d.sequence, d.state AS delivery_state, d.undelivered_reason, "#,
     iso!("d.delivered_at"),
@@ -340,6 +341,7 @@ async fn messages(
                     "assignment": {"key": r.try_get::<&str,_>("sender_key")?, "taskId": r.try_get::<&str,_>("sender_task_id")?,
                         "title": r.try_get::<Option<&str>,_>("sender_title")?},
                     "employee": employee("sender_agent_id", "sender_agent_name")?,
+                    "runId": r.try_get::<Option<&str>,_>("sender_run_id")?,
                     "actingPrincipal": {"type": "user", "id": r.try_get::<&str,_>("acting_user_id")?},
                     "authority": {
                         "kind": r.try_get::<&str,_>("authority_kind")?,
