@@ -78,6 +78,11 @@ import {
 import { ChangeReviewCreate, ChangeReviewResult, ChangesPage, ChangesQuery } from './changes.js';
 import { CoworkRosterPage, CoworkRosterQuery } from './cowork-roster.js';
 import { EmployeeMcpGrantUpdate, EmployeeMcpGrantView } from './employee-mcp-grants.js';
+import {
+  ModelRouteVerificationList,
+  ModelRouteVerificationRequest,
+  ModelRouteVerificationResult,
+} from './model-route-verification.js';
 import { CoworkWorkPage, CoworkWorkQuery } from './cowork-work.js';
 import {
   RunAbandonmentReview,
@@ -597,6 +602,9 @@ export const API_ROUTES = [
   ['get', '/v1/companies/:companyId/model-endpoints'],
   ['get', '/v1/model-endpoints/:endpointId'],
   ['patch', '/v1/model-endpoints/:endpointId'],
+  // Cowork 07a: verify a configured model route (metadata only) and read its receipts.
+  ['post', '/v1/companies/:companyId/model-route-verifications'],
+  ['get', '/v1/companies/:companyId/model-route-verifications'],
   ['post', '/v1/companies/:companyId/worker-pools'],
   ['get', '/v1/companies/:companyId/worker-pools'],
   ['get', '/v1/worker-pools/:poolId'],
@@ -1791,6 +1799,14 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/model-endpoints/{endpointId}': {
         get: tenantGet({ endpointId: Uuid }, ModelEndpoint),
         patch: tenantPatch({ endpointId: Uuid }, ModelEndpointUpdate, ModelEndpoint),
+      },
+      '/v1/companies/{companyId}/model-route-verifications': {
+        post: tenantPost(
+          { companyId: Uuid },
+          ModelRouteVerificationRequest,
+          ModelRouteVerificationResult,
+        ),
+        get: tenantGet({ companyId: Uuid }, ModelRouteVerificationList),
       },
       '/v1/companies/{companyId}/worker-pools': {
         post: tenantCreate({ companyId: Uuid }, WorkerPoolCreate, WorkerPoolIssued),

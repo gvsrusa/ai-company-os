@@ -60,3 +60,4 @@ export * from './knowledge-quarantine.js';
 export * from './device-appearance.js';
 export * from './cowork-roster.js';
 export * from './employee-mcp-grants.js';
+export * from './model-route-verification.js';
