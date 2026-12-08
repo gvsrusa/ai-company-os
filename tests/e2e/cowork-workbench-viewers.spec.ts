@@ -254,7 +254,11 @@ test('Workbench viewers: math, Mermaid and a reviewed HTML excerpt to a chat', a
     // The HTML excerpt: visible text only, keyboard selection, review, cancel, attach once.
     await page.goto(`${here}?crit=0&ev=${htmlEv}#criterion-reader`);
     await bench.getByRole('button', { name: /^Pin “/ }).click();
+    // Pinning is a server round trip: wait for the new tab before choosing it, or the click lands
+    // on the notes tab (then last) and its layout write reverts the pin's choice.
+    await expect(bench.getByRole('tab')).toHaveCount(2);
     await bench.getByRole('tab').last().click();
+    await expect(bench.getByRole('tab').last()).toHaveAttribute('aria-selected', 'true');
     await viewer.getByRole('button', { name: 'Read visible text' }).click();
     const list = viewer.getByRole('listbox', { name: 'HTML text blocks' });
     await expect(list.getByRole('option')).toHaveCount(3);

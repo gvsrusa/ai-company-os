@@ -587,7 +587,9 @@ export default async function TeamSeats({
               )}
               {selected && <SeatDetail s={selected} ctx={ctx} />}
               {p.view === 'parallel' && shown.length > 0 && (
-                <ul className="inbox m-0 list-none p-0" aria-label="Seats">
+                // Not `.inbox`: inside a pane split that hides every row but the open one from
+                // 1280 px, which would empty the seat list and board columns on desktop.
+                <ul className="m-0 list-none p-0" aria-label="Seats">
                   {shown.map((s) => (
                     <SeatRow key={s.id} s={s} ctx={ctx} />
                   ))}
@@ -602,7 +604,7 @@ export default async function TeamSeats({
                         <h3 className="list-group-head m-0">
                           {c.name} <span className="tabular-nums">{c.seats.length}</span>
                         </h3>
-                        <ul className="inbox m-0 list-none p-0">
+                        <ul className="m-0 list-none p-0">
                           {c.seats.map((s) => (
                             <SeatRow key={s.id} s={s} ctx={ctx} />
                           ))}

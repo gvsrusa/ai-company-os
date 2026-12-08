@@ -130,21 +130,23 @@ export function DraftQueuePane({
         ? { command: { name: 'run' as const, taskId: task, agentId: agent } }
         : {}),
     };
+    const submitted = text;
     const ok = await act(
       'Added to your queue.',
       () => addDraftAction(tenantId, companyId, sessionId, body),
-      (r) =>
+      (r) => {
         setQueue((q) => ({
           ...q,
           revision: r.queueRevision,
           items: q.items.some((d) => d.id === r.draft.id) ? q.items : [...q.items, r.draft],
-        })),
+        }));
+        // Clear in the same commit that shows the new draft, and only if the box still holds
+        // what was sent: text typed while the add was in flight is never discarded.
+        setText((t) => (t === submitted ? '' : t));
+        setSendId(crypto.randomUUID());
+      },
     );
-    if (ok) {
-      setText('');
-      setSendId(crypto.randomUUID());
-      area.current?.focus();
-    }
+    if (ok) area.current?.focus();
   }
 
   async function move(d: QueuedDraft, delta: number, button: 'up' | 'down') {
