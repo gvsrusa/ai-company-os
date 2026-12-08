@@ -61,7 +61,7 @@ test('Cowork alerts: off by default, save one class, ended delivery link', async
 
   await signIn(page);
   await page.goto(`/t/${tenant}/notifications/${sub}`);
-  const section = page.locator('#cowork-h').locator('..');
+  const section = page.getByRole('region', { name: 'Cowork alerts on this browser' });
   const turn = page.getByRole('checkbox', { name: /Turn complete/ });
   await expect(turn).not.toBeChecked();
   await expect(page.getByRole('checkbox', { name: /Needs your input/ })).not.toBeChecked();

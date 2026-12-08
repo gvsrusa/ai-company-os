@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createECDH, randomBytes } from 'node:crypto';
 import { defineConfig, devices } from '@playwright/test';
 import { apiOrigin, appOrigin, serverEnv } from './tests/e2e/origins.js';
 
@@ -29,7 +29,20 @@ const serviceEnv = {
     SECRET_STORE_MASTER_KEY_REF: 'env:E2E_SECRET_STORE_MASTER_KEY',
     E2E_SECRET_STORE_MASTER_KEY: randomBytes(32).toString('base64'),
   }),
+  // Browser push (ADR-0058/0247): a throwaway VAPID pair for this run so the Cowork alert journey
+  // can register a browser; the sender stays off, so nothing is sent to a push service.
+  ...unlessConfigured(vapidPair()),
 };
+
+function vapidPair() {
+  const e = createECDH('prime256v1');
+  e.generateKeys();
+  return {
+    VAPID_PUBLIC_KEY: e.getPublicKey('base64url'),
+    VAPID_PRIVATE_KEY: e.getPrivateKey('base64url'),
+    VAPID_SUBJECT: 'mailto:ops@example.test',
+  };
+}
 
 /**
  * Browser acceptance (SAD §19.3). Runs against the real local stack: Keycloak + Postgres
