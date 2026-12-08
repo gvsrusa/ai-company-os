@@ -5,7 +5,7 @@
 //! it returned, numbered as the run was told to cite them. The run's answer is returned beside
 //! them with the citation numbers it used. Snippet text is withheld once its retention passes.
 //! Isolated page inspection is not qualified on any renderer, so it is reported as unavailable.
-mod read;
+pub(in crate::resources) mod read;
 use super::*;
 use axum::{Router, routing::get};
 

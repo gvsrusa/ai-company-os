@@ -1,4 +1,5 @@
 //! Chromium screenshot and accessibility evidence for design concepts and implementation reviews.
+pub mod browser;
 mod driver;
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};

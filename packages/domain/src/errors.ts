@@ -24,6 +24,9 @@ export const ERROR_CODES = {
   /** ADR-0230: only a steward of the addressed assignment reads, acknowledges or opens its
    * mail. Listed before forbidden. */
   team_mail_recipient_required: 403,
+  /** ADR-0227 (13b): the address is outside the browser session's approved destinations, or is
+   * not a public http(s) address. Nothing was sent. Listed before forbidden. */
+  browser_destination_denied: 403,
   forbidden: 403,
   not_found: 404,
   /** A gated action has no approved request yet (ADR-0033). Listed before conflict so that a
@@ -316,6 +319,14 @@ export const ERROR_CODES = {
   team_mail_attachment_revoked: 409,
   /** ADR-0230: the attachment's bytes are no longer available as they were sent. */
   team_mail_attachment_inaccessible: 409,
+  /** ADR-0227 (13b): this deployment runs no isolated browser; the citation opens externally. */
+  browser_isolation_unavailable: 409,
+  /** ADR-0227 (13b): the browser session's state does not accept the action. */
+  browser_session_inactive: 409,
+  /** ADR-0227 (13b): the employee holds control of the session; take it back first. */
+  browser_control_required: 409,
+  /** ADR-0227 (13b): the session reached its navigation limit. */
+  browser_navigation_limit: 409,
   conflict: 409,
   /** ADR-0168: the review a form was opened in is no longer the one the task is in (it ended,
    * or a later review began, even with the same reviewer); nothing was recorded. Listed before

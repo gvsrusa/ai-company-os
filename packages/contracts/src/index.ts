@@ -68,6 +68,7 @@ export * from './model-capabilities.js';
 export * from './model-key-groups.js';
 export * from './team-board.js';
 export * from './team-mail.js';
+export * from './browser-sessions.js';
 export * from './role-hire.js';
 export * from './cli-inventory.js';
 export * from './folder-grants.js';

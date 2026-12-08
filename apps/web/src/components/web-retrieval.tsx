@@ -1,8 +1,18 @@
+import Link from 'next/link';
 import type { z } from 'zod';
-import { RunWebRetrievals, type WebRetrieval, type WebRetrievalOutcome } from '@aicos/contracts';
+import {
+  RunBrowserSessions,
+  RunWebRetrievals,
+  type BrowserSession,
+  type WebRetrieval,
+  type WebRetrievalOutcome,
+} from '@aicos/contracts';
 import { when } from '@/components/chrome';
 import { Mono, Section, StatusBadge } from '@/components/bits';
+import { ActionForm } from '@/components/action-form';
 import { api } from '@/server/api';
+import { openBrowserSessionAction } from '@/app/t/[tenantId]/run/[runId]/browser/actions';
+import { STATE_TEXT, STATE_TONE } from '@/app/t/[tenantId]/run/[runId]/browser/model';
 
 type Retrieval = z.infer<typeof WebRetrieval>;
 type Outcome = z.infer<typeof WebRetrievalOutcome>;
@@ -44,7 +54,19 @@ function badge(r: Retrieval) {
   );
 }
 
-function Retrieval({ r }: { r: Retrieval }) {
+/** ADR-0227 addendum: how this run's citations may be opened by this person. */
+interface Opening {
+  tenantId: string;
+  runId: string;
+  /** The deployment runs an isolated browser worker (none is qualified yet). */
+  isolated: boolean;
+  /** The person may open sessions (an auditor reads only). */
+  canOpen: boolean;
+  /** The person's own sessions, newest first. */
+  sessions: BrowserSession[];
+}
+
+function Retrieval({ r, open }: { r: Retrieval; open: Opening | null }) {
   const outcome = r.outcome ? OUTCOME[r.outcome] : 'In progress, or its result was not recorded';
   const cap = r.bounds?.maxResults;
   return (
@@ -133,8 +155,12 @@ function Retrieval({ r }: { r: Retrieval }) {
                   )}
                 </span>
                 <span className="text-[13px] text-muted-foreground">
-                  External link · search snippet, page not opened
+                  {linkable(c.url) ? 'Open externally' : 'Not a web address'} · search snippet, page
+                  not opened by the run
                 </span>
+                {open && linkable(c.url) && r.state === 'succeeded' && (
+                  <CitationSessions r={r} cref={c.ref} open={open} />
+                )}
                 {c.excerpt === null ? (
                   <span className="text-[13px] text-muted-foreground">
                     Snippet withheld: its retention period has passed.
@@ -151,6 +177,41 @@ function Retrieval({ r }: { r: Retrieval }) {
   );
 }
 
+/** The person's sessions for one citation, and the isolated-open action when eligible. */
+function CitationSessions({ r, cref, open }: { r: Retrieval; cref: number; open: Opening }) {
+  const mine = open.sessions.filter(
+    (s) => s.source.toolSeq === r.toolSeq && s.source.citationRef === cref,
+  );
+  const live = mine.find((s) => ['requested', 'active', 'stopping'].includes(s.state));
+  return (
+    <span className="flex flex-col gap-1 text-[13px]">
+      {mine.map((s) => (
+        <span key={s.id} className="flex flex-wrap items-center gap-x-2">
+          <StatusBadge status={STATE_TONE[s.state]} text={STATE_TEXT[s.state]} />
+          <Link href={`/t/${open.tenantId}/run/${open.runId}/browser/${s.id}`}>
+            Isolated session{' '}
+            <span className="tabular-nums text-muted-foreground">({when(s.createdAt)})</span>
+          </Link>
+          <span className="text-muted-foreground">
+            {s.control.holder === 'agent' ? 'employee in control' : 'you control it'}
+          </span>
+        </span>
+      ))}
+      {open.isolated && open.canOpen && !live && (
+        <ActionForm
+          id={`isolated-${r.toolSeq}-${cref}`}
+          action={openBrowserSessionAction.bind(null, open.tenantId, open.runId, r.toolSeq, cref)}
+          fields={[]}
+          submit="Open in isolated browser"
+          pending="Opening…"
+          secondary
+          compact
+        />
+      )}
+    </span>
+  );
+}
+
 /**
  * ADR-0227 (Cowork 13): "Web sources" in the run inspector: every web_search call of the run
  * with its connector, query, cap, actual disposition and individually inspectable sources, the
@@ -161,11 +222,14 @@ export async function WebRetrievalSection({
   tenantId,
   runId,
   granted,
+  canOpen,
 }: {
   tenantId: string;
   runId: string;
   /** The run was granted web_search. */
   granted: boolean;
+  /** The viewer may open isolated browser sessions (not an auditor). */
+  canOpen?: boolean;
 }) {
   const res = await api(
     RunWebRetrievals,
@@ -180,6 +244,20 @@ export async function WebRetrievalSection({
     ) : null;
   const d = res.data;
   if (!granted && d.items.length === 0) return null;
+  const sessions = await api(
+    RunBrowserSessions,
+    `/v1/agent-runs/${encodeURIComponent(runId)}/browser-sessions`,
+    { tenantId },
+  );
+  const open: Opening | null = sessions.ok
+    ? {
+        tenantId,
+        runId,
+        isolated: sessions.data.isolation.available,
+        canOpen: canOpen ?? false,
+        sessions: sessions.data.items,
+      }
+    : null;
   const known = new Set(d.items.flatMap((i) => i.citations.map((c) => c.ref)));
   return (
     <Section
@@ -222,13 +300,17 @@ export async function WebRetrievalSection({
           )}
           <ul className="m-0 mt-3 list-none p-0">
             {d.items.map((r) => (
-              <Retrieval key={r.toolSeq} r={r} />
+              <Retrieval key={r.toolSeq} r={r} open={open} />
             ))}
           </ul>
         </>
       )}
       <p className="m-0 border-t px-4 py-2.5 text-[13px] text-muted-foreground">
-        Isolated page inspection: unavailable. {d.inspection.reason}
+        {sessions.ok && sessions.data.isolation.available
+          ? `Isolated browser: enabled, not qualified. ${sessions.data.isolation.reason}`
+          : `Isolated page inspection: unavailable. ${
+              sessions.ok ? sessions.data.isolation.reason : d.inspection.reason
+            }`}
       </p>
     </Section>
   );
