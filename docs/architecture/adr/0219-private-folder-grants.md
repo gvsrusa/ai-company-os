@@ -89,7 +89,7 @@ Migration `0211_folder_intake`. Extends this decision and ADR-0226; nothing abov
 5. **Save and copy are reviewed batches.** Save to project folder stages the pinned files as
    `import` operations of a separate ADR-0226 batch on the same root, gated on a stage grant,
    `batch-ops-v2` and write-back; publication follows ADR-0226 unchanged. `copy` copies one file
-   within a root or from another root of the *same* installation (with a current read grant on the
+   within a root or from another root of the _same_ installation (with a current read grant on the
    source; `folder_transfer_boundary` otherwise) and never removes its source. The canonical
    manifest adds `intake <item>` / `from <handle> <generation>` lines for these kinds only, so v1
    digests are unchanged; an attempt stops reaching the machine when a source grant or generation

@@ -58,7 +58,13 @@ export interface TelegramWorld {
   message: (
     from: TgUser,
     text: string,
-    opts?: { chatId?: number; chatType?: string; date?: number; updateId?: number; isBot?: boolean },
+    opts?: {
+      chatId?: number;
+      chatType?: string;
+      date?: number;
+      updateId?: number;
+      isBot?: boolean;
+    },
   ) => Record<string, unknown>;
   /** POST one update to the webhook with the given secret (default: the right one). */
   deliver: (

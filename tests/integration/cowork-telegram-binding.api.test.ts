@@ -89,11 +89,19 @@ describe('Cowork 20 Telegram binding: bind, status, draft', () => {
       (await w.dave.get(`/v1/channel-challenges/${c.id}`, w.h).expect(200)).body,
     );
     expect(read.state).toBe('claimed');
-    expect(read.claimed).toMatchObject({ externalUserId: ann.id, chatId: ann.id, display: '@ann_tg' });
+    expect(read.claimed).toMatchObject({
+      externalUserId: ann.id,
+      chatId: ann.id,
+      display: '@ann_tg',
+    });
     expect((await w.setup(w.dave)).bindings).toEqual([]);
 
     const bound = await w.dave
-      .post(`/v1/channel-challenges/${c.id}/confirm`, { externalUserId: ann.id, chatId: ann.id }, w.h)
+      .post(
+        `/v1/channel-challenges/${c.id}/confirm`,
+        { externalUserId: ann.id, chatId: ann.id },
+        w.h,
+      )
       .expect(201);
     expect(bound.body).toMatchObject({
       status: 'active',
@@ -250,13 +258,18 @@ describe('Cowork 20 web sign-in handoff', () => {
     const handoff = ChannelHandoff.parse(
       (
         await w.dave
-          .post(`/v1/companies/${w.p.company}/channels/handoffs`, { returnPath: `/t/${w.tenant}` }, w.h)
+          .post(
+            `/v1/companies/${w.p.company}/channels/handoffs`,
+            { returnPath: `/t/${w.tenant}` },
+            w.h,
+          )
           .expect(201)
       ).body,
     );
-    await w.q(`UPDATE channel_web_handoffs SET expires_at=now() - interval '1 second' WHERE id=$1`, [
-      handoff.id,
-    ]);
+    await w.q(
+      `UPDATE channel_web_handoffs SET expires_at=now() - interval '1 second' WHERE id=$1`,
+      [handoff.id],
+    );
     const r = await w.dave
       .post('/v1/channel-handoffs/redeem', { nonce: handoff.nonce }, w.h)
       .expect(409);

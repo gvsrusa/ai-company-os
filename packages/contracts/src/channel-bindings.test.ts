@@ -51,9 +51,9 @@ describe('Cowork 20 channel binding contracts', () => {
       ChannelChallengeCreate.safeParse({ projectId: id, commands: ['status', 'status'] }).success,
     ).toBe(false);
     expect(ChannelChallengeCreate.safeParse({ projectId: id, commands: [] }).success).toBe(false);
-    expect(
-      ChannelChallengeCreate.safeParse({ projectId: id, commands: ['approve'] }).success,
-    ).toBe(false);
+    expect(ChannelChallengeCreate.safeParse({ projectId: id, commands: ['approve'] }).success).toBe(
+      false,
+    );
   });
 
   it('confirmation echoes the claimed identity and nothing else', () => {

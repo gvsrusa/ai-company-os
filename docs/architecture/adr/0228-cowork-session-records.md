@@ -75,7 +75,7 @@ Source: `docs/design/cowork/BATCH4.md` §14b. Migration **0214** (`0214_session_
 1. **Sharing is explicit.** `cowork_session_participants` lists people added besides the owner,
    with `can_manage`. Company or project membership alone never exposes a session; existing
    sessions have no participant rows, so they stay owner-only. `auth.cowork_session_role(tenant,
-   session)` (plpgsql, `SECURITY DEFINER`, narrow `aicos_owner` read policies) returns
+session)` (plpgsql, `SECURITY DEFINER`, narrow `aicos_owner` read policies) returns
    `owner | manager | participant | NULL` and is the single visibility test: RLS on sessions,
    messages, references and deletion markers uses it, so search, snippets, counts and paging
    only ever see visible, unmarked sessions. Drafts stay owner-only (per person).

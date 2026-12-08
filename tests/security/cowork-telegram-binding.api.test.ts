@@ -1,10 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import {
-  ChannelBindingDisconnected,
-  ChannelHandoff,
-  TelegramChannelSetup,
-} from '@aicos/contracts';
+import { ChannelBindingDisconnected, ChannelHandoff, TelegramChannelSetup } from '@aicos/contracts';
 import { createTenant } from '../support/api.js';
 import { startRustApi } from '../support/native-api.js';
 import {
@@ -63,9 +59,7 @@ describe('Cowork 20 webhook authentication', () => {
     });
     try {
       const alice = await live.as('alice@alpha.test');
-      const view = TelegramChannelSetup.parse(
-        (await alice.get(w.base, w.h).expect(200)).body,
-      );
+      const view = TelegramChannelSetup.parse((await alice.get(w.base, w.h).expect(200)).body);
       expect(view.adapter.available).toBe(false);
       // Re-saving there leaves the bot unverified with the reason, and no request leaves.
       const saved = TelegramChannelSetup.parse(
@@ -128,11 +122,17 @@ describe('Cowork 20 challenges and identity', () => {
     await w.alice.get(`/v1/channel-challenges/${c.id}`, w.h).expect(404);
     // The person confirms only the identity that claimed it.
     const wrong = await w.dave
-      .post(`/v1/channel-challenges/${c.id}/confirm`, { externalUserId: mallory.id, chatId: mallory.id }, w.h)
+      .post(
+        `/v1/channel-challenges/${c.id}/confirm`,
+        { externalUserId: mallory.id, chatId: mallory.id },
+        w.h,
+      )
       .expect(409);
     expect(wrong.body.code).toBe('channel_identity_mismatch');
     await w.dave.post(`/v1/channel-challenges/${c.id}/confirm`, confirm, w.h).expect(201);
-    const again = await w.dave.post(`/v1/channel-challenges/${c.id}/confirm`, confirm, w.h).expect(409);
+    const again = await w.dave
+      .post(`/v1/channel-challenges/${c.id}/confirm`, confirm, w.h)
+      .expect(409);
     expect(again.body.code).toBe('channel_challenge_closed');
     const after = await w.deliver(w.message(mallory, c.startCommand)).expect(200);
     expect(after.body.disposition).toBe('challenge_invalid');
@@ -220,7 +220,9 @@ describe('Cowork 20 roles, tenants and scopes', () => {
   it('refuses unauthenticated callers', async () => {
     await w.api.anon.get(w.base, w.h).expect(401);
     await w.api.anon.post(`${w.base}/challenges`, {}, w.h).expect(401);
-    await w.api.anon.post('/v1/channel-handoffs/redeem', { nonce: 'x'.repeat(43) }, w.h).expect(401);
+    await w.api.anon
+      .post('/v1/channel-handoffs/redeem', { nonce: 'x'.repeat(43) }, w.h)
+      .expect(401);
   });
 
   it('an auditor reads the setup but cannot configure, bind or retry', async () => {
@@ -264,7 +266,11 @@ describe('Cowork 20 roles, tenants and scopes', () => {
     await w.alice
       .put(
         `/v1/companies/${second}/channels/telegram`,
-        { tokenRef: 'env:TG_STANDIN_OTHER', webhookSecretRef: 'env:TG_STANDIN_WEBHOOK', expectedVersion: 0 },
+        {
+          tokenRef: 'env:TG_STANDIN_OTHER',
+          webhookSecretRef: 'env:TG_STANDIN_WEBHOOK',
+          expectedVersion: 0,
+        },
         w.h,
       )
       .expect(200);
@@ -282,7 +288,11 @@ describe('Cowork 20 roles, tenants and scopes', () => {
     const h = ChannelHandoff.parse(
       (
         await w.dave
-          .post(`/v1/companies/${w.p.company}/channels/handoffs`, { returnPath: `/t/${w.tenant}` }, w.h)
+          .post(
+            `/v1/companies/${w.p.company}/channels/handoffs`,
+            { returnPath: `/t/${w.tenant}` },
+            w.h,
+          )
           .expect(201)
       ).body,
     );
@@ -371,9 +381,10 @@ describe('Cowork 20 membership loss and disconnect during delivery', () => {
     expect(row).toEqual({ state: 'sending', in_flight_at_disconnect: true });
     // A claimed send is never fenced or re-queued without a provider reason.
     await expect(
-      w.q(`UPDATE channel_outbound_attempts SET state='fenced' WHERE binding_id=$1 AND state='sending'`, [
-        binding.id,
-      ]),
+      w.q(
+        `UPDATE channel_outbound_attempts SET state='fenced' WHERE binding_id=$1 AND state='sending'`,
+        [binding.id],
+      ),
     ).rejects.toThrow(/outcome is recorded/);
     const again = await w.dave
       .post(`/v1/channel-bindings/${binding.id}/disconnect`, { expectedRevision: 2 }, w.h)
