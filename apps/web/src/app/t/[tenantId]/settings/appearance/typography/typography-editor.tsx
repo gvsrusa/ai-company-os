@@ -131,10 +131,13 @@ export function TypographyEditor({ personKey }: { personKey: string }) {
   // (Re-applying on every unmount is harmless when nothing temporary was shown.)
   useEffect(() => () => void window.dispatchEvent(new Event(APPEARANCE_EVENT)), []);
 
+  // Errors take focus so the remedy is read; confirmations are announced politely in place.
+  // Focus after commit: the notice element only exists once React renders it.
+  useEffect(() => {
+    if (notice?.tone === 'error') noticeRef.current?.focus();
+  }, [notice]);
   const announce = (n: Notice) => {
     setNotice(n);
-    // Errors take focus so the remedy is read; confirmations are announced politely in place.
-    if (n.tone === 'error') queueMicrotask(() => noticeRef.current?.focus());
   };
 
   const settle = (result: WriteResult, okText: string) => {

@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Building2 } from 'lucide-react';
 import {
   DEFAULT_LAYOUT,
@@ -133,10 +133,13 @@ export function AppearanceEditor({ personKey, sample }: { personKey: string; sam
   const noticeRef = useRef<HTMLDivElement>(null);
   const reread = () => window.dispatchEvent(new Event(APPEARANCE_EVENT));
 
+  // Errors take focus so the remedy is read; confirmations are announced politely in place.
+  // Focus after commit: the notice element only exists once React renders it.
+  useEffect(() => {
+    if (notice?.tone === 'error') noticeRef.current?.focus();
+  }, [notice]);
   const announce = (n: Notice) => {
     setNotice(n);
-    // Errors take focus so the remedy is read; confirmations are announced politely in place.
-    if (n.tone === 'error') queueMicrotask(() => noticeRef.current?.focus());
   };
 
   /** After a write: re-apply in this tab and move the sidebar only if its choice changed. */

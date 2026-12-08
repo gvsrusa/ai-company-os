@@ -1,6 +1,6 @@
 'use client';
 import Link from 'next/link';
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { declareIntakeAction } from './intake-actions';
 
@@ -41,10 +41,13 @@ export function IntakePicker({
   const errorRef = useRef<HTMLParagraphElement>(null);
   const key = useRef(crypto.randomUUID());
 
+  // Focus after commit: the error element only exists once React renders it.
+  useEffect(() => {
+    if (error) errorRef.current?.focus();
+  }, [error]);
   const fail = (message: string) => {
     setError(message);
     setBusy(false);
-    queueMicrotask(() => errorRef.current?.focus());
   };
 
   async function submit(e: React.FormEvent<HTMLFormElement>) {
