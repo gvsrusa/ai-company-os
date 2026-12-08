@@ -1,7 +1,7 @@
 'use client';
 import type { FileDuplicateCleanupPreview, FileDuplicateGroup } from '@aicos/contracts';
 import Link from 'next/link';
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { confirmCleanupAction, previewCleanupAction } from './duplicate-actions';
 
@@ -50,6 +50,13 @@ export function DuplicateGroupReview({
   const [staged, setStaged] = useState<
     { batchId: string; label: string; operationCount: number }[]
   >([]);
+  // Focus moves only after React commits the element it targets: a state update made after an
+  // awaited server action renders later than a microtask, so the ref would still be empty.
+  const [focusTo, setFocusTo] = useState<{ el: 'message' | 'heading' } | null>(null);
+  useEffect(() => {
+    if (!focusTo) return;
+    (focusTo.el === 'message' ? messageRef : headingRef).current?.focus();
+  }, [focusTo]);
   const kept = group.members.find((m) => key(m) === survivor) ?? group.members[0];
   if (!kept) return null;
   const editable = group.cleanup === 'available' && staged.length === 0;
@@ -57,7 +64,7 @@ export function DuplicateGroupReview({
   const say = (message: string) => {
     setError(message);
     setBusy(false);
-    queueMicrotask(() => messageRef.current?.focus());
+    setFocusTo({ el: 'message' });
   };
   const request = () => ({
     survivor: { rootHandle: kept.rootHandle, path: kept.path },
@@ -102,7 +109,7 @@ export function DuplicateGroupReview({
     setStaged(r.cleanup.batches);
     setPreview(null);
     // Return focus to the group, now listing its batches.
-    queueMicrotask(() => headingRef.current?.focus());
+    setFocusTo({ el: 'heading' });
   }
 
   return (
