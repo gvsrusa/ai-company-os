@@ -6,6 +6,7 @@ import { COWORK_INTENT_MAX } from '@aicos/contracts';
 import { Field, FormError, SelectField, Submit, useFocusInvalid } from '@/components/fields';
 import { PlannerVerdict, type Verdict } from '@/app/t/[tenantId]/o/[objectiveId]/plan-draft-fields';
 import { plannerPreview } from '@/app/t/[tenantId]/o/[objectiveId]/plan-preview-actions';
+import { PromptSuggestions } from '../../agents/installed/suggestions';
 import { composePlanAction, type ComposerState } from './actions';
 import { boundsText } from './compose';
 
@@ -19,6 +20,8 @@ export interface ComposerPlanner {
   id: string;
   name: string;
   label: string;
+  /** ADR-0222: the employee's prompt suggestions; choosing one fills the prompt as a draft. */
+  suggestions: readonly string[];
 }
 
 type State = ComposerState & { key: string };
@@ -139,6 +142,13 @@ export function ComposerForm({
         defaultValue={v.prompt ?? initialPrompt}
         error={state.fieldErrors?.prompt}
       />
+      {planner && (
+        <PromptSuggestions
+          key={planner.id}
+          assistant={planner.name}
+          suggestions={planner.suggestions}
+        />
+      )}
       <div className="grid gap-3 sm:grid-cols-2">
         <SelectField
           id={`${id}-project`}

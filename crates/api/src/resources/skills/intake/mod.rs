@@ -25,7 +25,6 @@ mod revoke;
 mod select;
 mod used_by;
 
-#[allow(unused_imports)] // the integrator's entry point for plan drafts (06 follow-up)
 pub(crate) use plan::record_plan;
 
 use super::super::{Tx, input, scope, uuid_param, valid_dto_uuid};

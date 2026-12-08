@@ -632,4 +632,51 @@ describe('Cowork 06b: skill package intake', () => {
       db.su.query(`UPDATE skill_intake_items SET root = 'x' WHERE intake_id = $1`, [i.id]),
     ).rejects.toThrow();
   });
+
+  it('a real plan draft pins its planner’s skills, and the planner is given the active ones', async () => {
+    const i = await accepted({ source: 'skillMd', content: skillMd('Planning Guide'), ...company });
+    const v = SkillIntakeInstallReceipt.parse((await select(i, [i.items[0]!]).expect(201)).body)
+      .items[0]!.version;
+    await assign(ids.bea!, 'planning-guide').then((r) => expect(r.status).toBe(200));
+    const objective = (
+      await alice.post(`/v1/companies/${co}/objectives`, { title: 'Plan the guide' }, h).expect(201)
+    ).body.id as string;
+    const project = (await alice.get(`/v1/projects/${p.analyticsProject}`, h).expect(200)).body;
+    await alice
+      .patch(`/v1/projects/${p.analyticsProject}`, { objectiveId: objective }, ifm(project.version))
+      .expect(200);
+    prompts.length = 0;
+    model = new ScriptedModel((_step, messages) => {
+      prompts.push(messages[0]!.content);
+      return { content: JSON.stringify({ tasks: [{ key: 'one', title: 'One' }] }) };
+    });
+    const created = (
+      await alice
+        .post(
+          `/v1/objectives/${objective}/plan-drafts`,
+          { projectId: p.analyticsProject, agentId: ids.bea },
+          h,
+        )
+        .expect(201)
+    ).body as { id: string };
+    // Pinned in the draft/dispatch transaction: readable before the planner runs or finishes.
+    const got = PlanDraftSkillReceipt.parse(
+      (await dave.get(`/v1/plan-drafts/${created.id}/skills`, h).expect(200)).body,
+    );
+    // bea's revoked `alpha` is recorded as excluded with its reason; the new guide is active.
+    expect(got.items.filter((x) => x.state === 'active').map((x) => x.key)).toEqual([
+      'planning-guide',
+    ]);
+    expect(got.items.filter((x) => x.state !== 'active').map((x) => x.reason)).toEqual(
+      got.items.filter((x) => x.key === 'alpha').map(() => 'revoked'),
+    );
+    expect(got.items.find((x) => x.key === 'planning-guide')).toMatchObject({
+      versionId: v.id,
+      packageDigest: v.packageDigest,
+    });
+    await until(() => prompts.length > 0, 'the planning call', 60_000);
+    expect(prompts[0]).toContain(`digest="${v.packageDigest}"`);
+    expect(prompts[0]).not.toContain('key="alpha"');
+    model = new ScriptedModel(() => ({ content: 'Done.' }));
+  }, 120_000);
 });

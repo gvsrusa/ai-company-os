@@ -147,6 +147,14 @@ async fn read(
         dto["stage"] = json!(stage(&dto));
         tasks.push(dto);
     }
+    // Cowork 15b (ADR-0221): the admission disposition of each run the board shows, read once in
+    // this scoped transaction. A run without an admission record (older work) is absent.
+    let runs: Vec<String> = tasks
+        .iter()
+        .filter_map(|t| t["run"]["id"].as_str().map(str::to_owned))
+        .collect();
+    let admission =
+        crate::resources::admission::status::dispositions(&mut ctx.tx, &ctx.tenant, &runs).await?;
     let observed = observed_at(&mut ctx.tx).await?;
     ctx.tx.commit().await?;
     Ok(json!({
@@ -156,6 +164,7 @@ async fn read(
             "appliedAt":d.try_get::<&str,_>("applied_at")?,"appliedBy":d.try_get::<&str,_>("applied_by")?},
         "plans": plans.iter().map(|(id, at, n)| json!({"draftId":id,"appliedAt":at,"taskCount":n})).collect::<Vec<_>>(),
         "tasks": tasks,
+        "admission": admission,
         "viewer": viewer(&ctx.role),
         "observedAt": observed,
     }))

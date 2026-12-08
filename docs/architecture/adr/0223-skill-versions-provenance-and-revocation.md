@@ -112,5 +112,10 @@ Source: `docs/design/cowork/BATCH4.md` §06b; migration 0209.
    drafts: "None recorded"). A trigger on `model_spend_reservations` with a plan draft calls
    `skill_planning_fence`, refusing the next planning model call once a pinned version is revoked
    (both planner paths reserve spend). `auth.plan_skill_instructions()` serves the active pinned
-   instructions to the planning worker. Wiring `record_plan` into plan create/retry and the
-   planners' prompts is the integrator's.
+   instructions to the planning worker. Integrated (2026-12-08): plan create and retry call
+   `record_plan` in the draft/dispatch transaction against the planner's effective tools
+   (`agent_tools`), so a retry is a new draft resolved under current authority and an idempotent
+   replay returns the original draft and receipts; both workers (Rust `planning_activities::plan`
+   and TypeScript `generatePlanDraft`) read `auth.plan_skill_instructions()` and close the system
+   message with it, which feeds the hosted and private-pool planner paths alike. Plan preview does
+   not yet list the skills a draft would pin.

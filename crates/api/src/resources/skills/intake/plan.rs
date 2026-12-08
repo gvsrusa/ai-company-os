@@ -6,7 +6,6 @@ use super::*;
 
 /// Records what plan draft `draft`'s planning run is given: one receipt per skill assigned to
 /// the planner, active or excluded with its reason (ADR-0223 §5 for planning runs).
-#[allow(dead_code)]
 pub(crate) async fn record_plan(
     tx: &mut Tx,
     tenant: &str,

@@ -392,7 +392,7 @@ async fn put(app: &App, company: &str, req: Request) -> Result<Response, Problem
 /// ADR-0222 §6: record the values an authorized use actually sent. Call it only inside the
 /// transaction of a use that succeeded (for example, the plan draft that was accepted), with the
 /// user, tenant and company of that transaction's scope. Never bumps the person's revision.
-#[allow(dead_code, clippy::too_many_arguments)] // wired by the batch integrator (slice 04)
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn record_use(
     tx: &mut Tx,
     tenant: &str,

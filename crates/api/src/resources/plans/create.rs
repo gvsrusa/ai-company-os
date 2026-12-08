@@ -330,6 +330,37 @@ async fn insert(
     sqlx::query("INSERT INTO plan_dispatches(tenant_id,company_id,draft_id,planning_run_id,workflow_id,execution_route,created_by)
         VALUES($1::text::uuid,$2::text::uuid,$3::text::uuid,$4::text::uuid,$5,'ledger',$6::text::uuid)")
         .bind(&ctx.tenant).bind(company).bind(&draft).bind(&run).bind(format!("plan-draft-{run}")).bind(&ctx.user).execute(&mut *ctx.tx).await?;
+    // ADR-0223 §7: the skills this planning run is given (or not, and why), pinned by version and
+    // digest against the planner's effective tools now, in the draft/dispatch transaction. A
+    // retry is a new draft and resolves against current authority; a replay returns this draft.
+    let tools =
+        crate::resources::skills::versions::agent_tools(&mut ctx.tx, company, agent).await?;
+    crate::resources::skills::intake::record_plan(
+        &mut ctx.tx,
+        &ctx.tenant,
+        company,
+        &draft,
+        &run,
+        agent,
+        &tools,
+    )
+    .await?;
+    // ADR-0222 §6: a Cowork draft is the composer's authorized use; remember the model it applies
+    // (the planner's first route) for this person, planner and project. Nothing else is applied.
+    if prompt.is_some() {
+        crate::resources::assistant_settings::record_use(
+            &mut ctx.tx,
+            &ctx.tenant,
+            company,
+            &ctx.user,
+            agent,
+            Some(project),
+            snapshot.routes.first().map(String::as_str),
+            None,
+            None,
+        )
+        .await?;
+    }
     change::Change{tenant:&ctx.tenant,user:&ctx.user,id,key:&draft,kind:"plan_draft",version:1}.record(&mut ctx.tx,"plan_draft.created","PlanDraftCreated",
         json!({"objectiveId":objective,"objectiveVersion":version,"projectId":project,"agentId":agent,"modelRoutes":snapshot.routes,"planningRunId":run,"requirementIds":requirements,"retryOf":previous,"workerPoolId":pool,"coworkIntent":prompt.is_some()}),
         json!({"draftId":draft,"objectiveId":objective,"projectId":project})).await?;

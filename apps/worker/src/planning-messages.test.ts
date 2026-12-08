@@ -48,4 +48,13 @@ describe('planningMessages (ADR-0103: requirements are prompt data)', () => {
     const [plain] = planningMessages({ ...draft, cowork_intent: null });
     expect(plain!.content).not.toMatch(/request/);
   });
+
+  it('closes the system message with the skills pinned for the planning run (ADR-0223 §7)', () => {
+    const skills =
+      'Reviewed company skills pinned for this planning run follow.\n<skill key="k">x</skill>';
+    const [system] = planningMessages(draft, [], skills);
+    expect(String(system!.content).endsWith(skills)).toBe(true);
+    const [none] = planningMessages(draft, [], null);
+    expect(none!.content).not.toContain('Reviewed company skills');
+  });
 });

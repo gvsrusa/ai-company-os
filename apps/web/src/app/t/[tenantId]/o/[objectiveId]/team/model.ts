@@ -110,3 +110,30 @@ export const anyLive = (b: Board) =>
       t.run?.state === 'running' ||
       t.reviews.some((r) => r.state === 'queued' || r.state === 'running'),
   );
+
+/** Cowork 15b: one run's admission on the board (ADR-0221), in words. Admission is not the start. */
+export type RunAdmission = NonNullable<Board['admission']>[string];
+const DISPOSITION_TEXT: Record<RunAdmission['disposition'], string> = {
+  queued: 'waiting for a free execution slot',
+  held: 'held',
+  admitted: 'admitted',
+  expired: 'expired before admission',
+  settled: 'settled',
+  reconciliationRequired: 'needs reconciliation',
+};
+const REASON_TEXT: Record<NonNullable<RunAdmission['reason']>, string> = {
+  capacity: 'every shared slot is in use',
+  paused: 'new runs are paused for this company',
+  fleetStopped: 'all agent work is stopped on this deployment',
+  budgetExhausted: 'the budget is used up',
+  mandateExhausted: 'the mandate budget is used up',
+  projectCap: 'the project spend cap is reached',
+  parentExhausted: 'the parent budget is used up',
+  deadline: 'its deadline passed',
+  unknownOutcome: 'a provider charge is unresolved',
+  runEnded: 'the run ended before admission',
+};
+export function admissionText(a: RunAdmission): string {
+  const d = DISPOSITION_TEXT[a.disposition];
+  return a.reason ? `${d} (${REASON_TEXT[a.reason]})` : d;
+}

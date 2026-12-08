@@ -105,7 +105,7 @@ pub(crate) async fn record_run(
 
 /// The employee's effective tools as a new run would hold them: its grants that the company's
 /// current policy allows and that exist (built-ins, or tools of an active connection).
-pub(super) async fn agent_tools(
+pub(crate) async fn agent_tools(
     tx: &mut Tx,
     company: &str,
     agent: &str,

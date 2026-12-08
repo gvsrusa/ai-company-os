@@ -255,9 +255,8 @@ async fn by_run(
 
 /// For the Team board (slice 16): each listed run's admission disposition, keyed by run id.
 /// Runs without an admission record are absent (the board shows nothing for them). Same tenant
-/// scope and read-only guarantee as the endpoints above; the integrator mounts it in the board
-/// read once (`RunAdmissionDispositions`).
-#[allow(dead_code)]
+/// scope and read-only guarantee as the endpoints above; the board read calls it once
+/// (`TeamBoard.admission`, `RunAdmissionDispositions`).
 pub(crate) async fn dispositions(
     tx: &mut Tx,
     tenant: &str,
