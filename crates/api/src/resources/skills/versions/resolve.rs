@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 
 /// `SkillActivation.items` for `agent`, against `tools` (the run's or the employee's effective
 /// tools) and, when given, `task`'s exclusions.
+#[allow(clippy::type_complexity)]
 pub(crate) async fn resolve(
     tx: &mut Tx,
     company: &str,

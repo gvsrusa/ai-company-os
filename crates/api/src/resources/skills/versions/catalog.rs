@@ -87,6 +87,7 @@ pub(super) async fn list(
 
 /// Every non-retired employee of the company with its assignment of `key`, and whether the
 /// installed version's required tools are among its effective tools.
+#[allow(clippy::type_complexity)]
 pub(super) async fn assignments(
     tx: &mut Tx,
     company: &str,
