@@ -148,6 +148,7 @@ describe('Cowork 19d: strict and fresh input', () => {
       w.h,
     );
     expect(stale.status).toBe(412);
+    expect(stale.headers.etag).toContain('1');
     expect(await readPrefs(w.alice, w.h, sub.alice!)).toMatchObject({
       turnComplete: true,
       routineEvent: false,
