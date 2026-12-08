@@ -24,7 +24,7 @@ export const CHANNEL_HANDOFF_SECONDS = 120;
 /** Most attempts one delivery listing returns (newest first). */
 export const CHANNEL_DELIVERY_PAGE = 50;
 
-export const ChannelCommand = z.enum(['status', 'draft']);
+export const ChannelCommand = z.enum(['status', 'draft', 'file']);
 export type ChannelCommand = z.infer<typeof ChannelCommand>;
 
 /** A Telegram numeric id (user or chat; chats of groups are negative). */
@@ -88,7 +88,7 @@ export const ChannelChallenge = z
     id: Uuid,
     purpose: z.literal('chat_binding'),
     projectId: Uuid,
-    commands: z.array(ChannelCommand).min(1).max(2),
+    commands: z.array(ChannelCommand).min(1).max(3),
     state: ChannelChallengeState,
     expiresAt: Timestamp,
     /** The verified external user and chat that claimed it. */
@@ -113,7 +113,7 @@ export const ChannelChallengeCreate = z
     commands: z
       .array(ChannelCommand)
       .min(1)
-      .max(2)
+      .max(3)
       .refine((c) => new Set(c).size === c.length, 'Commands must be distinct'),
   })
   .strict();
@@ -156,7 +156,7 @@ export const ChannelBinding = z
     external: z
       .object({ userId: TelegramId, chatId: TelegramId, display: z.string().nullable() })
       .strict(),
-    commands: z.array(ChannelCommand).min(1).max(2),
+    commands: z.array(ChannelCommand).min(1).max(3),
     status: z.enum(['active', 'disconnected']),
     revision: z.number().int().min(1),
     createdAt: Timestamp,
@@ -223,7 +223,7 @@ export const ChannelDeliveryState = z.enum([
 export const ChannelDeliveryAttempt = z
   .object({
     id: Uuid,
-    purpose: z.enum(['challenge_reply', 'status', 'draft', 'notice']),
+    purpose: z.enum(['challenge_reply', 'status', 'draft', 'notice', 'file_request']),
     state: ChannelDeliveryState,
     attemptCount: z.number().int().min(0),
     providerMessageId: z.number().int().nullable(),

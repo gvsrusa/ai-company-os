@@ -74,6 +74,7 @@ export * from './team-board.js';
 export * from './team-mail.js';
 export * from './oneshot-routines.js';
 export * from './channel-bindings.js';
+export * from './channel-pairing.js';
 export * from './feedback.js';
 export * from './browser-sessions.js';
 export * from './role-hire.js';

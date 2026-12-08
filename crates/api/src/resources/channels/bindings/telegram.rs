@@ -13,13 +13,13 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest provider backoff honored as given (seconds); longer answers are capped here.
 const BACKOFF_MAX: i64 = 3600;
 
-pub(super) struct Adapter {
+pub(in crate::resources::channels) struct Adapter {
     base: url::Url,
     client: reqwest::Client,
 }
 
 /// The adapter for this deployment, or none while it is not qualified for this destination.
-pub(super) fn adapter(app: &App) -> Option<Adapter> {
+pub(in crate::resources::channels) fn adapter(app: &App) -> Option<Adapter> {
     let raw = std::env::var("TELEGRAM_BOT_API_URL").ok()?;
     let base = url::Url::parse(raw.trim()).ok()?;
     if !app.loopback_integrations || !stand_in(&base) {
@@ -61,8 +61,11 @@ fn token_shape(token: &str) -> bool {
 }
 
 #[cfg_attr(test, derive(Debug, PartialEq))]
-pub(super) enum Identity {
-    Bot { id: i64, username: String },
+pub(in crate::resources::channels) enum Identity {
+    Bot {
+        id: i64,
+        username: String,
+    },
     /// The provider refused the token (or it is not a token).
     Rejected,
     /// No usable answer.
@@ -70,7 +73,7 @@ pub(super) enum Identity {
 }
 
 #[cfg_attr(test, derive(Debug, PartialEq))]
-pub(super) enum Sent {
+pub(in crate::resources::channels) enum Sent {
     /// Provider-confirmed: its message id.
     Delivered(i64),
     /// 429: not accepted; retry no sooner than this many seconds.
@@ -90,7 +93,7 @@ impl Adapter {
     }
 
     /// `getMe`: the bot's own identity.
-    pub(super) async fn identity(&self, token: &str) -> Identity {
+    pub(in crate::resources::channels) async fn identity(&self, token: &str) -> Identity {
         if !token_shape(token) {
             return Identity::Rejected;
         }
@@ -111,7 +114,12 @@ impl Adapter {
     }
 
     /// `sendMessage` of plain text to one chat.
-    pub(super) async fn send(&self, token: &str, chat: i64, text: &str) -> Sent {
+    pub(in crate::resources::channels) async fn send(
+        &self,
+        token: &str,
+        chat: i64,
+        text: &str,
+    ) -> Sent {
         if !token_shape(token) {
             return Sent::Rejected(401, "token_rejected");
         }
@@ -127,25 +135,113 @@ impl Adapter {
                 json!({"chat_id": chat, "text": text, "link_preview_options": {"is_disabled": true}})
                     .to_string(),
             );
-        match request.send().await {
-            Err(e) if e.is_connect() => Sent::Unreached,
-            Err(_) => Sent::Unknown(None),
-            Ok(res) => {
-                let status = res.status().as_u16();
-                let body = res
-                    .bytes()
-                    .await
-                    .map_err(|_| ())
-                    .and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|_| ()));
-                match body {
-                    Ok(body) => sent_of(status, &body),
-                    Err(_) if status == 429 => Sent::RateLimited(30),
-                    Err(_) if (400..500).contains(&status) => Sent::Rejected(status, reason(status)),
-                    Err(_) => Sent::Unknown(Some(status)),
-                }
+        classify(request.send().await).await
+    }
+}
+
+/// A file to return (ADR-0232 addendum, Cowork 20b): a document or an image (photo).
+pub(in crate::resources::channels) struct FileSend<'a> {
+    pub image: bool,
+    pub name: &'a str,
+    pub mime: &'a str,
+    pub bytes: &'a [u8],
+    pub caption: &'a str,
+}
+
+impl Adapter {
+    /// `sendDocument` or `sendPhoto` of one file to one chat, as multipart/form-data. The bytes go
+    /// only to this adapter's base URL; the outcome is classified exactly as for text.
+    pub(in crate::resources::channels) async fn send_file(
+        &self,
+        token: &str,
+        chat: i64,
+        file: &FileSend<'_>,
+    ) -> Sent {
+        if !token_shape(token) {
+            return Sent::Rejected(401, "token_rejected");
+        }
+        let (method, field) = if file.image {
+            ("sendPhoto", "photo")
+        } else {
+            ("sendDocument", "document")
+        };
+        let Some(url) = self.method(token, method) else {
+            return Sent::Rejected(401, "token_rejected");
+        };
+        let (boundary, body) = multipart(chat, field, file);
+        let request = self
+            .client
+            .post(url)
+            .timeout(TIMEOUT)
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(body);
+        classify(request.send().await).await
+    }
+}
+
+/// Classify a provider answer to a send (shared by text and file sends).
+async fn classify(result: Result<reqwest::Response, reqwest::Error>) -> Sent {
+    match result {
+        Err(e) if e.is_connect() => Sent::Unreached,
+        Err(_) => Sent::Unknown(None),
+        Ok(res) => {
+            let status = res.status().as_u16();
+            let body = res
+                .bytes()
+                .await
+                .map_err(|_| ())
+                .and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|_| ()));
+            match body {
+                Ok(body) => sent_of(status, &body),
+                Err(_) if status == 429 => Sent::RateLimited(30),
+                Err(_) if (400..500).contains(&status) => Sent::Rejected(status, reason(status)),
+                Err(_) => Sent::Unknown(Some(status)),
             }
         }
     }
+}
+
+/// A multipart/form-data body: `chat_id`, an optional `caption` and the file part. Names and
+/// MIME types are validated by the caller (plain ASCII, no quotes or line breaks).
+fn multipart(chat: i64, field: &str, file: &FileSend<'_>) -> (String, Vec<u8>) {
+    let boundary = format!(
+        "aicos-{}",
+        hex::encode(ring::digest::digest(&ring::digest::SHA256, file.bytes).as_ref())
+    );
+    let safe = |s: &str| {
+        s.chars()
+            .filter(|c| c.is_ascii_graphic() && *c != '"' && *c != '\\')
+            .collect::<String>()
+    };
+    let mut out = Vec::with_capacity(file.bytes.len() + 512);
+    let mut part = |headers: String, data: &[u8]| {
+        out.extend_from_slice(format!("--{boundary}\r\n{headers}\r\n\r\n").as_bytes());
+        out.extend_from_slice(data);
+        out.extend_from_slice(b"\r\n");
+    };
+    part(
+        "Content-Disposition: form-data; name=\"chat_id\"".into(),
+        chat.to_string().as_bytes(),
+    );
+    if !file.caption.is_empty() {
+        part(
+            "Content-Disposition: form-data; name=\"caption\"\r\nContent-Type: text/plain; charset=utf-8".into(),
+            file.caption.as_bytes(),
+        );
+    }
+    let mime = file.mime.replace(['\r', '\n'], "");
+    part(
+        format!(
+            "Content-Disposition: form-data; name=\"{field}\"; filename=\"{}\"\r\nContent-Type: {mime}",
+            safe(file.name)
+        ),
+        file.bytes,
+    );
+    out.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    (boundary, out)
 }
 
 fn identity_of(status: u16, body: &Value) -> Identity {
@@ -238,7 +334,12 @@ pub(super) fn update(v: &serde_json::Map<String, Value>) -> Option<Update> {
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         })
-        .map(|s| s.chars().filter(|c| !c.is_control()).take(160).collect::<String>())
+        .map(|s| {
+            s.chars()
+                .filter(|c| !c.is_control())
+                .take(160)
+                .collect::<String>()
+        })
         .filter(|s| !s.trim().is_empty());
     Some(Update::Message(Message {
         update_id,
@@ -258,6 +359,8 @@ pub(super) enum Command<'a> {
     Start(Option<&'a str>),
     Status,
     Draft(&'a str),
+    /// Ask for a file (Cowork 20b), with an optional note for the reviewer.
+    File(&'a str),
     Help,
 }
 
@@ -272,6 +375,7 @@ pub(super) fn command(text: &str) -> Command<'_> {
         "/start" => Command::Start(Some(rest).filter(|r| !r.is_empty())),
         "/status" => Command::Status,
         "/draft" => Command::Draft(rest),
+        "/file" => Command::File(rest),
         _ => Command::Help,
     }
 }
@@ -349,6 +453,25 @@ mod tests {
     }
 
     #[test]
+    fn multipart_bodies_carry_the_chat_and_one_file() {
+        let file = FileSend {
+            image: false,
+            name: "report\".txt",
+            mime: "text/plain; charset=utf-8",
+            bytes: b"hello",
+            caption: "Q3",
+        };
+        let (boundary, body) = multipart(42, "document", &file);
+        let text = String::from_utf8(body).unwrap();
+        assert!(text.starts_with(&format!("--{boundary}\r\n")));
+        assert!(text.contains("name=\"chat_id\"\r\n\r\n42\r\n"));
+        assert!(text.contains("name=\"caption\""));
+        assert!(text.contains("name=\"document\"; filename=\"report.txt\""));
+        assert!(text.contains("\r\n\r\nhello\r\n"));
+        assert!(text.ends_with(&format!("--{boundary}--\r\n")));
+    }
+
+    #[test]
     fn updates_are_read_strictly() {
         let v = json!({"update_id":5,"message":{"message_id":9,"date":100,
             "chat":{"id":77,"type":"private"},"from":{"id":77,"is_bot":false,"username":"ann"},
@@ -384,6 +507,11 @@ mod tests {
             Command::Draft("Ship the pricing page")
         );
         assert_eq!(command("/draft"), Command::Draft(""));
+        assert_eq!(
+            command("/file the Q3 report"),
+            Command::File("the Q3 report")
+        );
+        assert_eq!(command("/file@aicos_bot"), Command::File(""));
         assert_eq!(command("hello"), Command::Help);
     }
 

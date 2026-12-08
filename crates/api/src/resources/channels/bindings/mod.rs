@@ -38,12 +38,12 @@ macro_rules! challenge_sql {
     };
 }
 
-mod challenge;
+pub(in crate::resources::channels) mod challenge;
 mod delivery;
 mod ingress;
 mod manage;
 mod setup;
-mod telegram;
+pub(in crate::resources::channels) mod telegram;
 
 use super::super::{TenantScope, Tx, input, scope, service_scope, uuid_param};
 use crate::{App, http::Problem};
@@ -97,10 +97,9 @@ const HANDOFF_SECONDS: i32 = 120;
 /// Longest draft a chat may prepare (the composer's intent limit).
 const DRAFT_MAX: usize = 4000;
 /// Commands a binding may allow.
-const COMMANDS: [&str; 2] = ["status", "draft"];
+const COMMANDS: [&str; 3] = ["status", "draft", "file"];
 
-
-fn coded(code: &'static str, detail: &str) -> Problem {
+pub(in crate::resources::channels) fn coded(code: &'static str, detail: &str) -> Problem {
     Problem::CodedConflict(code, detail.to_owned(), None)
 }
 
@@ -109,7 +108,7 @@ fn sha256_hex(s: &str) -> String {
 }
 
 /// `n` random bytes as unpadded base64url (the alphabet Telegram's `start` parameter accepts).
-fn random_token(n: usize) -> Result<String, Problem> {
+pub(in crate::resources::channels) fn random_token(n: usize) -> Result<String, Problem> {
     use base64::Engine;
     use ring::rand::SecureRandom;
     let mut bytes = vec![0u8; n];
@@ -133,7 +132,7 @@ fn same_secret(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// The web origin record links in chat messages point at.
-fn web_base() -> String {
+pub(in crate::resources::channels) fn web_base() -> String {
     std::env::var("APP_BASE_URL")
         .ok()
         .and_then(|s| url::Url::parse(s.trim()).ok())
@@ -143,7 +142,7 @@ fn web_base() -> String {
 }
 
 /// Whether the caller's role manages the company's channels (owner or admin).
-fn manager(role: &str) -> bool {
+pub(in crate::resources::channels) fn manager(role: &str) -> bool {
     matches!(role, "owner" | "admin")
 }
 
@@ -185,7 +184,7 @@ const BINDINGS: &str = concat!(
 );
 
 /// Bindings the caller may see (their own; owners and admins: the company's), as DTOs.
-async fn bindings(
+pub(in crate::resources::channels) async fn bindings(
     tx: &mut Tx,
     role: &str,
     company: Option<&str>,
@@ -231,7 +230,6 @@ async fn bindings(
         .collect()
 }
 
-
 /// One challenge row as a DTO; an open challenge past its expiry reads `expired`.
 fn challenge_dto(r: &sqlx::postgres::PgRow) -> Result<Value, Problem> {
     let state: &str = r.try_get("state")?;
@@ -269,7 +267,7 @@ fn challenge_dto(r: &sqlx::postgres::PgRow) -> Result<Value, Problem> {
 /// Queue one outbound text (as the tenant's service principal). The text is cleared once the
 /// attempt finishes.
 #[allow(clippy::too_many_arguments)]
-async fn enqueue(
+pub(in crate::resources::channels) async fn enqueue(
     tx: &mut Tx,
     tenant: &str,
     company: &str,

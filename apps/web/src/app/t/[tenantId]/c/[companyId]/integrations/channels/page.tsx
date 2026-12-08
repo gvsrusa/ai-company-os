@@ -2,6 +2,7 @@ import Link from 'next/link';
 import type { Metadata } from 'next';
 import {
   ChannelDeliveryList,
+  ChannelPairingOverview,
   Company,
   ProjectPage,
   TelegramChannelSetup,
@@ -24,6 +25,7 @@ import {
   startChallengeAction,
 } from './actions';
 import { HandoffPanel } from './handoff-panel';
+import { PairingSections } from './pairing-sections';
 import {
   BOT_NOTE,
   COMMAND_TEXT,
@@ -56,10 +58,11 @@ export default async function Channels({
   const t = { tenantId };
   const c = encodeURIComponent(companyId);
   const here = `/t/${tenantId}/c/${companyId}/integrations/channels`;
-  const [company, setup, projects] = await Promise.all([
+  const [company, setup, projects, pairing] = await Promise.all([
     api(Company, `/v1/companies/${c}`, t).then(must),
     api(TelegramChannelSetup, `/v1/companies/${c}/channels/telegram`, t),
     api(ProjectPage, `/v1/companies/${c}/projects?limit=100`, t),
+    api(ChannelPairingOverview, `/v1/companies/${c}/channels/pairing`, t),
   ]);
   const head = (
     <SectionTitle
@@ -267,6 +270,15 @@ export default async function Channels({
         </Section>
       )}
 
+      {pairing.ok ? (
+        <PairingSections tenantId={tenantId} companyId={companyId} here={here} o={pairing.data} />
+      ) : (
+        <p className="notice m-0" role="alert">
+          Pairing requests, provider tests and file requests could not be loaded:{' '}
+          {pairing.problem.detail}
+        </p>
+      )}
+
       <Section id="handoff" title="Continue on another device">
         <HandoffPanel tenantId={tenantId} companyId={companyId} />
       </Section>
@@ -425,6 +437,7 @@ function StartForm({
           options: [
             { value: 'status', label: COMMAND_TEXT.status },
             { value: 'draft', label: COMMAND_TEXT.draft },
+            { value: 'file', label: COMMAND_TEXT.file },
           ],
           defaultValues: ['status'],
         },

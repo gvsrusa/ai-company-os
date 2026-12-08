@@ -369,6 +369,14 @@ export const ERROR_CODES = {
   channel_binding_disconnected: 409,
   /** ADR-0232: the web sign-in handoff expired, was used or was replaced. */
   channel_handoff_expired: 409,
+  /** ADR-0232 addendum (20b): the file request expired, was declined or decided otherwise. */
+  channel_return_closed: 409,
+  /** ADR-0232 addendum (20b): the chat's binding or the bot changed since the request. */
+  channel_return_destination_changed: 409,
+  /** ADR-0232 addendum (20b): the reviewer or requester may not share that file to the chat. */
+  channel_return_source_ineligible: 409,
+  /** ADR-0232 addendum (20b): the bot's credentials have no current passing test. */
+  channel_provider_test_required: 409,
   /** ADR-0239: the company has no support destination; the report is kept as a draft. */
   support_destination_missing: 409,
   /** ADR-0239: delivery to the destination is not available here (not yet qualified, or its
