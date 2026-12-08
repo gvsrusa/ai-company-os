@@ -136,23 +136,27 @@ Option 2 already decides what is in scope. The addendum has no second questionna
 
 Slice 27 can qualify as soon as 03 and the support destination are operational. Its assigned batch fixes schema order. It has no dependency on Telegram, Office or a CLI.
 
+### Batch 5b — schema follow-ups (Astra 2026-12-08)
+
+Migrations **0230** `0230_file_batch_survivor_guard` (10b, amend ADR-0226), **0231** `0231_git_index_attempts` (10c, ADR-0235), **0232** `0232_model_key_run_attempts` (08b worker key-group rotation, amend ADR-0225 item 7). Merge after 0229.
+
 ### Batch 6 — advanced conversations, teams, remaining outputs and channel families
 
-**Reservations: migrations 0230–0239, ADRs 0240–0246. Gates: V; repeat reservation/stop drills for fan-out and comparison, and qualify each channel, modality and output independently.**
+**Reservations: migrations 0233–0242 (shifted +3 on 2026-12-08: 0230–0232 went to 10b, 10c and 08b), ADRs 0240–0246. Gates: V; repeat reservation/stop drills for fan-out and comparison, and qualify each channel, modality and output independently.**
 
 | Slice              | Exclusive feature ownership                                                                                                                                              | Migration / ADR                                                  |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- |
-| 05c                | `assistant_proposals/`, roleplay card import and per-editor Butler diff components                                                                                       | 0230 / 0240 contextual proposals and content imports             |
-| 06c                | `skills/chat_drafts/`, selected-history/redaction and file-diff editor                                                                                                   | 0231 / reuse 0223                                                |
+| 05c                | `assistant_proposals/`, roleplay card import and per-editor Butler diff components                                                                                       | 0233 / 0240 contextual proposals and content imports             |
+| 06c                | `skills/chat_drafts/`, selected-history/redaction and file-diff editor                                                                                                   | 0234 / reuse 0223                                                |
 | 08c                | `sessions/usage/`, observed context/cost gauge and reconnect attribution                                                                                                 | — / reuse 0225, 0237                                             |
-| 12c                | `gateway_pairing/`, private gateway transport and peer revocation UI                                                                                                     | 0232 / 0241 remote transport identity                            |
-| 14d                | `sessions/draft_queue/`, queued sends, acknowledgements and interjection                                                                                                 | 0233 / 0242 targeted interjection                                |
-| 14e                | `sessions/command_decisions/`, structured questions, invocation approvals and command stops                                                                              | 0234 / 0243 command-bound authority                              |
-| 14f                | `sessions/lineage/`, fork, reviewed `@@` delivery and agent-created chats                                                                                                | 0235 / 0244 lineage and disclosure                               |
-| 14g                | `sessions/media/`, media consent, transcription and temporary-byte disposal                                                                                              | 0236 / 0245 media and transcript custody                         |
-| 17c                | `team_seats/`, seat generations, filters, recovery and member controls                                                                                                   | 0237 / extend 0230                                               |
-| 18                 | `comparison_groups/`, isolated attempt reservations, selection and publication fence                                                                                     | 0238 / 0246 single-result selection                              |
-| 19c                | `routines/presets/`, history drafts, Run now and per-conversation ledger                                                                                                 | 0239 / extend 0231                                               |
+| 12c                | `gateway_pairing/`, private gateway transport and peer revocation UI                                                                                                     | 0235 / 0241 remote transport identity                            |
+| 14d                | `sessions/draft_queue/`, queued sends, acknowledgements and interjection                                                                                                 | 0236 / 0242 targeted interjection                                |
+| 14e                | `sessions/command_decisions/`, structured questions, invocation approvals and command stops                                                                              | 0237 / 0243 command-bound authority                              |
+| 14f                | `sessions/lineage/`, fork, reviewed `@@` delivery and agent-created chats                                                                                                | 0238 / 0244 lineage and disclosure                               |
+| 14g                | `sessions/media/`, media consent, transcription and temporary-byte disposal                                                                                              | 0239 / 0245 media and transcript custody                         |
+| 17c                | `team_seats/`, seat generations, filters, recovery and member controls                                                                                                   | 0240 / extend 0230                                               |
+| 18                 | `comparison_groups/`, isolated attempt reservations, selection and publication fence                                                                                     | 0241 / 0246 single-result selection                              |
+| 19c                | `routines/presets/`, history drafts, Run now and per-conversation ledger                                                                                                 | 0242 / extend 0231                                               |
 | 21                 | `channels/adapters/{slack,discord,wecom,lark,dingtalk,wechat}/`, one qualification record per provider                                                                   | — / reuse 0232. Allocate the WeCom identity decision in Batch 7. |
 | 22e                | isolated math/Mermaid/WaveDrom viewers and sanitized HTML excerpt-to-chat component                                                                                      | — / reuse 0233, 0237                                             |
 | 23b, 23c, 23d, 23e | Four producer/validator directories: **image**, **Word/forms**, **decks/Morph/3D**, **Markdown/PDF/conversion**. Each owns its own samples and independent-reader tests. | — / reuse 0238                                                   |
@@ -161,11 +165,11 @@ Integrate 23b → 23c → 23d → 23e for a deterministic merge order. The four 
 
 ### Batch 7 — notifications, channel evidence and gallery qualification
 
-**Reservations: migration 0240, ADRs 0247–0248. Gates: V, actual device delivery, provider-specific evidence and a catalog reconciliation against 01.**
+**Reservations: migration 0243 (shifted from 0240 on 2026-12-08), ADRs 0247–0248. Gates: V, actual device delivery, provider-specific evidence and a catalog reconciliation against 01.**
 
 | Slice | Exclusive feature ownership                                                                        | Migration / ADR                                                       |
 | ----- | -------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| 19d   | `notifications/preferences/`, device preference UI, suppression and authenticated click tests      | 0240 / 0247 device event preferences and minimum disclosure           |
+| 19d   | `notifications/preferences/`, device preference UI, suppression and authenticated click tests      | 0243 / 0247 device event preferences and minimum disclosure           |
 | 21b   | Slack, Discord and WeCom qualification suites, corporate identity mapping and delivery evidence    | — / 0248 WeCom organizational identity. Reuse 0232 for Slack/Discord. |
 | 23f   | role manifest qualification, real task receipts, output checks and gallery availability projection | — / reuse 0218, 0223, 0238                                            |
 
