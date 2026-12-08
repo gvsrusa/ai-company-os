@@ -19,6 +19,37 @@ type Result<T> = std::result::Result<T, ActivityError>;
 async fn offers(tx: &mut Tx, scope: &WorkEnvelope) -> Result<Value> {
     Ok(sqlx::query_scalar("SELECT payload FROM run_events WHERE run_id=$1::text::uuid AND seq=1 AND type='RUN_STARTED'").bind(&scope.run_id).fetch_optional(&mut **tx).await?.unwrap_or_default())
 }
+/// Cowork 07d (migration 0223): for an MCP tool of a run a session turn started, the session's
+/// effective set is checked again immediately before the invocation (session end, session subset
+/// and its acknowledgement, active connection and discovery, company policy, employee grant, run
+/// authority). Held until this transaction commits, its shared lock orders the call against a
+/// concurrent deselection or end.
+async fn session_mcp(tx: &mut Tx, name: &str) -> Result<Option<String>> {
+    if !name.starts_with("mcp:") {
+        return Ok(None);
+    }
+    let v: Value = sqlx::query_scalar("SELECT auth.cowork_session_mcp_invocation($1)")
+        .bind(name)
+        .fetch_one(&mut **tx)
+        .await?;
+    if v["applies"] != true || v["allowed"] == true {
+        return Ok(None);
+    }
+    let why = match v["reason"].as_str().unwrap_or("") {
+        "session_ended" => "the session's MCP configuration has ended",
+        "deselected" => "it is deselected for this session",
+        "backend_not_acknowledged" => "the session's current tool selection is not acknowledged",
+        "connection_inactive" => "its connection is not active",
+        "not_discovered" => "its server no longer offers it",
+        "policy_denies" => "the company execution policy does not permit it",
+        "not_granted" => "the AI employee is no longer granted it",
+        _ => "this run is not authorized to use it",
+    };
+    Ok(Some(format!(
+        "tool \"{name}\" is not available in this session: {why} ({})",
+        v["reason"].as_str().unwrap_or("not_in_run")
+    )))
+}
 fn decision(
     call: &Value,
     name: &str,
@@ -359,7 +390,7 @@ impl RunActivities {
             json!({"argumentsPreview":message::preview(&call.args.to_string())}),
         )
         .await?;
-        if let Some(reason) = decision(
+        let reason = match decision(
             &input["call"],
             name,
             grants,
@@ -367,6 +398,10 @@ impl RunActivities {
             &offered,
             run["worker_pool_id"].is_string(),
         ) {
+            Some(r) => Some(r),
+            None => session_mcp(&mut tx, name).await?,
+        };
+        if let Some(reason) = reason {
             call.emit(&mut tx, 1, "TOOL_REJECTED", json!({"reason":reason}))
                 .await?;
             tx.commit().await?;

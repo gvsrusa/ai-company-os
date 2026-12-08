@@ -320,6 +320,12 @@ import {
   TurnPreview,
   TurnPreviewRequest,
 } from './session-turns.js';
+import {
+  SessionMcpCleanupReceipt,
+  SessionMcpCleanupRequest,
+  SessionMcpSelectionUpdate,
+  SessionMcpSelectionView,
+} from './session-mcp-selection.js';
 import { TeamBoard, TeamBoardQuery } from './team-board.js';
 import {
   BrowserSession,
@@ -1380,6 +1386,11 @@ export const API_ROUTES = [
   ['get', '/v1/cowork-sessions/:sessionId/turns'],
   ['get', '/v1/cowork-sessions/:sessionId/turns/:turnId'],
   ['get', '/v1/cowork-sessions/:sessionId/turns/:turnId/events'],
+  // Cowork 07d (ADR-0224 addendum): narrow MCP tools for one session; end its configuration.
+  ['get', '/v1/cowork-sessions/:sessionId/mcp-selection/:agentId'],
+  ['put', '/v1/cowork-sessions/:sessionId/mcp-selection/:agentId'],
+  ['get', '/v1/cowork-sessions/:sessionId/mcp-cleanup'],
+  ['post', '/v1/cowork-sessions/:sessionId/mcp-cleanup'],
   // ADR-0204: the company's runs that executed one runtime component (for an operator's retirement).
   ['get', '/v1/companies/:companyId/runtime-exposure'],
   ['post', '/v1/companies/:companyId/changes/reviews'],
@@ -3546,6 +3557,47 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/cowork-sessions/{sessionId}/turns/{turnId}/events': {
         get: tenantGet({ sessionId: Uuid, turnId: Uuid }, TurnEventPage, TurnEventsQuery),
+      },
+      // Cowork 07d (ADR-0224 addendum): narrow MCP tools for one session; end its configuration.
+      '/v1/cowork-sessions/{sessionId}/mcp-selection/{agentId}': {
+        get: tenantGet({ sessionId: Uuid, agentId: Uuid }, SessionMcpSelectionView),
+        put: op({
+          requestParams: {
+            path: z.object({ sessionId: Uuid, agentId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(SessionMcpSelectionUpdate),
+          responses: {
+            '200': {
+              description: 'The selection now',
+              headers: etag,
+              ...json(SessionMcpSelectionView),
+            },
+            ...errors,
+            '409': problem('The session ended or the employee is not active; nothing changed'),
+            '412': problem('The selection, grant, policy or discovery changed; nothing changed'),
+            '400': problem('Invalid body, or a tool the employee is not granted'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/cowork-sessions/{sessionId}/mcp-cleanup': {
+        get: tenantGet({ sessionId: Uuid }, SessionMcpCleanupReceipt),
+        post: op({
+          requestParams: { path: z.object({ sessionId: Uuid }), header: tenantHeader },
+          requestBody: json(SessionMcpCleanupRequest),
+          responses: {
+            '201': {
+              description: 'Ended; new effects are denied',
+              ...json(SessionMcpCleanupReceipt),
+            },
+            '200': {
+              description: 'Already ended (the first end)',
+              ...json(SessionMcpCleanupReceipt),
+            },
+            ...errors,
+          },
+        }),
       },
       '/v1/companies/{companyId}/runtime-exposure': {
         get: tenantGet({ companyId: Uuid }, RuntimeExposure, RuntimeExposureQuery),

@@ -1,6 +1,7 @@
 //! Cowork sessions (docs/design/cowork/BATCH3.md §14, ADR-0228). `records` holds the
 //! project-scoped, person-owned session records: ordered history, record references and draft.
 mod history;
+pub(crate) mod mcp_selection;
 mod records;
 pub(crate) mod turns;
 
@@ -8,4 +9,5 @@ pub fn router() -> axum::Router<crate::App> {
     records::router()
         .merge(history::router())
         .merge(turns::router())
+        .merge(mcp_selection::router())
 }
