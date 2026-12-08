@@ -4,10 +4,12 @@ mod history;
 pub(crate) mod mcp_selection;
 mod records;
 pub(crate) mod turns;
+mod usage;
 
 pub fn router() -> axum::Router<crate::App> {
     records::router()
         .merge(history::router())
         .merge(turns::router())
         .merge(mcp_selection::router())
+        .merge(usage::router())
 }

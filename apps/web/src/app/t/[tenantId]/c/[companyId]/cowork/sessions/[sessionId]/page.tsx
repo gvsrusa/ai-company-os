@@ -36,6 +36,7 @@ import { groupByProject, referenceHref, referenceLabel } from '../model';
 import { SessionComposer, type ReferenceOption } from '../session-composer';
 import { TurnCard } from '../turn-card';
 import { TurnComposer } from '../turn-composer';
+import { TurnUsageGauge } from '../usage/turn-usage';
 import { SessionTools } from '../session-tools';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
@@ -303,6 +304,14 @@ export default async function CoworkSessionPage({
               </p>
             ) : (
               <div className="mb-4 grid gap-4">
+                {turns.data.items[0] && (
+                  <TurnUsageGauge
+                    key={`${me.id}:${turns.data.items[0].id}`}
+                    tenantId={tenantId}
+                    sessionId={session.id}
+                    turnId={turns.data.items[0].id}
+                  />
+                )}
                 {/* ponytail: the 5 newest turns follow live; older ones open from the run link. */}
                 {turns.data.items.slice(0, 5).map((x) => (
                   <TurnCard

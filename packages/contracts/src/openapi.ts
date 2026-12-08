@@ -320,6 +320,7 @@ import {
   TurnPreview,
   TurnPreviewRequest,
 } from './session-turns.js';
+import { TurnUsage } from './session-usage.js';
 import {
   SessionMcpCleanupReceipt,
   SessionMcpCleanupRequest,
@@ -1426,6 +1427,7 @@ export const API_ROUTES = [
   ['get', '/v1/cowork-sessions/:sessionId/turns'],
   ['get', '/v1/cowork-sessions/:sessionId/turns/:turnId'],
   ['get', '/v1/cowork-sessions/:sessionId/turns/:turnId/events'],
+  ['get', '/v1/cowork-sessions/:sessionId/turns/:turnId/usage'], // Cowork 08c
   // Cowork 07d (ADR-0224 addendum): narrow MCP tools for one session; end its configuration.
   ['get', '/v1/cowork-sessions/:sessionId/mcp-selection/:agentId'],
   ['put', '/v1/cowork-sessions/:sessionId/mcp-selection/:agentId'],
@@ -3710,6 +3712,10 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/cowork-sessions/{sessionId}/turns/{turnId}/events': {
         get: tenantGet({ sessionId: Uuid, turnId: Uuid }, TurnEventPage, TurnEventsQuery),
+      },
+      // Cowork 08c: observed context and cost of the turn's actual run.
+      '/v1/cowork-sessions/{sessionId}/turns/{turnId}/usage': {
+        get: tenantGet({ sessionId: Uuid, turnId: Uuid }, TurnUsage),
       },
       // Cowork 07d (ADR-0224 addendum): narrow MCP tools for one session; end its configuration.
       '/v1/cowork-sessions/{sessionId}/mcp-selection/{agentId}': {
