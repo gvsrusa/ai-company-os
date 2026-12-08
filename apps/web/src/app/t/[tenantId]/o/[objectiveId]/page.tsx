@@ -20,6 +20,7 @@ import { api } from '@/server/api';
 import { canCreateProjects, loadPeople, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
 import { PlanSection } from './plan-section';
+import { ObjectiveTabs } from './objective-tabs';
 
 /** Page title (WCAG 2.4.2): the objective's title; the root layout appends the product name. */
 export async function generateMetadata({
@@ -165,6 +166,12 @@ export default async function ObjectiveRecord({
             </FormOverlay>
           )
         }
+      />
+      <ObjectiveTabs
+        tenantId={tenantId}
+        objectiveId={objectiveId}
+        current="overview"
+        draftId={typeof draft === 'string' ? draft : undefined}
       />
 
       <div className="grid gap-5">

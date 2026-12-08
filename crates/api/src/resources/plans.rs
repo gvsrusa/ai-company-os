@@ -10,6 +10,7 @@ mod graph;
 mod launch;
 mod remap;
 mod review;
+mod team_board;
 use super::integration_input::uuid;
 use super::*;
 use crate::tenants::{issue, type_name};
@@ -28,6 +29,10 @@ pub fn router() -> Router<App> {
         .route(
             "/v1/objectives/{objective_id}/plan-draft-preview",
             get(eligibility::preview),
+        )
+        .route(
+            "/v1/objectives/{objective_id}/team-board",
+            get(team_board::board),
         )
         .route(
             "/v1/plan-drafts/{draft_id}",
