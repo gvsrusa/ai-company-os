@@ -246,6 +246,7 @@ export default async function ObjectiveTeam({
                                         a={x}
                                         people={people}
                                         canStart={board.viewer.canStart}
+                                        admission={x.run ? board.admission?.[x.run.id] : undefined}
                                       />
                                     </div>
                                   )}

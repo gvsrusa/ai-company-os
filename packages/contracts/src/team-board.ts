@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { RUN_OUTCOMES, RUN_STATES } from '@aicos/domain';
 import { Timestamp, Uuid, Version } from './common.js';
+import { RunAdmissionDispositions } from './admission-reservations.js';
 import { PlanLaunchTask, PlanTaskKey } from './planning.js';
 import { RunEventPlace, TaskState } from './runtime.js';
 
@@ -295,6 +296,8 @@ export const TeamBoard = z
       )
       .max(TEAM_BOARD_PLANS_MAX),
     tasks: z.array(TeamBoardTask),
+    /** Cowork 15b: the admission disposition of each shown run that has an admission record. */
+    admission: RunAdmissionDispositions.optional(),
     viewer: z.object({ canStart: z.boolean(), canReview: z.boolean() }).strict(),
     observedAt: Timestamp,
   })

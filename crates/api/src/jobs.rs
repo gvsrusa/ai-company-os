@@ -19,6 +19,7 @@ enum Job {
     MandateHandoffs,
     Monitor,
     Admission,
+    Routines,
 }
 
 impl Job {
@@ -49,6 +50,9 @@ impl Job {
             // ADR-0221: decide waiting admissions promptly; drain while anything was claimed.
             Self::Admission => enabled("ADMISSION_SCHEDULER")?
                 .then_some((period("ADMISSION_POLL_MS", 250, 50, 60_000)?, Some(1))),
+            // ADR-0231: fire due one-shot routine occurrences; drain while a full batch was leased.
+            Self::Routines => enabled("ROUTINES_SCHEDULER")?
+                .then_some((period("ROUTINES_POLL_MS", 15_000, 200, 600_000)?, Some(20))),
             // ADR-0203: the rules monitor; one pass visits every company with recent signals.
             Self::Monitor => {
                 let on = enabled("MONITOR_SCHEDULER")?;
@@ -90,6 +94,17 @@ impl Job {
             Self::MandateHandoffs => resources::run_mandates::pass(app).await.map_err(job_error),
             Self::Monitor => resources::monitor::pass(app).await.map_err(job_error),
             Self::Admission => Ok(resources::admission::scheduler::pass(app).await?.claimed),
+            Self::Routines => {
+                let report = resources::routines::oneshot::pass(app)
+                    .await
+                    .map_err(job_error)?;
+                if let Some(failed) = report["failed"].as_u64().filter(|n| *n > 0) {
+                    eprintln!("Routines left {failed} occurrence(s) undecided");
+                }
+                Ok(report["claimed"]
+                    .as_u64()
+                    .context("missing routine claim count")? as usize)
+            }
             Self::RunDispatch | Self::PlanDispatch => {
                 let key = app
                     .work_key
@@ -229,11 +244,13 @@ impl Jobs {
                 receiver.clone(),
             ));
         }
-        // ADR-0221: the admission scheduler can run on its own (ADMISSION_SCHEDULER=true) while the
-        // other recovery jobs are off.
+        // ADR-0221/0231: the admission and routine schedulers can each run on their own
+        // (ADMISSION_SCHEDULER=true, ROUTINES_SCHEDULER=true) while the other recovery jobs are off.
         let all = enabled("AICOS_BACKGROUND_JOBS")?;
-        let admission_only = !all && std::env::var("ADMISSION_SCHEDULER").as_deref() == Ok("true");
-        if !all && !admission_only {
+        let solo = |key: &str| !all && std::env::var(key).as_deref() == Ok("true");
+        let (admission_only, routines_only) =
+            (solo("ADMISSION_SCHEDULER"), solo("ROUTINES_SCHEDULER"));
+        if !all && !admission_only && !routines_only {
             return Ok(Self { stop, tasks });
         }
         let mut schedules = Vec::new();
@@ -250,8 +267,11 @@ impl Jobs {
             Job::MandateHandoffs,
             Job::Monitor,
             Job::Admission,
+            Job::Routines,
         ] {
-            if admission_only && !matches!(job, Job::Admission) {
+            let solo_job = (admission_only && matches!(job, Job::Admission))
+                || (routines_only && matches!(job, Job::Routines));
+            if !all && !solo_job {
                 continue;
             }
             if let Some((period, drain_at)) = job.schedule()? {

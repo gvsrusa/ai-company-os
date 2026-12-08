@@ -10,10 +10,12 @@ import { attempt } from '@/app/t/[tenantId]/c/[companyId]/cowork/work/read';
 import { eventHref, transitionHref } from '@/app/t/[tenantId]/c/[companyId]/cowork/work/model';
 import {
   STAGE_TEXT,
+  admissionText,
   dependencyHref,
   findingsText,
   implementerText,
   type Assignment,
+  type RunAdmission,
 } from './model';
 
 const SATISFIED: Record<string, string> = {
@@ -48,6 +50,7 @@ export async function AssignmentDetail({
   a,
   people,
   canStart,
+  admission,
 }: {
   tenantId: string;
   objectiveId: string;
@@ -56,6 +59,8 @@ export async function AssignmentDetail({
   a: Assignment;
   people: People;
   canStart: boolean;
+  /** Cowork 15b: the shown run's admission; absent for a run with no admission record. */
+  admission?: RunAdmission | undefined;
 }) {
   const evidenceRead = await attempt(
     () => api(TaskEvidence, `/v1/tasks/${encodeURIComponent(a.taskId)}/evidence`, { tenantId }),
@@ -160,6 +165,17 @@ export async function AssignmentDetail({
                 <span className="text-muted-foreground">
                   at <Mono>{a.run.pullRequest.headSha.slice(0, 12)}</Mono>
                 </span>
+              </>
+            )}
+            {admission && (
+              <>
+                <br />
+                <span className="text-muted-foreground">
+                  Admission: {admissionText(admission)}
+                </span>{' '}
+                <Link href={`/t/${tenantId}/run/${a.run.id}#run-admission-h`}>
+                  Admission details
+                </Link>
               </>
             )}
           </p>

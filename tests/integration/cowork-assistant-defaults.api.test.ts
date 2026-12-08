@@ -561,4 +561,68 @@ describe('personal picker defaults', () => {
       source: 'employee',
     });
   });
+
+  it('records last-used values only when an authorized start commits (ADR-0222 §6)', async () => {
+    const t = (
+      await alice
+        .post(
+          `/v1/projects/${p.analyticsProject}/tasks`,
+          { title: 'Remember me', description: 'Do it.', acceptanceCriteria: ['Done'] },
+          h,
+        )
+        .expect(201)
+    ).body;
+    await alice
+      .post(
+        `/v1/tasks/${t.id}/transitions`,
+        { to: 'ready', reason: 'go' },
+        { ...h, 'If-Match': `"${t.version}"` },
+      )
+      .expect(200);
+    const before = await defaultsOf(ids.ada!, p.analyticsProject);
+    expect(before.lastUsed).toEqual({ model: null, permission: null, reasoning: null, at: null });
+    const key = { ...h, 'Idempotency-Key': `start-${randomUUID()}` };
+    const start = () => alice.post(`/v1/tasks/${t.id}/runs`, { agentId: ids.ada }, key);
+    const res = await start();
+    expect(res.status, JSON.stringify(res.body)).toBe(202);
+    const after = await defaultsOf(ids.ada!, p.analyticsProject);
+    // Only the model a run start applies; permission and reasoning are not applied by it.
+    expect(after.lastUsed).toMatchObject({
+      model: 'test:scripted',
+      permission: null,
+      reasoning: null,
+    });
+    expect(after.lastUsed.at).not.toBeNull();
+    // The person's own choices are unchanged, and the last-used model now resolves.
+    expect(after).toMatchObject({
+      model: { mode: 'lastUsed' },
+      permission: { mode: 'fixed', value: 'ask' },
+      reasoning: { mode: 'lastUsed' },
+    });
+    expect(after.resolved.model).toMatchObject({ state: 'ready', value: 'test:scripted' });
+    // A replay with the same key and a refused second start record nothing.
+    await start().expect(202);
+    await alice.post(`/v1/tasks/${t.id}/runs`, { agentId: ids.ada }, h).expect(409);
+    expect((await defaultsOf(ids.ada!, p.analyticsProject)).lastUsed).toEqual(after.lastUsed);
+    // Another person and another destination are untouched.
+    expect((await defaultsOf(ids.ada!, p.analyticsProject, carol)).lastUsed.at).toBeNull();
+    expect((await defaultsOf(ids.ada!, p.commerceProject)).lastUsed.at).toBeNull();
+    // The first use creates the person's row (revision 1, choices unchanged); later uses and
+    // saves keep their own meaning: a save against it keeps the last-used values.
+    expect(after.revision).toBe(1);
+    const saved = ResolvedPickerDefaults.parse(
+      (
+        await saveDefaults({
+          agentId: ids.ada,
+          projectId: p.analyticsProject,
+          revision: 1,
+          model: { mode: 'lastUsed' },
+          permission: { mode: 'fixed', value: 'autoReadOnly' },
+          reasoning: { mode: 'lastUsed' },
+        }).expect(200)
+      ).body,
+    );
+    expect(saved).toMatchObject({ revision: 2, permission: { value: 'autoReadOnly' } });
+    expect(saved.lastUsed).toEqual(after.lastUsed);
+  });
 });

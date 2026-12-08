@@ -434,6 +434,49 @@ describe('cowork team board', () => {
     expect(t.readiness.status).toBe('underway');
   });
 
+  it('shows each shown run’s admission disposition; a legacy run has none; reading writes nothing', async () => {
+    const shown = (b: ReturnType<typeof TeamBoard.parse>) =>
+      b.tasks.flatMap((t) => (t.run ? [t.run.id] : []));
+    const runs = shown(await board());
+    expect(runs.length).toBeGreaterThanOrEqual(2);
+    const admitted = await q<{ run_id: string }>(
+      `SELECT run_id::text AS run_id FROM admission_requests WHERE run_id = ANY($1::uuid[])`,
+      [runs],
+    );
+    expect(admitted.length).toBeGreaterThanOrEqual(2);
+    // Make one shown run a legacy run: no admission record (arranged, bypassing guard triggers).
+    const legacy = admitted[0]!.run_id;
+    await db.su.query('BEGIN');
+    await db.su.query('SET LOCAL session_replication_role = replica');
+    await db.su.query(`DELETE FROM admission_requests WHERE run_id = $1`, [legacy]);
+    await db.su.query('COMMIT');
+    const writes = async () =>
+      (
+        await q<{ n: string }>(
+          `SELECT (SELECT count(*) FROM admission_requests) + (SELECT count(*) FROM outbox_events)
+                  + (SELECT count(*) FROM agent_runs) AS n`,
+        )
+      )[0]!.n;
+    const before = await writes();
+    const b = await board();
+    expect(Object.keys(b.admission ?? {}).sort()).toEqual(
+      admitted
+        .map((r) => r.run_id)
+        .filter((r) => r !== legacy)
+        .sort(),
+    );
+    expect(b.admission?.[legacy]).toBeUndefined();
+    // Each badge says what the run's own admission reader says.
+    for (const [run, a] of Object.entries(b.admission ?? {})) {
+      const one = (await alice.get(`/v1/agent-runs/${run}/admission`, h).expect(200)).body;
+      expect(a).toEqual({ disposition: one.request.disposition, reason: one.request.reason });
+    }
+    // The auditor sees the same projection; a refresh changes nothing and writes nothing.
+    expect((await board(undefined, carol)).admission).toEqual(b.admission);
+    expect((await board()).admission).toEqual(b.admission);
+    expect(await writes()).toBe(before);
+  });
+
   it('lets an auditor read the board without action rights', async () => {
     const b = await board(undefined, carol);
     expect(b.viewer).toEqual({ canStart: false, canReview: false });

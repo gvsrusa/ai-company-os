@@ -9,7 +9,7 @@
 mod limits;
 pub(crate) mod reservations;
 pub(crate) mod scheduler;
-mod status;
+pub(crate) mod status;
 
 pub fn router() -> axum::Router<crate::App> {
     limits::router().merge(status::router())

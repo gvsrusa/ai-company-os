@@ -147,6 +147,21 @@ Source: `docs/design/cowork/BATCH4.md` §08b, decided under the founder's delega
    endpoint tries now (`None` without a group). Wiring it into the worker's run-call path is the
    integrator's hook; until then runs keep the single-reference path.
 
+   **Integration status (2026-12-08): not wired; run calls keep the single-reference path.** The
+   hook lives in `crates/api` and reads its tables as `app_runtime`, but run and planning model
+   calls are made by the worker (`crates/workflows` `model_target` and the planners, and the
+   TypeScript worker) as `aicos_worker`, which 0210 deliberately grants nothing on
+   `model_key_groups`, `model_key_group_members` or `model_key_attempts`. Wiring it honestly needs
+   (a) a migration granting the worker a scoped read of the group, its members and the latest
+   per-reference backoff, and (b) a per-reference attempt record for run calls, written before
+   transmission inside the spend ledger's claim (`authorized_chat`), so that a 401/403/404/429
+   releases only that attempt's reservation and advances while a 5xx or timeout keeps it and
+   stops. Both change the worker's least-privilege grants and the billing path; no migration
+   number is reserved for the integrator in Batch 4 (0209–0219 are slice-owned), and no real
+   provider's rotation is qualified. This is a follow-up slice with its own migration and an
+   amendment of this addendum; an endpoint with a key group is used by run calls through its
+   single `credential_ref` until then.
+
 RLS: ENABLE + FORCE on all four tables, tenant + active member for reads, owner/admin as
 themselves for inserts, the claimer for finishing an attempt; composite tenant/company FKs; the
 worker role has no grant. No secret value is stored in any row, event, receipt or log.

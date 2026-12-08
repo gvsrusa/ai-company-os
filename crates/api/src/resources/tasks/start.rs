@@ -66,6 +66,29 @@ async fn handle(app: &App, id: &RequestId, task: &str, req: Request) -> Result<R
         stored
     } else {
         let dto = create(app, &mut ctx, id, &task, &data, head.as_deref(), None).await?;
+        // ADR-0222 §6: the person's authorized start succeeded; remember the model it applied (its
+        // first route) for this employee and destination. Permission and reasoning are not applied
+        // by a run start, so they are left as they were. A replay or a refusal records nothing.
+        let (company, project, agent, model): (String, String, String, Option<String>) =
+            sqlx::query_as(
+                "SELECT company_id::text,project_id::text,agent_id::text,model_routes[1]
+                   FROM agent_runs WHERE id=$1::text::uuid",
+            )
+            .bind(dto["id"].as_str().ok_or(Problem::Internal)?)
+            .fetch_one(&mut *ctx.tx)
+            .await?;
+        crate::resources::assistant_settings::record_use(
+            &mut ctx.tx,
+            &ctx.tenant,
+            &company,
+            &ctx.user,
+            &agent,
+            Some(&project),
+            model.as_deref(),
+            None,
+            None,
+        )
+        .await?;
         idem.store_status(&mut ctx.tx, StatusCode::ACCEPTED, &dto)
             .await?;
         (StatusCode::ACCEPTED, dto)

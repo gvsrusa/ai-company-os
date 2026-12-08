@@ -72,7 +72,12 @@ assistant-settings` and `GET /v1/companies/{companyId}/assistant-settings` under
   existing active/paused transition, version-bumped as before.
 - A remembered choice outside current authority produces a reviewable reason before dispatch,
   rather than being silently replaced or sent.
-- `record_use` is not yet called by plan drafting; until the integrator wires it, `lastUsed`
-  resolves to the employee's first allowed route.
+- `record_use` is called (2026-12-08) in the committing transaction of a person's direct run start
+  (`POST /v1/tasks/{taskId}/runs`) and of a Cowork plan draft (composer prompt), recording only
+  the model the use applied (the run's or planner's first route) for that person, employee and
+  project; permission and reasoning are not applied by either, so they are left unchanged.
+  Previews, refusals and idempotent replays record nothing. Automatic starts (authorized intents,
+  plan launches, mandates, routines) are not a person's picker choice and record nothing. The
+  composer mounts the selected employee's prompt suggestions as editable draft text.
 - The older `PATCH /v1/agents/{agentId}` can still change status without the route check; that
   path predates this ADR and is unchanged.

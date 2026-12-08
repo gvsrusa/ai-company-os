@@ -63,8 +63,11 @@ the disposition ("what happened when it was due"), and the two must not be blend
 
 ## Consequences
 
-- The scheduler is the `aicos-api fire-routines` job. Registering it on a timer is left to the
-  integrator.
+- The scheduler is the `aicos-api fire-routines` job, also registered as the API's `Routines`
+  background job (every `ROUTINES_POLL_MS`, default 15 s; drains while a full batch of 20 was
+  leased). It runs with the other recovery jobs, or alone with `ROUTINES_SCHEDULER=true` when
+  `AICOS_BACKGROUND_JOBS=false`; `ROUTINES_SCHEDULER=false` turns it off. Every API instance may
+  run it: the occurrence lease admits one decider.
 - Only fresh context exists. Continuing a conversation or pinning private files waits for slice 09.
 - Recurrence (19b) extends this table with new revisions and kinds. The occurrence identity
   `(routine, revision, due_at)` already admits it.

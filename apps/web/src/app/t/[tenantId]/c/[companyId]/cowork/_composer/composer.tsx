@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import Link from 'next/link';
-import { AgentList, ObjectiveList, ProjectPage } from '@aicos/contracts';
+import { AgentList, AssistantSettingsList, ObjectiveList, ProjectPage } from '@aicos/contracts';
 import { api } from '@/server/api';
 import { canCreateProjects, loadTenant } from '@/server/data';
 import { ComposerForm, type ComposerPlanner, type ComposerProject } from './composer-form';
@@ -36,10 +36,12 @@ export async function CoworkComposer({
         member role.
       </p>
     );
-  const [projects, objectives, agents] = await Promise.all([
+  const [projects, objectives, agents, settings] = await Promise.all([
     api(ProjectPage, `/v1/companies/${c}/projects?limit=100`, t),
     api(ObjectiveList, `/v1/companies/${c}/objectives`, t),
     api(AgentList, `/v1/companies/${c}/agents`, t),
+    // ADR-0222: each assistant's prompt suggestions. Optional: without them the composer works.
+    api(AssistantSettingsList, `/v1/companies/${c}/assistant-settings`, t),
   ]);
   const failed = [projects, objectives, agents].find((r) => !r.ok);
   if (failed && !failed.ok)
@@ -70,6 +72,9 @@ export async function CoworkComposer({
           : null,
       };
     });
+  const suggestions = new Map(
+    settings.ok ? settings.data.items.map((s) => [s.agentId, s.suggestions]) : [],
+  );
   // ADR-0143: a planner on a private worker pool plans there (one tool-free call).
   const planners: ComposerPlanner[] = agents.data.items
     .filter((a) => a.status === 'active')
@@ -77,6 +82,7 @@ export async function CoworkComposer({
       id: a.id,
       name: a.name,
       label: `${a.name} (${a.roleTitle})${a.workerPoolId ? ', private worker pool' : ''}`,
+      suggestions: suggestions.get(a.id) ?? [],
     }));
   if (open.length === 0)
     return (

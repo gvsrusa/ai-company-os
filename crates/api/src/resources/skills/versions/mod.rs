@@ -24,7 +24,7 @@ mod install;
 pub(crate) mod manifest;
 mod resolve;
 
-pub(crate) use resolve::record_run;
+pub(crate) use resolve::{agent_tools, record_run};
 // Cowork 06b (`skills::intake`) reuses the install flow.
 pub(in crate::resources::skills) use install::{
     current_revision, existing, pin, revoked, version_taken,

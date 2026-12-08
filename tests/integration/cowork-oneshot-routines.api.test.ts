@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { OneShotRoutine } from '@aicos/contracts';
 import { OneShotRoutineList } from '@aicos/contracts';
 import { routineWorld, utcMinute, type RoutineWorld } from '../support/routines.js';
+import { startNative, stopNative } from '../support/native-api.js';
 
 /**
  * Cowork 19a (ADR-0231): one approved local-time trigger produces at most one task and one
@@ -414,5 +415,34 @@ describe('Cowork 19a: firing one occurrence', () => {
     await w.fire();
     expect(await spend(first)).toMatchObject([{ reserved_micros: '1000000' }]);
     expect(await spend(second)).toEqual([]);
+  });
+});
+
+describe('Cowork 19a: the registered scheduler', () => {
+  it('an API with ROUTINES_SCHEDULER=true fires a due approved occurrence on its timer', async () => {
+    const r = await w.approve(w.alice);
+    await w.shift(r.id, 4);
+    // A second API process with every other background job off (ADR-0231 consequences).
+    const scheduler = await startNative(w.db.runtimeUrl, {
+      NODE_ENV: 'test',
+      TEMPORAL_TASK_QUEUE: w.taskQueue,
+      ROUTINES_SCHEDULER: 'true',
+      ROUTINES_POLL_MS: '200',
+    });
+    try {
+      const deadline = Date.now() + 30_000;
+      while ((await occ(r.id)).state !== 'fired' && Date.now() < deadline)
+        await new Promise((done) => setTimeout(done, 200));
+    } finally {
+      await stopNative(scheduler.child);
+    }
+    const o = await occ(r.id);
+    expect(o).toMatchObject({ state: 'fired', claim_count: 1 });
+    const tasks = await tasksOf(o.id);
+    expect(tasks).toHaveLength(1);
+    expect((await runsOf(tasks[0]!.id)).map((x) => x.id)).toEqual([o.run_id]);
+    const record = await w.read(w.alice, r.id);
+    expect(record).toMatchObject({ authority: 'consumed', runId: o.run_id });
+    expect(record.history.map((e) => e.kind)).toEqual(['approved', 'fired']);
   });
 });
