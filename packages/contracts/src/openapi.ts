@@ -501,6 +501,16 @@ import {
   RecurringRoutineTerms,
 } from './routine-recurrence.js';
 import {
+  ConversationRoutineList,
+  RoutineDraftApproval,
+  RoutineDraftPreview,
+  RoutineDraftTerms,
+  RoutineOccurrencePage,
+  RoutinePresetList,
+  RoutineRunNow,
+  RoutineRunNowResult,
+} from './routine-presets.js';
+import {
   CliInventoryReceipt,
   CliInventoryReport,
   InstallationCliInventory,
@@ -1763,6 +1773,13 @@ export const API_ROUTES = [
   ['post', '/v1/recurring-routines/:routineId/resume'],
   ['post', '/v1/recurring-routines/:routineId/cancel'],
   ['post', '/v1/agent-runs/:runId/routine-proposals'],
+  // ADR-0231 addendum 2 (Cowork 19c): presets, conversation drafts, Run now and the ledger.
+  ['get', '/v1/companies/:companyId/routine-presets'],
+  ['post', '/v1/cowork-sessions/:sessionId/routine-drafts/preview'],
+  ['post', '/v1/cowork-sessions/:sessionId/routine-drafts'],
+  ['get', '/v1/cowork-sessions/:sessionId/routines'],
+  ['get', '/v1/recurring-routines/:routineId/occurrences'],
+  ['post', '/v1/recurring-routines/:routineId/run-now'],
   // ADR-0232 (Cowork 20): Telegram chat bindings, chat drafts and the web sign-in handoff.
   ['get', '/v1/companies/:companyId/channels/telegram'],
   ['put', '/v1/companies/:companyId/channels/telegram'],
@@ -2426,6 +2443,101 @@ function oneShotRoutinePaths() {
           '409': problem('Already fired, ended or cancelled (`routine_not_cancellable`)'),
           '412': problem('Stale version'),
           '428': problem('If-Match required'),
+        },
+      }),
+    },
+  };
+}
+
+/** ADR-0231 addendum 2 (19c): presets, conversation drafts, Run now and the ledger. */
+function routinePresetPaths() {
+  const session = z.object({ sessionId: Uuid });
+  const routine = z.object({ routineId: Uuid });
+  const required = tenantHeader.extend({ 'idempotency-key': z.string().min(8).max(128) });
+  return {
+    '/v1/companies/{companyId}/routine-presets': {
+      get: op({
+        requestParams: { path: z.object({ companyId: Uuid }), header: tenantHeader },
+        responses: {
+          '200': { description: 'The schedule presets', ...json(RoutinePresetList) },
+          ...errors,
+        },
+      }),
+    },
+    '/v1/cowork-sessions/{sessionId}/routine-drafts/preview': {
+      post: op({
+        requestParams: { path: session, header: tenantHeader },
+        requestBody: json(RoutineDraftTerms),
+        responses: {
+          '200': {
+            description: 'What would run; nothing is written',
+            ...json(RoutineDraftPreview),
+          },
+          ...errors,
+        },
+      }),
+    },
+    '/v1/cowork-sessions/{sessionId}/routine-drafts': {
+      post: op({
+        requestParams: { path: session, header: required },
+        requestBody: json(RoutineDraftApproval),
+        responses: {
+          '201': { description: 'Approved', headers: etag, ...json(RecurringRoutine) },
+          ...errors,
+          '403': problem('Positive caps without an owner (`routine_owner_required`)'),
+          '409': problem(
+            'The employee, policy or project no longer allows the run (`routine_terms_unavailable`)',
+          ),
+          '412': problem('The preview changed (`routine_preview_stale`)'),
+          '422': problem('Idempotency-Key reused with another body (`idempotency_key_reuse`)'),
+        },
+      }),
+    },
+    '/v1/cowork-sessions/{sessionId}/routines': {
+      get: op({
+        requestParams: { path: session, header: tenantHeader },
+        responses: {
+          '200': {
+            description: 'The routines of the conversation, newest first',
+            ...json(ConversationRoutineList),
+          },
+          ...errors,
+        },
+      }),
+    },
+    '/v1/recurring-routines/{routineId}/occurrences': {
+      get: op({
+        requestParams: {
+          path: routine,
+          header: tenantHeader,
+          query: z.object({
+            before: Uuid.optional(),
+            limit: z.coerce.number().int().min(1).max(50).optional(),
+          }),
+        },
+        responses: {
+          '200': { description: 'The ledger, newest first', ...json(RoutineOccurrencePage) },
+          ...errors,
+        },
+      }),
+    },
+    '/v1/recurring-routines/{routineId}/run-now': {
+      post: op({
+        requestParams: { path: routine, header: required },
+        requestBody: json(RoutineRunNow),
+        responses: {
+          '200': { description: 'The earlier request with this key', ...json(RoutineRunNowResult) },
+          '201': {
+            description: 'One manual occurrence, fired or denied with why',
+            ...json(RoutineRunNowResult),
+          },
+          ...errors,
+          '403': problem(
+            'Not the sponsor, an owner or an admin (`routine_run_now_forbidden`); paid terms need an owner (`routine_owner_required`)',
+          ),
+          '409': problem('Not enabled, expired or fleet stopped (`routine_authority_conflict`)'),
+          '412': problem('The terms revision changed (`routine_terms_changed`)'),
+          '422': problem('Idempotency-Key reused with another body (`idempotency_key_reuse`)'),
         },
       }),
     },
@@ -5717,6 +5829,7 @@ export function buildOpenApi(): OpenApiDocument {
       ...folderIntakePaths(),
       ...oneShotRoutinePaths(),
       ...recurringRoutinePaths(),
+      ...routinePresetPaths(),
       ...channelBindingPaths(),
       ...channelPairingPaths(),
       ...feedbackPaths(),

@@ -7,7 +7,7 @@
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Cron {
+pub(in crate::resources::routines) struct Cron {
     minutes: u64,
     hours: u32,
     days: u32,

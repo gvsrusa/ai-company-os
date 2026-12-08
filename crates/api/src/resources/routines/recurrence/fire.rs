@@ -29,7 +29,7 @@ use serde_json::json;
 use sqlx::Row;
 
 /// What current authority decides before any effect, if it refuses the firing (pure).
-pub(super) fn refusal(
+pub(in crate::resources::routines) fn refusal(
     sponsor_role: Option<&str>,
     paid: bool,
     context_revision: Option<Option<i32>>,
