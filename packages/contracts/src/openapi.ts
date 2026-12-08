@@ -12,6 +12,7 @@ import {
 import { TaskCoordinator, TaskCoordinatorUpdate } from './task-coordinator.js';
 import { CompanyAdmission, CompanyAdmissionUpdate, StopReport } from './company-admission.js';
 import { CompanyAdmissionLimits, CompanyAdmissionLimitsUpdate } from './admission-reservations.js';
+import { AdmissionRequestStatus, RunAdmission } from './admission-status.js';
 import { CompanyMonitor, MonitorRuleName, MonitorRuleUpdate } from './monitor.js';
 import { RunReviewCreate, RunReviewList } from './run-reviews.js';
 import {
@@ -858,6 +859,9 @@ export const API_ROUTES = [
   // ADR-0221: the owner's authorization of unattended paid work and this company's requests.
   ['get', '/v1/companies/:companyId/admission-limits'],
   ['put', '/v1/companies/:companyId/admission-limits'],
+  // Cowork 15b: one admission request's read-only status, by request or by run.
+  ['get', '/v1/companies/:companyId/admission-requests/:requestId'],
+  ['get', '/v1/agent-runs/:runId/admission'],
   // ADR-0202: what is stopped and what is still unresolved, per company and for the fleet.
   ['get', '/v1/tenants/:tenantId/stop-report'],
   // ADR-0203: the rules monitor (observations; one deterministic rule may pause the company).
@@ -1484,6 +1488,11 @@ export function buildOpenApi(): OpenApiDocument {
           },
         }),
       },
+      // Cowork 15b: one admission request's read-only status, by request or by run.
+      '/v1/companies/{companyId}/admission-requests/{requestId}': {
+        get: tenantGet({ companyId: Uuid, requestId: Uuid }, AdmissionRequestStatus),
+      },
+      '/v1/agent-runs/{runId}/admission': { get: tenantGet({ runId: Uuid }, RunAdmission) },
       // ADR-0203: the rules monitor; observation mode by default.
       '/v1/companies/{companyId}/monitor': {
         get: tenantGet({ companyId: Uuid }, CompanyMonitor),
