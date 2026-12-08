@@ -24,6 +24,18 @@ export const ERROR_CODES = {
   /** ADR-0230: only a steward of the addressed assignment reads, acknowledges or opens its
    * mail. Listed before forbidden. */
   team_mail_recipient_required: 403,
+  /** ADR-0230 (17b): the caller does not act for the leader assignment (or the run is not the
+   * leader's current mandated run). Listed before forbidden. */
+  team_assignment_leader_required: 403,
+  /** ADR-0230 (17b): only the parent sponsor, or an owner or admin, decides a delegation. Listed
+   * before forbidden. */
+  team_assignment_authority_required: 403,
+  /** ADR-0230 (17b): only a steward of the child assignment binds its run or stages results.
+   * Listed before forbidden. */
+  team_assignment_child_steward_required: 403,
+  /** ADR-0230 (17b): the reviewer is not independent of the aggregate (author, proposer,
+   * submitter or leader steward). Listed before forbidden. */
+  team_assignment_review_ineligible: 403,
   /** ADR-0231: only an owner approves a routine with positive unattended spend. Listed before
    * forbidden. */
   routine_owner_required: 403,
@@ -325,6 +337,30 @@ export const ERROR_CODES = {
   team_mail_attachment_revoked: 409,
   /** ADR-0230: the attachment's bytes are no longer available as they were sent. */
   team_mail_attachment_inaccessible: 409,
+  /** ADR-0230 (17b): the client request id was used for a different delegation from this leader. */
+  team_assignment_key_reused: 409,
+  /** ADR-0230 (17b): the leader's parent mandate is missing, revoked or expired. */
+  team_assignment_parent_inactive: 409,
+  /** ADR-0230 (17b): the cap or expiry exceeds the parent mandate's envelope or expiry. */
+  team_assignment_scope_exceeded: 409,
+  /** ADR-0230 (17b): the parent envelope has too little headroom left for this child's cap. */
+  team_assignment_headroom_exhausted: 409,
+  /** ADR-0230 (17b): the delegation is not in a state that allows this decision. */
+  team_assignment_state_conflict: 409,
+  /** ADR-0230 (17b): the child assignment is closed or held by no AI employee. */
+  team_assignment_child_unavailable: 409,
+  /** ADR-0230 (17b): the run is not an eligible child run of this delegation. */
+  team_assignment_run_ineligible: 409,
+  /** ADR-0230 (17b): the result is not the bound child run's verified bytes inside its scope. */
+  team_assignment_result_ineligible: 409,
+  /** ADR-0230 (17b): a staged result's bytes no longer match its recorded digest. */
+  team_assignment_result_inaccessible: 409,
+  /** ADR-0230 (17b): selected results conflict on one base and the conflict is not resolved. */
+  team_assignment_conflict_unresolved: 409,
+  /** ADR-0230 (17b): the reviewer has not opened every selected result. */
+  team_assignment_result_unopened: 409,
+  /** ADR-0230 (17b): the child run's delegation ended, expired or lost its parent mandate. */
+  team_assignment_inactive: 409,
   /** ADR-0219 (09b): no approved private path for intake bytes; nothing was sent or requested. */
   folder_intake_unavailable: 409,
   /** ADR-0219 (09b): the folder's installation runs a worker without that capability. */

@@ -68,6 +68,22 @@ export const TeamMailSend = z
   .meta({ id: 'TeamMailSend' });
 export type TeamMailSend = z.infer<typeof TeamMailSend>;
 
+/**
+ * `POST /v1/agent-runs/{runId}/team-mail` (run envelope as bearer, ADR-0230 17b): the sender
+ * assignment, plan and acting sponsor come from the authenticated run and cannot be supplied.
+ */
+export const TeamMailRunSend = z
+  .object({
+    recipientKey: PlanTaskKey,
+    clientMessageId: TeamMailClientMessageId,
+    body: z.string().trim().min(1).max(TEAM_MAIL_BODY_MAX),
+    attachments: z.array(TeamMailAttachmentRef).max(TEAM_MAIL_ATTACHMENTS_MAX).optional(),
+    relatedApprovalId: Uuid.nullable().optional(),
+  })
+  .strict()
+  .meta({ id: 'TeamMailRunSend' });
+export type TeamMailRunSend = z.infer<typeof TeamMailRunSend>;
+
 /** `POST /v1/team-mail/{messageId}/attachments/{position}/revocation`. */
 export const TeamMailRevoke = z
   .object({ reason: z.string().trim().min(1).max(500) })
@@ -148,6 +164,8 @@ export const TeamMailMessage = z
       .object({
         assignment: AssignmentRef,
         employee: Employee,
+        /** ADR-0230 (17b): the authenticated run that sent it; null when a person sent it. */
+        runId: Uuid.nullable(),
         actingPrincipal: z.object({ type: z.literal('user'), id: Uuid }).strict(),
         /** The parent authority: the acting person's membership, or their mandate for the task. */
         authority: z

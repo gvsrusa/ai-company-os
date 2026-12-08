@@ -55,7 +55,8 @@ function Message({
           {sender.employee ? ` (${sender.employee.name})` : ''}
         </h3>
         <p className={quiet}>
-          Sent by {personLabel(sender.actingPrincipal.id, people)} under their{' '}
+          {sender.runId ? 'Sent by its agent run for ' : 'Sent by '}
+          {personLabel(sender.actingPrincipal.id, people)} under their{' '}
           {sender.authority.kind === 'mandate' ? 'mandate' : 'membership'}
           {sender.authority.status === 'expired' ? ', which has since ended' : ''} · to{' '}
           {m.recipient.assignment.title ?? m.recipient.assignment.key}

@@ -177,6 +177,10 @@ export default async function ObjectiveTeam({
                   {board.tasks.length} from this plan · read {when(board.observedAt)} ·{' '}
                   <Link href={`${base}/mail?${new URLSearchParams({ draft: plan.draftId })}`}>
                     Mail
+                  </Link>{' '}
+                  ·{' '}
+                  <Link href={`${base}/delegation?${new URLSearchParams({ draft: plan.draftId })}`}>
+                    Delegation
                   </Link>
                 </span>
               </div>

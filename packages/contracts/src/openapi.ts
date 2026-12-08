@@ -358,8 +358,28 @@ import {
   TeamMailMailboxQuery,
   TeamMailMessage,
   TeamMailRevoke,
+  TeamMailRunSend,
   TeamMailSend,
 } from './team-mail.js';
+import {
+  TeamAssignment,
+  TeamAssignmentAdmit,
+  TeamAssignmentAggregate,
+  TeamAssignmentAggregateReview,
+  TeamAssignmentBindRun,
+  TeamAssignmentBoard,
+  TeamAssignmentPropose,
+  TeamAssignmentQuery,
+  TeamAssignmentReconcile,
+  TeamAssignmentReconciliation,
+  TeamAssignmentRemove,
+  TeamAssignmentResolution,
+  TeamAssignmentResolve,
+  TeamAssignmentResult,
+  TeamAssignmentResultStage,
+  TeamAssignmentReview,
+  TeamAssignmentRunPropose,
+} from './team-assignments.js';
 import {
   OneShotRoutine,
   OneShotRoutineApproval,
@@ -1481,6 +1501,21 @@ export const API_ROUTES = [
   ['post', '/v1/team-mail/:messageId/acknowledgement'],
   ['get', '/v1/team-mail/:messageId/attachments/:position'],
   ['post', '/v1/team-mail/:messageId/attachments/:position/revocation'],
+  // ADR-0230 addendum (Cowork 17b): bounded child delegations and their independent review.
+  ['post', '/v1/agent-runs/:runId/team-mail'],
+  ['get', '/v1/objectives/:objectiveId/team-assignments'],
+  ['post', '/v1/objectives/:objectiveId/team-assignments'],
+  ['post', '/v1/agent-runs/:runId/team-assignments'],
+  ['get', '/v1/team-assignments/:assignmentId'],
+  ['post', '/v1/team-assignments/:assignmentId/review'],
+  ['post', '/v1/team-assignments/:assignmentId/admission'],
+  ['post', '/v1/team-assignments/:assignmentId/removal'],
+  ['post', '/v1/team-assignments/:assignmentId/child-run'],
+  ['post', '/v1/team-assignments/:assignmentId/results'],
+  ['get', '/v1/team-assignment-results/:resultId/content'],
+  ['post', '/v1/objectives/:objectiveId/team-assignments/reconciliation'],
+  ['post', '/v1/objectives/:objectiveId/team-assignments/resolutions'],
+  ['post', '/v1/objectives/:objectiveId/team-assignments/reviews'],
   // ADR-0231 (Cowork 19a): one-shot routines.
   ['post', '/v1/companies/:companyId/routines/preview'],
   ['get', '/v1/companies/:companyId/routines'],
@@ -2109,6 +2144,186 @@ function teamMailPaths() {
           '403': problem('Not the sender (`team_mail_sender_unauthorized`)'),
         },
       }),
+    },
+  };
+}
+
+/** ADR-0230 addendum (Cowork 17b): delegations, staged results and the aggregate review. */
+function teamAssignmentPaths() {
+  const objective = z.object({ objectiveId: Uuid });
+  const assignment = z.object({ assignmentId: Uuid });
+  const runParams = z.object({ runId: Uuid });
+  const decision = (body: z.ZodType, what: string, conflicts: string) =>
+    op({
+      requestParams: { path: assignment, header: tenantHeader.extend({ 'if-match': z.string() }) },
+      requestBody: json(body),
+      responses: {
+        '200': { description: what, ...json(TeamAssignment) },
+        ...errors,
+        '403': problem(
+          'Not the parent sponsor, an owner or admin (`team_assignment_authority_required`) or a child steward (`team_assignment_child_steward_required`)',
+        ),
+        '409': problem(conflicts),
+        '412': problem('Stale generation'),
+        '428': problem('If-Match required'),
+      },
+    });
+  const created = (body: z.ZodType, schema: z.ZodType, what: string, conflicts: string) =>
+    op({
+      requestParams: { path: objective, header: tenantHeader },
+      requestBody: json(body),
+      responses: {
+        '200': { description: 'Replay', ...json(schema) },
+        '201': { description: what, ...json(schema) },
+        ...errors,
+        '403': problem(
+          'Not the parent sponsor or an owner or admin (`team_assignment_authority_required`), or not an independent reviewer (`team_assignment_review_ineligible`)',
+        ),
+        '409': problem(conflicts),
+      },
+    });
+  const runOp = (body: z.ZodType, schema: z.ZodType, what: string, forbidden: string) => ({
+    post: {
+      // The hosted worker's signed run envelope: the sender or leader comes from the run.
+      security: [{ bearer: [] }],
+      requestParams: { path: runParams },
+      requestBody: json(body),
+      responses: {
+        '200': { description: 'Replay', ...json(schema) },
+        '201': { description: what, ...json(schema) },
+        '400': problem('Validation failed, or a caller-supplied sender, plan or parent'),
+        '401': problem('No valid run envelope for this run'),
+        '403': problem(forbidden),
+        '404': errors['404'],
+        '409': problem(
+          'Refused: `team_assignment_inactive`, `run_effect_refused` or a state conflict',
+        ),
+      },
+    },
+  });
+  return {
+    '/v1/agent-runs/{runId}/team-mail': runOp(
+      TeamMailRunSend,
+      TeamMailMessage,
+      'Sent by the run (delivered or undelivered)',
+      "The run is not its assignment's current mandated run (`team_mail_sender_unauthorized`)",
+    ),
+    '/v1/agent-runs/{runId}/team-assignments': runOp(
+      TeamAssignmentRunPropose,
+      TeamAssignment,
+      'Proposed by the leader run',
+      "The run is not the leader's current mandated run (`team_assignment_leader_required`)",
+    ),
+    '/v1/objectives/{objectiveId}/team-assignments': {
+      get: op({
+        requestParams: { path: objective, header: tenantHeader, query: TeamAssignmentQuery },
+        responses: {
+          '200': { description: 'Leaders, delegations and results', ...json(TeamAssignmentBoard) },
+          ...errors,
+        },
+      }),
+      post: created(
+        TeamAssignmentPropose,
+        TeamAssignment,
+        'Proposed',
+        'Key reused, parent inactive, scope exceeded or child unavailable (`team_assignment_*`)',
+      ),
+    },
+    '/v1/team-assignments/{assignmentId}': {
+      get: op({
+        requestParams: { path: assignment, header: tenantHeader },
+        responses: { '200': { description: 'The delegation', ...json(TeamAssignment) }, ...errors },
+      }),
+    },
+    '/v1/team-assignments/{assignmentId}/review': {
+      post: decision(
+        TeamAssignmentReview,
+        'Approved or rejected',
+        'Not proposed (`team_assignment_state_conflict`)',
+      ),
+    },
+    '/v1/team-assignments/{assignmentId}/admission': {
+      post: decision(
+        TeamAssignmentAdmit,
+        'Admitted (cap reserved) or already admitted',
+        'Not approved, parent inactive, child unavailable or headroom exhausted (`team_assignment_headroom_exhausted`)',
+      ),
+    },
+    '/v1/team-assignments/{assignmentId}/removal': {
+      post: decision(
+        TeamAssignmentRemove,
+        'Removed; new effects fenced',
+        'Already ended (`team_assignment_state_conflict`)',
+      ),
+    },
+    '/v1/team-assignments/{assignmentId}/child-run': {
+      post: decision(
+        TeamAssignmentBindRun,
+        'The child run is bound',
+        'Not awaiting a run (`team_assignment_state_conflict`) or ineligible run (`team_assignment_run_ineligible`)',
+      ),
+    },
+    '/v1/team-assignments/{assignmentId}/results': {
+      post: op({
+        requestParams: { path: assignment, header: tenantHeader },
+        requestBody: json(TeamAssignmentResultStage),
+        responses: {
+          '200': { description: 'Replay', ...json(TeamAssignmentResult) },
+          '201': { description: 'Staged against its base', ...json(TeamAssignmentResult) },
+          ...errors,
+          '403': problem('Not a child steward (`team_assignment_child_steward_required`)'),
+          '409': problem(
+            "Not running (`team_assignment_state_conflict`) or not the bound run's verified bytes in scope (`team_assignment_result_ineligible`)",
+          ),
+        },
+      }),
+    },
+    '/v1/team-assignment-results/{resultId}/content': {
+      get: op({
+        requestParams: { path: z.object({ resultId: Uuid }), header: tenantHeader },
+        responses: {
+          '200': {
+            description: 'The pinned bytes, never cached; opening is recorded for the viewer',
+            content: {
+              'application/octet-stream': { schema: { type: 'string', format: 'binary' } },
+            },
+          },
+          ...errors,
+          '409': problem('Bytes changed (`team_assignment_result_inaccessible`)'),
+        },
+      }),
+    },
+    '/v1/objectives/{objectiveId}/team-assignments/reconciliation': {
+      post: op({
+        requestParams: { path: objective, header: tenantHeader },
+        requestBody: json(TeamAssignmentReconcile),
+        responses: {
+          '200': {
+            description: 'Descendants closed and charges settled',
+            ...json(TeamAssignmentReconciliation),
+          },
+          ...errors,
+          '403': problem(
+            'Not the parent sponsor, an owner or admin (`team_assignment_authority_required`)',
+          ),
+        },
+      }),
+    },
+    '/v1/objectives/{objectiveId}/team-assignments/resolutions': {
+      post: created(
+        TeamAssignmentResolve,
+        TeamAssignmentResolution,
+        'Conflict resolved',
+        'No conflict there, or already resolved differently (`team_assignment_state_conflict`)',
+      ),
+    },
+    '/v1/objectives/{objectiveId}/team-assignments/reviews': {
+      post: created(
+        TeamAssignmentAggregateReview,
+        TeamAssignmentAggregate,
+        'Aggregate decision recorded',
+        'Unresolved conflict (`team_assignment_conflict_unresolved`), unopened (`team_assignment_result_unopened`) or ineligible result',
+      ),
     },
   };
 }
@@ -4277,6 +4492,7 @@ export function buildOpenApi(): OpenApiDocument {
       },
       ...fileBatchPaths(),
       ...teamMailPaths(),
+      ...teamAssignmentPaths(),
       ...folderIntakePaths(),
       ...oneShotRoutinePaths(),
       ...channelBindingPaths(),

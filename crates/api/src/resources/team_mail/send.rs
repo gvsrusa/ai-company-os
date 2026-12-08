@@ -10,7 +10,12 @@ use super::{
 use crate::{
     App,
     http::{Entity, Problem, RequestId},
-    resources::{change::Change, valid_dto_uuid},
+    resources::{
+        TenantScope,
+        change::Change,
+        team_assignments::{RunSender, run_envelope, run_sender},
+        valid_dto_uuid,
+    },
     tenants::issue,
 };
 use axum::{
@@ -323,6 +328,68 @@ async fn send_inner(
     let mut ctx = scope(app, req.headers(), None, "task.write").await?;
     let objective = uuid_param("objectiveId", &objective)?;
     let d = parse(input::object(&req)?)?;
+    let (status, dto) = deliver(&mut ctx, id, &objective, &d, None).await?;
+    ctx.tx.commit().await?;
+    Ok((status, Entity(dto)).into_response())
+}
+
+/// `POST /v1/agent-runs/{run_id}/team-mail`: the sender is the authenticated run's own
+/// assignment, acting under its sponsor's active mandate. A caller-supplied sender, plan or
+/// acting person is refused; the recipient assignment and source disclosure are re-checked as
+/// for a person, and delivery confers no authority to start anything.
+pub(super) async fn send_as_run(
+    State(app): State<App>,
+    Extension(id): Extension<RequestId>,
+    Path(run): Path<String>,
+    req: Request,
+) -> Response {
+    send_as_run_inner(&app, &id, run, req)
+        .await
+        .unwrap_or_else(|e| e.response(&id))
+}
+
+async fn send_as_run_inner(
+    app: &App,
+    id: &RequestId,
+    run: String,
+    req: Request,
+) -> Result<Response, Problem> {
+    // Authenticate the run before reading anything it sent.
+    run_envelope(app, req.headers(), &run)?;
+    let body = input::object(&req)?;
+    let supplied: Vec<Value> = ["senderKey", "draftId", "actingUserId", "senderRunId"]
+        .iter()
+        .filter(|k| body.contains_key(**k))
+        .map(|k| {
+            issue(
+                k,
+                "The sender comes from the authenticated run; it cannot be supplied",
+            )
+        })
+        .collect();
+    if !supplied.is_empty() {
+        return Err(input::invalid(supplied));
+    }
+    let (mut ctx, sender) =
+        run_sender(app, req.headers(), &run, "team_mail_sender_unauthorized").await?;
+    let mut resolved = body.clone();
+    resolved.insert("draftId".into(), json!(sender.draft));
+    resolved.insert("senderKey".into(), json!(sender.key));
+    let d = parse(&resolved)?;
+    let objective = sender.objective.clone();
+    let (status, dto) = deliver(&mut ctx, id, &objective, &d, Some(&sender)).await?;
+    ctx.tx.commit().await?;
+    Ok((status, Entity(dto)).into_response())
+}
+
+async fn deliver(
+    ctx: &mut TenantScope,
+    id: &RequestId,
+    objective: &str,
+    d: &Draft,
+    agent: Option<&RunSender>,
+) -> Result<(StatusCode, Value), Problem> {
+    let objective = objective.to_owned();
     let (draft, company, project) = applied_plan(&mut ctx.tx, &objective, Some(&d.draft))
         .await?
         .ok_or(Problem::MissingDetail(
@@ -340,20 +407,27 @@ async fn send_inner(
             .position(|a| a.key == key)
             .map(|i| found.swap_remove(i))
     };
-    let sender = take(&mut found, &d.sender).ok_or(Problem::MissingDetail(
+    let mut sender = take(&mut found, &d.sender).ok_or(Problem::MissingDetail(
         "The sender is not an assignment of this plan.",
     ))?;
     let recipient = take(&mut found, &d.recipient).ok_or(Problem::MissingDetail(
         "The recipient is not an assignment of this plan.",
     ))?;
-    if !sender.steward {
+    if let Some(a) = agent {
+        // The agent's assignment, employee and parent authority, as the run resolved them.
+        if sender.task != a.task {
+            return Err(Problem::Internal);
+        }
+        sender.agent = a.agent.clone();
+        sender.own_mandate = Some(a.mandate.clone());
+    } else if !sender.steward {
         return Err(Problem::Refused(
             StatusCode::FORBIDDEN,
             "team_mail_sender_unauthorized",
             "You don't act for the sender assignment: only its reviewer, or the sponsor of its active mandate, sends its mail. Nothing was sent.".into(),
         ));
     }
-    let request = digest(&d);
+    let request = digest(d);
     let previous: Option<(String, String)> = sqlx::query_as(
         "SELECT id::text, request_digest FROM team_mail_envelopes
           WHERE draft_id=$1::text::uuid AND sender_key=$2 AND client_message_id=$3",
@@ -368,8 +442,7 @@ async fn send_inner(
             return Err(key_reused());
         }
         let dto = message(&mut ctx.tx, &ctx.role, &key).await?;
-        ctx.tx.commit().await?;
-        return Ok((StatusCode::OK, Entity(dto)).into_response());
+        return Ok((StatusCode::OK, dto));
     }
     let mut resolved = Vec::with_capacity(d.attachments.len());
     for r in &d.attachments {
@@ -392,13 +465,26 @@ async fn send_inner(
             ));
         }
     }
+    // The acting person: the caller, or for an agent sender the sponsor answering for its run.
+    let acting = agent.map_or(ctx.user.clone(), |a| a.sponsor.clone());
     let membership: i32 = sqlx::query_scalar(
-        "SELECT version FROM memberships WHERE user_id=$1::text::uuid AND state='active'",
+        "SELECT version FROM memberships WHERE user_id=$1::text::uuid AND state='active'
+            AND role IN ('owner','admin','member')",
     )
-    .bind(&ctx.user)
+    .bind(&acting)
     .fetch_optional(&mut *ctx.tx)
     .await?
-    .ok_or(Problem::Missing)?;
+    .ok_or_else(|| {
+        if agent.is_some() {
+            Problem::Refused(
+                StatusCode::FORBIDDEN,
+                "team_mail_sender_unauthorized",
+                "The sponsor who answers for this run is no longer an active owner, admin or member. Nothing was sent.".into(),
+            )
+        } else {
+            Problem::Missing
+        }
+    })?;
     let authority = if sender.own_mandate.is_some() {
         "mandate"
     } else {
@@ -408,10 +494,10 @@ async fn send_inner(
         "INSERT INTO team_mail_envelopes (tenant_id, company_id, project_id, objective_id, draft_id,
             sender_key, sender_task_id, sender_agent_id, recipient_key, recipient_task_id, recipient_agent_id,
             recipient_run_id, recipient_mandate_id, acting_user_id, acting_membership_version, authority_kind,
-            authority_mandate_id, client_message_id, request_digest, body, related_approval_id)
+            authority_mandate_id, client_message_id, request_digest, body, related_approval_id, sender_run_id)
          VALUES ($1::text::uuid,$2::text::uuid,$3::text::uuid,$4::text::uuid,$5::text::uuid,$6,$7::text::uuid,
             $8::text::uuid,$9,$10::text::uuid,$11::text::uuid,$12::text::uuid,$13::text::uuid,$14::text::uuid,$15,$16,
-            $17::text::uuid,$18,$19,$20,$21::text::uuid)
+            $17::text::uuid,$18,$19,$20,$21::text::uuid,$22::text::uuid)
          RETURNING id::text",
     )
     .bind(&ctx.tenant)
@@ -427,7 +513,7 @@ async fn send_inner(
     .bind(&recipient.agent)
     .bind(&recipient.run)
     .bind(&recipient.mandate)
-    .bind(&ctx.user)
+    .bind(&acting)
     .bind(membership)
     .bind(authority)
     .bind(&sender.own_mandate)
@@ -435,6 +521,7 @@ async fn send_inner(
     .bind(&request)
     .bind(&d.body)
     .bind(&d.approval)
+    .bind(agent.map(|a| a.run.as_str()))
     .fetch_one(&mut *ctx.tx)
     .await;
     let key = match inserted {
@@ -514,19 +601,20 @@ async fn send_inner(
         kind: "team_mail",
         version: 1,
     }
-    .record(
+    .record_as(
         &mut ctx.tx,
+        if agent.is_some() { "service" } else { "human" },
         "team_mail.sent",
         "TeamMailSent",
         json!({"draftId":draft,"senderKey":sender.key,"recipientKey":recipient.key,
             "attachments":resolved.len(),"delivery":reason.unwrap_or("delivered")}),
         json!({"messageId":key,"objectiveId":objective,"draftId":draft,
-            "senderTaskId":sender.task,"recipientTaskId":recipient.task}),
+            "senderTaskId":sender.task,"recipientTaskId":recipient.task,
+            "senderRunId":agent.map(|a| a.run.as_str())}),
     )
     .await?;
     let dto = message(&mut ctx.tx, &ctx.role, &key).await?;
-    ctx.tx.commit().await?;
-    Ok((StatusCode::CREATED, Entity(dto)).into_response())
+    Ok((StatusCode::CREATED, dto))
 }
 
 fn key_reused() -> Problem {
