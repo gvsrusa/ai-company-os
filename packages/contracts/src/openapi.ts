@@ -97,6 +97,25 @@ import {
   ResolvedPickerDefaults,
 } from './assistant-defaults.js';
 import {
+  RunSkillReceipt,
+  SkillActivation,
+  SkillActivationQuery,
+  SkillAssignment,
+  SkillAssignmentUpdate,
+  SkillCatalog,
+  SkillCatalogQuery,
+  SkillDetail,
+  SkillImport,
+  SkillInstall,
+  SkillInstallReceipt,
+  SkillKey,
+  SkillPreview,
+  SkillReview,
+  SkillRevocationCreate,
+  SkillRevocationReceipt,
+  SkillTaskExclusions,
+} from './skill-versions.js';
+import {
   ModelRouteVerificationList,
   ModelRouteVerificationRequest,
   ModelRouteVerificationResult,
@@ -652,6 +671,18 @@ export const API_ROUTES = [
   ['post', '/v1/agents/:agentId/duplicates'],
   ['get', '/v1/companies/:companyId/assistant-defaults'],
   ['put', '/v1/companies/:companyId/assistant-defaults'],
+  // Cowork 06 (ADR-0223): versioned skills, their installation, assignment, exclusion and receipts.
+  ['get', '/v1/companies/:companyId/skills'],
+  ['get', '/v1/companies/:companyId/skills/:key'],
+  ['post', '/v1/companies/:companyId/skill-previews'],
+  ['post', '/v1/companies/:companyId/skill-installations'],
+  ['post', '/v1/companies/:companyId/skills/:key/approvals'],
+  ['post', '/v1/companies/:companyId/skills/:key/revocations'],
+  ['put', '/v1/agents/:agentId/skills/:key'],
+  ['get', '/v1/agents/:agentId/skill-activation'],
+  ['put', '/v1/tasks/:taskId/skill-exclusions/:key'],
+  ['delete', '/v1/tasks/:taskId/skill-exclusions/:key'],
+  ['get', '/v1/runs/:runId/skills'],
   ['get', '/v1/companies/:companyId/execution-policy'],
   ['put', '/v1/companies/:companyId/execution-policy'],
   ['post', '/v1/companies/:companyId/model-endpoints'],
@@ -1961,6 +1992,103 @@ export function buildOpenApi(): OpenApiDocument {
             '412': problem('Your defaults changed in another tab; nothing saved'),
           },
         }),
+      },
+      // Cowork 06 (ADR-0223): versioned skills, their installation, assignment, exclusion and receipts.
+      '/v1/companies/{companyId}/skills': {
+        get: tenantGet({ companyId: Uuid }, SkillCatalog, SkillCatalogQuery),
+      },
+      '/v1/companies/{companyId}/skills/{key}': {
+        get: tenantGet({ companyId: Uuid, key: SkillKey }, SkillDetail),
+      },
+      '/v1/companies/{companyId}/skill-previews': {
+        post: op({
+          requestParams: { path: z.object({ companyId: Uuid }), header: tenantHeader },
+          requestBody: json(SkillImport),
+          responses: {
+            '200': {
+              description: 'What installing would change; nothing written',
+              ...json(SkillPreview),
+            },
+            ...errors,
+            '409': problem('The bytes do not match the manifest digests (skill_digest_mismatch)'),
+            '413': problem('A file or the package is over its size limit'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/skill-installations': {
+        post: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid }),
+            header: tenantHeader.extend({ 'idempotency-key': z.string().min(8).max(128) }),
+          },
+          requestBody: json(SkillInstall),
+          responses: {
+            '201': {
+              description: 'Installed (owner/admin) or recorded as a private draft',
+              ...json(SkillInstallReceipt),
+            },
+            ...errors,
+            '409': problem(
+              'Bytes changed since review, version taken by other bytes, revoked or already installed',
+            ),
+            '412': problem('The installation changed since it was reviewed; nothing written'),
+            '413': problem('A file or the package is over its size limit'),
+            '422': problem('Idempotency key reused with different body'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/skills/{key}/approvals': {
+        post: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid, key: SkillKey }),
+            header: tenantHeader,
+          },
+          requestBody: json(SkillReview),
+          responses: {
+            '200': {
+              description: 'Pinned as the next installation revision',
+              ...json(SkillInstallReceipt),
+            },
+            ...errors,
+            '409': problem('Digest differs from the reviewed one, revoked or already installed'),
+            '412': problem('The installation changed since it was reviewed; nothing written'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/skills/{key}/revocations': {
+        post: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid, key: SkillKey }),
+            header: tenantHeader,
+          },
+          requestBody: json(SkillRevocationCreate),
+          responses: {
+            '200': {
+              description: 'Revoked; running runs given it are fenced',
+              ...json(SkillRevocationReceipt),
+            },
+            ...errors,
+            '409': problem('Not the installed, active version'),
+            '412': problem('The installation changed since it was reviewed; nothing written'),
+          },
+        }),
+      },
+      '/v1/agents/{agentId}/skills/{key}': {
+        put: tenantIfMatch(
+          { agentId: Uuid, key: SkillKey },
+          SkillAssignmentUpdate,
+          SkillAssignment,
+        ),
+      },
+      '/v1/agents/{agentId}/skill-activation': {
+        get: tenantGet({ agentId: Uuid }, SkillActivation, SkillActivationQuery),
+      },
+      '/v1/tasks/{taskId}/skill-exclusions/{key}': {
+        put: tenantGet({ taskId: Uuid, key: SkillKey }, SkillTaskExclusions),
+        delete: tenantGet({ taskId: Uuid, key: SkillKey }, SkillTaskExclusions),
+      },
+      '/v1/runs/{runId}/skills': {
+        get: tenantGet({ runId: Uuid }, RunSkillReceipt),
       },
       '/v1/companies/{companyId}/model-endpoints': {
         post: tenantCreate({ companyId: Uuid }, ModelEndpointCreate, ModelEndpoint),

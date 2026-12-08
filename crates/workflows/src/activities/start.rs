@@ -172,7 +172,14 @@ impl RunActivities {
         };
         out["terminal"] = json!(false);
         out["tools"] = json!(tools);
-        out["messages"] = json!([{"role":"system","content":brief::system(&persona,&names)},{"role":"user","content":message}]);
+        // ADR-0223: the reviewed skills pinned for this run (its active receipts), if any.
+        let skills: Option<String> = sqlx::query_scalar("SELECT auth.run_skill_instructions()")
+            .fetch_one(&mut *tx)
+            .await?;
+        let system = brief::system(&persona, &names)
+            + &skills.map(|s| format!("\n\n{s}")).unwrap_or_default();
+        out["messages"] =
+            json!([{"role":"system","content":system},{"role":"user","content":message}]);
         out["nextSeq"] = json!(2);
         out["coding"] = json!(coding);
         out["taskTitle"] = brief["title"].clone();
