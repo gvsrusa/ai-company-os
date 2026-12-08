@@ -14,6 +14,7 @@ export const MORE_SECTIONS = [
   ['design-systems', 'Design systems'],
   ['blueprints', 'Blueprints'],
   ['integrations', 'Integrations'],
+  ['integrations/mcp', 'MCP access'],
   ['worker-pools', 'Worker pools'],
   ['agents/models', 'Models and providers'],
   ['secrets', 'Secrets'],
