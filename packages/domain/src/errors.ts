@@ -54,6 +54,15 @@ export const ERROR_CODES = {
   /** ADR-0227 (13b): the address is outside the browser session's approved destinations, or is
    * not a public http(s) address. Nothing was sent. Listed before forbidden. */
   browser_destination_denied: 403,
+  /** ADR-0244 (14f): only the message's author, or the source's owner or a manager, shares an
+   * excerpt of it. Listed before forbidden. */
+  session_disclosure_forbidden: 403,
+  /** ADR-0244 (14f): only the person who authorized the turn grants or revokes its allowance.
+   * Listed before forbidden. */
+  session_allowance_sponsor_required: 403,
+  /** ADR-0244 (14f): the run holds no usable allowance (none, revoked, or its sponsor lost
+   * access). Listed before forbidden. */
+  session_creation_not_allowed: 403,
   forbidden: 403,
   not_found: 404,
   /** A gated action has no approved request yet (ADR-0033). Listed before conflict so that a
@@ -536,6 +545,21 @@ export const ERROR_CODES = {
   session_interjection_unfetched: 409,
   /** ADR-0242 (14d): the interjection is already settled otherwise. */
   session_interjection_decided: 409,
+  /** ADR-0244 (14f): the destination is not a conversation of the source's project the person
+   * can write in (or does not exist); nothing about it is revealed. */
+  session_disclosure_destination_unavailable: 409,
+  /** ADR-0244 (14f): the message is itself a delivered excerpt; excerpts travel one hop. */
+  session_disclosure_forwarding_refused: 409,
+  /** ADR-0244 (14f): the turn's run already holds an allowance with other terms. */
+  session_allowance_exists: 409,
+  /** ADR-0244 (14f): the turn has ended; its run can no longer be granted an allowance. */
+  session_allowance_turn_ended: 409,
+  /** ADR-0244 (14f): every slot of the run's allowance is used. */
+  session_creation_allowance_exhausted: 409,
+  /** ADR-0244 (14f): the run's allowance expired. */
+  session_creation_allowance_expired: 409,
+  /** ADR-0244 (14f): the run's effect fence (stop, pause, cancellation, end) refused it. */
+  session_creation_run_fenced: 409,
   /** ADR-0238 (23a): an input, employee, skill or task cannot be produced from now; nothing ran. */
   artifact_production_unavailable: 409,
   /** ADR-0238 (23a): the route the inputs or employee require has no qualified producer. */
@@ -603,11 +627,23 @@ export const ERROR_CODES = {
   /** ADR-0243 (14e): the command identity names another generation now. Listed before
    * precondition_failed. */
   session_command_generation_changed: 412,
+  /** ADR-0244 (14f): what the fork would copy changed since its review. Listed before
+   * precondition_failed. */
+  session_fork_review_stale: 412,
+  /** ADR-0244 (14f): the excerpt, destination or its people changed since the review. Listed
+   * before precondition_failed. */
+  session_disclosure_review_stale: 412,
+  /** ADR-0244 (14f): the disclosure review expired before it was confirmed. Listed before
+   * precondition_failed. */
+  session_disclosure_review_expired: 412,
   precondition_failed: 412,
   payload_too_large: 413,
   /** ADR-0234 (25): the registry's archive is not a readable ZIP of exactly one package. */
   skill_registry_archive_invalid: 422,
   idempotency_key_reuse: 422,
+  /** ADR-0244 (14f): the excerpt is not exactly part of the message (or nothing of it is
+   * shareable). */
+  session_disclosure_excerpt_mismatch: 422,
   /** Two records that cannot be compared (e.g. deployments of different applications). */
   not_comparable: 422,
   /** ADR-0192: a task's coordinator must be an active owner, admin or member of the tenant. */

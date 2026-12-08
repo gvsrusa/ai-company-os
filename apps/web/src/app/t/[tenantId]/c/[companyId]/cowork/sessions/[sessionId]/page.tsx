@@ -13,6 +13,7 @@ import {
   SessionMessageWindow,
   SessionSharing,
   SessionRecent,
+  SessionLineage,
   SessionTurnList,
   TaskPage,
   TurnActions,
@@ -41,6 +42,7 @@ import { TurnUsageGauge } from '../usage/turn-usage';
 import { TurnDecisionCards } from '../command-decisions/turn-decisions';
 import { SessionTools } from '../session-tools';
 import { DraftQueuePane } from '../draft-queue/draft-queue';
+import { LineageBanner, MessageLineage } from '../lineage/lineage';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
 export const metadata: Metadata = { title: 'Cowork session' };
@@ -81,7 +83,7 @@ export default async function CoworkSessionPage({
   // A session of another company opened under this company's URL is not found here.
   if (session.companyId !== companyId) notFound();
   const p$ = `/v1/projects/${encodeURIComponent(session.project.id)}`;
-  const [history, project, tasks, turnAids, turns, queue] = await Promise.all([
+  const [history, project, tasks, turnAids, turns, queue, lineage] = await Promise.all([
     // Cowork 14b: a search hit opens the window around its message, even far back in history.
     message && !older
       ? attempt(
@@ -109,6 +111,8 @@ export default async function CoworkSessionPage({
     api(SessionTurnList, `${s$}/turns`, t),
     // Cowork 14d: the caller's own draft queue; if it cannot be read, only its section says so.
     api(DraftQueue, `${s$}/draft-queue`, t),
+    // Cowork 14f: fork and @@ lineage; if it cannot be read, only its marks disappear.
+    api(SessionLineage, `${s$}/lineage`, t),
   ]);
   const cowork = `/t/${tenantId}/c/${companyId}/cowork`;
   const base = `${cowork}/sessions`;
@@ -224,6 +228,7 @@ export default async function CoworkSessionPage({
               },
             ]}
           />
+          <LineageBanner lineage={lineage} base={base} />
           <Section id="history" title="Messages" count={session.revision}>
             {history.kind !== 'ok' ? (
               history.kind === 'stale' ? (
@@ -289,6 +294,13 @@ export default async function CoworkSessionPage({
                           })}
                         </ul>
                       )}
+                      <MessageLineage
+                        lineage={lineage.ok ? lineage.data : null}
+                        messageId={m.id}
+                        sessionId={session.id}
+                        base={base}
+                        canWrite={canWrite}
+                      />
                     </li>
                   ))}
                 </ol>

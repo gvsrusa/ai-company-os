@@ -40,6 +40,7 @@ export * from './session-usage.js';
 export * from './session-command-decisions.js';
 export * from './session-mcp-selection.js';
 export * from './session-draft-queue.js';
+export * from './session-lineage.js';
 export * from './baseline-checks.js';
 export * from './first-deliverable.js';
 export * from './task-list.js';
