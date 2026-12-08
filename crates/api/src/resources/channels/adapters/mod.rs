@@ -22,6 +22,7 @@ pub(in crate::resources::channels) mod identity;
 mod ingress;
 pub(in crate::resources::channels) mod lark;
 pub(in crate::resources::channels) mod pairing;
+pub(in crate::resources::channels) mod qualification;
 mod routes;
 pub(in crate::resources::channels) mod slack;
 pub(in crate::resources::channels) mod wechat;
@@ -53,7 +54,7 @@ pub fn router() -> Router<App> {
         )
         .route(
             "/v1/channel-ingress/{provider}/{endpoint_id}",
-            post(ingress::receive),
+            post(ingress::receive).get(ingress::verify),
         )
 }
 
@@ -61,7 +62,7 @@ pub fn router() -> Router<App> {
 pub(in crate::resources::channels) const ADAPTER_BUILD: &str = concat!(
     "aicos-api/",
     env!("CARGO_PKG_VERSION"),
-    "/channel-adapters-21"
+    "/channel-adapters-21b"
 );
 /// How long one provider call may take before its outcome is unknown.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -245,8 +246,8 @@ impl Operation {
     }
 }
 
-/// Where an operation stands at this build. `Qualified` is deliberately absent: qualification
-/// needs live evidence from a real account, which no build of this slice has recorded.
+/// Where an operation stands at this build. `Qualified` comes only from current live evidence in
+/// the reviewed manifest ([`qualification`], Cowork 21b), never from a stand-in observation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::resources::channels) enum QState {
     /// The adapter implements it; no live evidence has been recorded.
@@ -255,6 +256,8 @@ pub(in crate::resources::channels) enum QState {
     Unsupported,
     /// It may not be attempted (no permitted integration).
     Blocked,
+    /// Current live evidence for this account and build (Cowork 21b).
+    Qualified,
 }
 
 impl QState {
@@ -263,6 +266,7 @@ impl QState {
             QState::NotRun => "not_run",
             QState::Unsupported => "unsupported",
             QState::Blocked => "blocked",
+            QState::Qualified => "qualified",
         }
     }
 }
@@ -275,34 +279,26 @@ pub(in crate::resources::channels) fn qualification(
     use Operation::*;
     match (p, op) {
         (Provider::Wechat, _) => (QState::Blocked, "no_permitted_integration"),
-        (_, DocumentReturn | ImageReturn) => (QState::Unsupported, "file_upload_not_implemented"),
-        // WeCom callbacks are always AES-encrypted; this build verifies but cannot decrypt them.
-        (Provider::Wecom, InboundEvent) => {
-            (QState::Unsupported, "payload_decryption_not_implemented")
+        // Cowork 21b: the 20b return custody (requests, selections, attempts) is Telegram-specific,
+        // so a reviewed source, exact bound recipient, authorized bytes and a durable provider
+        // receipt cannot be represented for these providers yet.
+        (Provider::Slack | Provider::Discord | Provider::Wecom, DocumentReturn | ImageReturn) => {
+            (QState::Unsupported, "return_custody_unrepresentable")
         }
+        (_, DocumentReturn | ImageReturn) => (QState::Unsupported, "file_upload_not_implemented"),
         // Revocation is observed on the provider (app uninstalled, token revoked) and needs a
         // live account to witness; the local disconnect path is the existing binding disconnect.
         _ => (QState::NotRun, "no_live_evidence"),
     }
 }
 
-/// Every qualification record of one provider, as the contract's `ChannelQualification`.
-pub(in crate::resources::channels) fn qualification_records(p: Provider) -> Vec<Value> {
-    Operation::ALL
-        .into_iter()
-        .map(|op| {
-            let (state, reason) = qualification(p, op);
-            json!({
-                "provider": p.as_str(),
-                "operation": op.as_str(),
-                "state": state.as_str(),
-                "reason": reason,
-                "liveEnabled": false,
-                "adapterBuild": ADAPTER_BUILD,
-                "evidence": Value::Null,
-            })
-        })
-        .collect()
+/// Every qualification record of one provider, as the contract's `ChannelQualification`, with
+/// its reviewed evidence judged against the account as it is now (Cowork 21b).
+pub(in crate::resources::channels) fn qualification_records(
+    p: Provider,
+    facts: Option<&qualification::Facts<'_>>,
+) -> Vec<Value> {
+    qualification::records(p, facts)
 }
 
 // ------------------------------------------------------------------ outcomes
@@ -727,12 +723,11 @@ mod tests {
     #[test]
     fn one_record_per_provider_and_operation_none_enabled() {
         for p in Provider::ALL {
-            let records = qualification_records(p);
+            let records = qualification_records(p, None);
             assert_eq!(records.len(), 6);
             for r in &records {
                 assert_eq!(r["liveEnabled"], false);
                 assert_ne!(r["state"], "qualified");
-                assert!(r["evidence"].is_null());
             }
         }
         assert_eq!(
@@ -743,9 +738,14 @@ mod tests {
             qualification(Provider::Slack, Operation::ImageReturn).0,
             QState::Unsupported
         );
+        // Cowork 21b: WeCom callbacks are decrypted; file returns wait for provider custody.
         assert_eq!(
             qualification(Provider::Wecom, Operation::InboundEvent).0,
-            QState::Unsupported
+            QState::NotRun
+        );
+        assert_eq!(
+            qualification(Provider::Wecom, Operation::DocumentReturn),
+            (QState::Unsupported, "return_custody_unrepresentable")
         );
         assert_eq!(
             qualification(Provider::Discord, Operation::CredentialCheck).0,

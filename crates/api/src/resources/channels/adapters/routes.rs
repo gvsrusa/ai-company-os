@@ -84,6 +84,18 @@ async fn view(
 ) -> Result<Value, Problem> {
     let managing = manager(&ctx.role);
     let account = identity::account(&mut ctx.tx, company, provider, false).await?;
+    // Cowork 21b: evidence is judged against the account as it is now.
+    let qualification = qualification_records(
+        provider,
+        account
+            .as_ref()
+            .map(|a| super::qualification::Facts {
+                verified: a.status == "verified",
+                external: a.external.as_deref(),
+                refs: &a.refs,
+            })
+            .as_ref(),
+    );
     let account = account.map(|a| {
         let credentials: Map<String, Value> = provider
             .roles()
@@ -157,7 +169,7 @@ async fn view(
         "provider": provider.as_str(),
         "credentialRoles": provider.roles().iter().map(|r| r.key()).collect::<Vec<_>>(),
         "account": account,
-        "qualification": qualification_records(provider),
+        "qualification": qualification,
         "adapter": {
             "build": ADAPTER_BUILD,
             "standInAvailable": adapter(app, provider).is_some(),
@@ -362,7 +374,44 @@ async fn test_inner(
         }
         _ => None,
     };
-    input::check_keys(body, &["operation", "bindingId"], &mut errors);
+    // Cowork 21b: optional preconditions, so a test runs only against what the caller reviewed.
+    let positive = |v: &Value| {
+        v.as_i64()
+            .filter(|n| (1..=i64::from(i32::MAX)).contains(n))
+            .map(|n| n as i32)
+    };
+    let expected_revision = match (operation, body.get("expectedRevision")) {
+        (_, None) => None,
+        (Some(Operation::TextDelivery), Some(v)) if positive(v).is_some() => positive(v),
+        _ => {
+            errors.push(issue(
+                "expectedRevision",
+                "Expected the binding's current revision (text delivery only)",
+            ));
+            None
+        }
+    };
+    let expected_account = match body.get("expectedAccountVersion") {
+        None => None,
+        Some(v) if positive(v).is_some() => positive(v),
+        Some(_) => {
+            errors.push(issue(
+                "expectedAccountVersion",
+                "Expected the account's current version",
+            ));
+            None
+        }
+    };
+    input::check_keys(
+        body,
+        &[
+            "operation",
+            "bindingId",
+            "expectedRevision",
+            "expectedAccountVersion",
+        ],
+        &mut errors,
+    );
     if !errors.is_empty() {
         return Err(input::invalid(errors));
     }
@@ -383,6 +432,12 @@ async fn test_inner(
             "channel_account_unverified",
             "This provider has no account yet. An owner or admin saves its credential references first.",
         ))?;
+    if expected_account.is_some_and(|v| v != account.version) {
+        return Err(Problem::PreconditionFailed(
+            "The channel account changed since you opened it.",
+            Some(account.version),
+        ));
+    }
     let destination = match &binding {
         None => None,
         Some(b) => Some(
@@ -393,6 +448,37 @@ async fn test_inner(
                 ))?,
         ),
     };
+    // Cowork 21b: a binding whose person is no longer an active member is not a destination,
+    // even for an owner's test (found by the qualification security suites).
+    if let Some(b) = &binding {
+        let person_active: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM channel_bindings b JOIN memberships m
+                ON m.tenant_id=b.tenant_id AND m.user_id=b.user_id AND m.state='active'
+              WHERE b.id=$1::text::uuid)",
+        )
+        .bind(b)
+        .fetch_one(&mut *ctx.tx)
+        .await?;
+        if !person_active {
+            return Err(Problem::MissingDetail(
+                "That is not an active binding of this provider account.",
+            ));
+        }
+    }
+    if let (Some(b), Some(expected)) = (&binding, expected_revision) {
+        let current: i32 =
+            sqlx::query_scalar("SELECT revision FROM channel_bindings WHERE id=$1::text::uuid")
+                .bind(b)
+                .fetch_one(&mut *ctx.tx)
+                .await?;
+        if current != expected {
+            return Err(Problem::PreconditionFailed(
+                "The binding changed since you opened it.",
+                Some(current),
+            ));
+        }
+    }
+    let mut retry_after = None;
     let mut observed = None;
     let mut message = None;
     let (outcome, reason) = match adapter(app, provider) {
@@ -421,6 +507,9 @@ async fn test_inner(
                         )
                         .await;
                     let (outcome, reason) = test_outcome(&sent);
+                    if let super::Next::Backoff(s) = super::next_step(&sent) {
+                        retry_after = Some(s);
+                    }
                     if let Sent::Delivered(r) | Sent::Accepted(r) = sent {
                         message = Some(r);
                     }
@@ -457,6 +546,9 @@ async fn test_inner(
         "providerMessageRef": message,
         "outcome": outcome,
         "reason": reason,
+        // Cowork 21b: how a delivery attempt ended, kept distinct (null for a credential check).
+        "delivery": if destination.is_some() { delivery_class(outcome) } else { Value::Null },
+        "retryAfterSeconds": retry_after,
         "observed": observed.map(|(account, actor, display)| json!({
             "externalAccountId": account, "actorId": actor, "displayName": display,
         })),
@@ -480,6 +572,20 @@ fn test_outcome(sent: &Sent) -> (&'static str, Option<&'static str>) {
         Sent::Unreached => ("unavailable", Some("provider_unavailable")),
         Sent::Unknown(_) => ("unknown", Some("outcome_unknown")),
     }
+}
+
+/// Cowork 21b delivery evidence classes: confirmed, accepted but pending, definitive refusal,
+/// bounded retry (nothing was accepted; retry no sooner than stated) and unknown (reconciled,
+/// never resent automatically).
+fn delivery_class(outcome: &str) -> Value {
+    json!(match outcome {
+        "passed" => "confirmed",
+        "accepted" => "accepted_pending",
+        "rejected" => "definitive_refusal",
+        "rate_limited" | "unavailable" => "bounded_retry",
+        "not_run" => return Value::Null,
+        _ => "unknown",
+    })
 }
 
 fn commands(body: &Map<String, Value>, errors: &mut Vec<Value>) -> Vec<String> {

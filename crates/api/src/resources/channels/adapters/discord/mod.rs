@@ -1,7 +1,9 @@
 //! Discord (Cowork 21). **Not qualified.** The bot's identity comes from `GET /users/@me`; text
 //! goes to `POST /channels/{id}/messages` with mentions disabled; inbound uses the Interactions
 //! endpoint, authenticated with the application's Ed25519 public key over `timestamp || body`.
-//! A PING is answered with a PONG. Server (guild) identity is carried as the event's account.
+//! A PING is answered with a PONG. Cowork 21b: an interaction's `application_id` is its account
+//! (compared with the verified bot/application ID, DMs included), and only a bot DM counts as
+//! direct; a guild channel or a group DM never does.
 use super::{
     Answer, Call, Creds, Identity, Inbound, Refusal, Role, Sent, Verdict, clean, fresh, header,
     header_safe, opaque, reason,
@@ -147,17 +149,33 @@ fn read(body: &Value, at: i64) -> Option<Verdict> {
                 .or_else(|| body.pointer("/channel/id").and_then(opaque))?;
             Some(Verdict::Message(Inbound {
                 event_id: id,
-                account: opaque(&body["guild_id"]),
+                // The interaction's application, compared with the account (the bot user's ID
+                // is its application's ID). A server (guild) is a conversation's scope, not the
+                // account, and a DM has none.
+                // Missing: never matches, so it is refused as another account.
+                account: Some(opaque(&body["application_id"]).unwrap_or_default()),
                 actor: opaque(&user["id"])?,
                 conversation,
-                // No guild: a direct message with the app.
-                direct: body.get("guild_id").is_none_or(Value::is_null),
+                direct: direct(body),
                 from_bot: user["bot"].as_bool().unwrap_or(false),
                 text: clean(&text, 4000),
                 at: Some(at),
             }))
         }
         _ => opaque(&body["id"]).map(Verdict::Other),
+    }
+}
+
+/// A one-to-one DM between the person and the bot (Cowork 21b). No guild alone is not enough: a
+/// group DM (private channel) has no guild either. The interaction's `context` must be the bot DM
+/// (1) or, where Discord omits it, its channel must be a DM (type 1). Otherwise it is not direct.
+fn direct(body: &Value) -> bool {
+    if !body.get("guild_id").is_none_or(Value::is_null) {
+        return false;
+    }
+    match body["context"].as_i64() {
+        Some(c) => c == 1,
+        None => body.pointer("/channel/type").and_then(Value::as_i64) == Some(1),
     }
 }
 
@@ -221,13 +239,13 @@ mod tests {
 
     #[test]
     fn commands_carry_server_identity() {
-        let raw = br#"{"type":2,"id":"99","guild_id":"G1","channel_id":"C1",
+        let raw = br#"{"type":2,"id":"99","application_id":"42","guild_id":"G1","channel_id":"C1",
             "member":{"user":{"id":"U1"}},"data":{"name":"pair","options":[{"name":"code","value":"abc"}]}}"#;
         assert_eq!(
             authenticate(&signed(raw, 500), raw, &creds(), 500),
             Ok(Verdict::Message(Inbound {
                 event_id: "99".into(),
-                account: Some("G1".into()),
+                account: Some("42".into()),
                 actor: "U1".into(),
                 conversation: "C1".into(),
                 direct: false,
@@ -236,12 +254,34 @@ mod tests {
                 at: Some(500),
             }))
         );
-        let dm = br#"{"type":2,"id":"100","channel_id":"D1","user":{"id":"U1"},"data":{"name":"status"}}"#;
+        let dm = br#"{"type":2,"id":"100","application_id":"42","context":1,"channel_id":"D1","user":{"id":"U1"},"data":{"name":"status"}}"#;
         let Ok(Verdict::Message(m)) = authenticate(&signed(dm, 500), dm, &creds(), 500) else {
             panic!("expected a message");
         };
         assert!(m.direct);
         assert_eq!(m.text.as_deref(), Some("/status"));
+    }
+
+    #[test]
+    fn guild_group_dm_and_bot_dm_are_told_apart() {
+        let read = |raw: &[u8]| match authenticate(&signed(raw, 500), raw, &creds(), 500) {
+            Ok(Verdict::Message(m)) => m,
+            other => panic!("expected a message, got {other:?}"),
+        };
+        // A group DM (private channel) has no guild but is not a DM with the bot.
+        let group = br#"{"type":2,"id":"1","application_id":"42","context":2,"channel_id":"G","user":{"id":"U1"},"data":{"name":"status"}}"#;
+        assert!(!read(group).direct);
+        // Without `context`, only a DM channel (type 1) counts.
+        let typed = br#"{"type":2,"id":"2","application_id":"42","channel":{"id":"D","type":1},"user":{"id":"U1"},"data":{"name":"status"}}"#;
+        assert!(read(typed).direct);
+        let unknown = br#"{"type":2,"id":"3","application_id":"42","channel_id":"D","user":{"id":"U1"},"data":{"name":"status"}}"#;
+        assert!(!read(unknown).direct);
+        // A guild never counts, whatever else it says.
+        let guild = br#"{"type":2,"id":"4","application_id":"42","guild_id":"G1","context":1,"channel_id":"C","member":{"user":{"id":"U1"}},"data":{"name":"status"}}"#;
+        assert!(!read(guild).direct);
+        // No application: never this account.
+        let none = br#"{"type":2,"id":"5","context":1,"channel_id":"D","user":{"id":"U1"},"data":{"name":"status"}}"#;
+        assert_eq!(read(none).account.as_deref(), Some(""));
     }
 
     #[test]

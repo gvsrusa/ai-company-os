@@ -21,6 +21,7 @@ import {
   PROVIDER_LABEL,
   PROVIDER_NOTE,
   ROLE_LABEL,
+  evidenceText,
   providerSummary,
   qualificationLabel,
 } from '../model';
@@ -199,8 +200,8 @@ export default async function ChannelAdapter({
 
       <Section id="qualification" title="Qualification" count={o.qualification.length}>
         <p className="text-muted-foreground m-0 py-1 text-sm">
-          Each operation is qualified separately with a real {PROVIDER_LABEL[p]} account. None is
-          enabled for live use yet.
+          Each operation is qualified separately with a real {PROVIDER_LABEL[p]} account. A stand-in
+          suite run never qualifies an operation, and none is enabled for live use yet.
         </p>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -213,14 +214,18 @@ export default async function ChannelAdapter({
                 <th scope="col" className="py-1 pr-3 text-left font-semibold">
                   Result
                 </th>
-                <th scope="col" className="py-1 text-left font-semibold">
+                <th scope="col" className="py-1 pr-3 text-left font-semibold">
                   Why
+                </th>
+                <th scope="col" className="py-1 text-left font-semibold">
+                  Evidence
                 </th>
               </tr>
             </thead>
             <tbody>
               {o.qualification.map((q) => {
                 const l = qualificationLabel(q);
+                const e = evidenceText(q);
                 return (
                   <tr key={q.operation} className="border-t align-top">
                     <th scope="row" className="py-1.5 pr-3 text-left font-normal">
@@ -229,7 +234,18 @@ export default async function ChannelAdapter({
                     <td className="py-1.5 pr-3">
                       <StatusBadge status={l.status} text={l.text} />
                     </td>
-                    <td className="text-muted-foreground py-1.5">{l.detail}</td>
+                    <td className="text-muted-foreground py-1.5 pr-3">{l.detail}</td>
+                    <td className="text-muted-foreground min-w-[16rem] py-1.5">
+                      {e ? (
+                        <ul className="m-0 grid list-none gap-0.5 p-0">
+                          <li>{e.live}</li>
+                          <li>{e.standIn}</li>
+                          {e.invalidates && <li>{e.invalidates}</li>}
+                        </ul>
+                      ) : (
+                        'None recorded'
+                      )}
+                    </td>
                   </tr>
                 );
               })}

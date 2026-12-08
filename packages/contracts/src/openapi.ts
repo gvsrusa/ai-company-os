@@ -1948,6 +1948,8 @@ export const API_ROUTES = [
   ['post', '/v1/companies/:companyId/channels/:provider/challenges'],
   ['post', '/v1/companies/:companyId/channels/:provider/tests'],
   ['post', '/v1/channel-ingress/:provider/:endpointId'],
+  // Cowork 21b (ADR-0248): WeCom's URL verification handshake.
+  ['get', '/v1/channel-ingress/:provider/:endpointId'],
   // ADR-0239 (Cowork 27): reviewed support reports and confirmed delivery.
   ['get', '/v1/companies/:companyId/feedback'],
   ['put', '/v1/companies/:companyId/feedback/destination'],
@@ -2493,6 +2495,31 @@ function channelAdapterPaths() {
           '409': problem(
             'Live ingress disabled (`channel_adapter_unavailable`), unreadable callback (`channel_operation_unsupported`) or personal WeChat (`channel_provider_not_permitted`)',
           ),
+          '429': problem('Rate limited'),
+        },
+      },
+      // Cowork 21b (ADR-0248): WeCom only. The signed, fresh `echostr` must decrypt with the
+      // account's EncodingAESKey for its corporation; its plaintext is the answer.
+      get: {
+        security: [],
+        requestParams: {
+          path: z.object({ provider: ChannelAdapterProvider, endpointId: Uuid }),
+          query: z.object({
+            msg_signature: z.string(),
+            timestamp: z.string(),
+            nonce: z.string(),
+            echostr: z.string(),
+          }),
+        },
+        responses: {
+          '200': {
+            description: 'The decrypted echo, as plain text',
+            content: { 'text/plain': { schema: z.string() } },
+          },
+          '400': errors['400'],
+          '401': errors['401'],
+          '404': errors['404'],
+          '409': problem('Live ingress disabled (`channel_adapter_unavailable`)'),
           '429': problem('Rate limited'),
         },
       },

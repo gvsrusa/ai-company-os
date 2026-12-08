@@ -1,0 +1,460 @@
+{
+  "manifestVersion": 1,
+  "entries": [
+    {
+      "provider": "slack",
+      "operation": "credential_check",
+      "standIn": {
+        "suite": "cowork-slack-qualification",
+        "result": "passed",
+        "recordedOn": "2026-12-08",
+        "adapterBuild": "aicos-api/0.1.0/channel-adapters-21b",
+        "owner": "cowork-21b",
+        "receipts": ["tests/integration/cowork-slack-qualification.api.test.ts › credential check"]
+      },
+      "live": {
+        "result": "blocked",
+        "missingPrerequisite": "authorized_slack_workspace_and_installed_app",
+        "recordedOn": null,
+        "adapterBuild": null,
+        "owner": null,
+        "externalAccountId": null,
+        "credentialDigest": null,
+        "scope": null,
+        "receipts": []
+      },
+      "limits": ["A passing credential check qualifies only the credential check."],
+      "invalidatedBy": ["identity", "credential", "scope", "build"]
+    },
+    {
+      "provider": "slack",
+      "operation": "inbound_event",
+      "standIn": {
+        "suite": "cowork-slack-qualification",
+        "result": "passed",
+        "recordedOn": "2026-12-08",
+        "adapterBuild": "aicos-api/0.1.0/channel-adapters-21b",
+        "owner": "cowork-21b",
+        "receipts": [
+          "tests/integration/cowork-slack-qualification.api.test.ts › inbound and pairing"
+        ]
+      },
+      "live": {
+        "result": "blocked",
+        "missingPrerequisite": "authorized_slack_workspace_and_installed_app",
+        "recordedOn": null,
+        "adapterBuild": null,
+        "owner": null,
+        "externalAccountId": null,
+        "credentialDigest": null,
+        "scope": null,
+        "receipts": []
+      },
+      "limits": [
+        "Direct messages from a person only; shared channels, bots and other accounts are recorded without effect.",
+        "Commands stay unqualified: an inbound message can only claim a pairing code.",
+        "Events of the verified workspace only; redelivered events change nothing."
+      ],
+      "invalidatedBy": ["identity", "credential", "scope", "build"]
+    },
+    {
+      "provider": "slack",
+      "operation": "text_delivery",
+      "standIn": {
+        "suite": "cowork-slack-qualification",
+        "result": "passed",
+        "recordedOn": "2026-12-08",
+        "adapterBuild": "aicos-api/0.1.0/channel-adapters-21b",
+        "owner": "cowork-21b",
+        "receipts": ["tests/integration/cowork-slack-qualification.api.test.ts › text delivery"]
+      },
+      "live": {
+        "result": "blocked",
+        "missingPrerequisite": "authorized_slack_workspace_and_installed_app",
+        "recordedOn": null,
+        "adapterBuild": null,
+        "owner": null,
+        "externalAccountId": null,
+        "credentialDigest": null,
+        "scope": null,
+        "receipts": []
+      },
+      "limits": [
+        "Plain text to an active binding's own conversation only.",
+        "An accepted or unknown outcome is reconciled, never retried automatically."
+      ],
+      "invalidatedBy": ["identity", "credential", "scope", "build"]
+    },
+    {
+      "provider": "slack",
+      "operation": "document_return",
+      "standIn": null,
+      "live": {
+        "result": "blocked",
+        "missingPrerequisite": "provider_return_custody_schema",
+        "recordedOn": null,
+        "adapterBuild": null,
+        "owner": null,
+        "externalAccountId": null,
+        "credentialDigest": null,
+        "scope": null,
+        "receipts": []
+      },
+      "limits": [
+        "The 20b return requests, selections and attempts carry Telegram-specific custody; a reviewed source, exact bound recipient, authorized bytes and a durable provider receipt cannot yet be represented for this provider."
+      ],
+      "invalidatedBy": ["identity", "credential", "scope", "build"]
+    },
+    {
+      "provider": "slack",
+      "operation": "image_return",
+      "standIn": null,
+      "live": {
+        "result": "blocked",
+        "missingPrerequisite": "provider_return_custody_schema",
+        "recordedOn": null,
+        "adapterBuild": null,
+        "owner": null,
+        "externalAccountId": null,
+        "credentialDigest": null,
+        "scope": null,
+        "receipts": []
+      },
+      "limits": [
+        "The 20b return requests, selections and attempts carry Telegram-specific custody; a reviewed source, exact bound recipient, authorized bytes and a durable provider receipt cannot yet be represented for this provider."
+      ],
+      "invalidatedBy": ["identity", "credential", "scope", "build"]
+    },
+    {
+      "provider": "slack",
+      "operation": "revocation",
+      "standIn": {
+        "suite": "cowork-slack-qualification",
+        "result": "passed",
+        "recordedOn": "2026-12-08",
+        "adapterBuild": "aicos-api/0.1.0/channel-adapters-21b",
+        "owner": "cowork-21b",
+        "receipts": ["tests/integration/cowork-slack-qualification.api.test.ts › revocation"]
+      },
+      "live": {
+        "result": "blocked",
+        "missingPrerequisite": "authorized_slack_workspace_and_installed_app",
+        "recordedOn": null,
+        "adapterBuild": null,
+        "owner": null,
+        "externalAccountId": null,
+        "credentialDigest": null,
+        "scope": null,
+        "receipts": []
+      },
+      "limits": [
+        "Local disconnect fences queued work; provider-side revocation is observed by the next credential check or send."
+      ],
+      "invalidatedBy": ["identity", "credential", "scope", "build"]
+    },
+    {
+      "provider": "discord",
+      "operation": "credential_check",
+      "standIn": {
+        "suite": "cowork-discord-qualification",
+        "result": "passed",
+        "recordedOn": "2026-12-08",
+        "adapterBuild": "aicos-api/0.1.0/channel-adapters-21b",
+        "owner": "cowork-21b",
+        "receipts": [
+          "tests/integration/cowork-discord-qualification.api.test.ts › credential check"
+        ]
+      },
+      "live": {
+        "result": "blocked",
+        "missingPrerequisite": "authorized_discord_application_and_test_server",
+        "recordedOn": null,
+        "adapterBuild": null,
+        "owner": null,
+        "externalAccountId": null,
+        "credentialDigest": null,
+        "scope": null,
+        "receipts": []
+      },
+      "limits": ["A passing credential check qualifies only the credential check."],
+      "invalidatedBy": ["identity", "credential", "scope", "build"]
+    },
+    {
+      "provider": "discord",
+      "operation": "inbound_event",
+      "standIn": {
+        "suite": "cowork-discord-qualification",
+        "result": "passed",
+        "recordedOn": "2026-12-08",
+        "adapterBuild": "aicos-api/0.1.0/channel-adapters-21b",
+        "owner": "cowork-21b",
+        "receipts": [
+          "tests/integration/cowork-discord-qualification.api.test.ts › inbound and pairing"
+        ]
+      },
+      "live": {
+        "result": "blocked",
+        "missingPrerequisite": "authorized_discord_application_and_test_server",
+        "recordedOn": null,
+        "adapterBuild": null,
+        "owner": null,
+        "externalAccountId": null,
+        "credentialDigest": null,
+        "scope": null,
+        "receipts": []
+      },
+      "limits": [
+        "Direct messages from a person only; shared channels, bots and other accounts are recorded without effect.",
+        "Commands stay unqualified: an inbound message can only claim a pairing code.",
+        "Interactions of the configured application only; a guild channel or group DM is never a direct message."
+      ],
+      "invalidatedBy": ["identity", "credential", "scope", "build"]
+    },
+    {
+      "provider": "discord",
+      "operation": "text_delivery",
+      "standIn": {
+        "suite": "cowork-discord-qualification",
+        "result": "passed",
+        "recordedOn": "2026-12-08",
+        "adapterBuild": "aicos-api/0.1.0/channel-adapters-21b",
+        "owner": "cowork-21b",
+        "receipts": ["tests/integration/cowork-discord-qualification.api.test.ts › text delivery"]
+      },
+      "live": {
+        "result": "blocked",
+        "missingPrerequisite": "authorized_discord_application_and_test_server",
+        "recordedOn": null,
+        "adapterBuild": null,
+        "owner": null,
+        "externalAccountId": null,
+        "credentialDigest": null,
+        "scope": null,
+        "receipts": []
+      },
+      "limits": [
+        "Plain text to an active binding's own conversation only.",
+        "An accepted or unknown outcome is reconciled, never retried automatically."
+      ],
+      "invalidatedBy": ["identity", "credential", "scope", "build"]
+    },
+    {
+      "provider": "discord",
+      "operation": "document_return",
+      "standIn": null,
+      "live": {
+        "result": "blocked",
+        "missingPrerequisite": "provider_return_custody_schema",
+        "recordedOn": null,
+        "adapterBuild": null,
+        "owner": null,
+        "externalAccountId": null,
+        "credentialDigest": null,
+        "scope": null,
+        "receipts": []
+      },
+      "limits": [
+        "The 20b return requests, selections and attempts carry Telegram-specific custody; a reviewed source, exact bound recipient, authorized bytes and a durable provider receipt cannot yet be represented for this provider."
+      ],
+      "invalidatedBy": ["identity", "credential", "scope", "build"]
+    },
+    {
+      "provider": "discord",
+      "operation": "image_return",
+      "standIn": null,
+      "live": {
+        "result": "blocked",
+        "missingPrerequisite": "provider_return_custody_schema",
+        "recordedOn": null,
+        "adapterBuild": null,
+        "owner": null,
+        "externalAccountId": null,
+        "credentialDigest": null,
+        "scope": null,
+        "receipts": []
+      },
+      "limits": [
+        "The 20b return requests, selections and attempts carry Telegram-specific custody; a reviewed source, exact bound recipient, authorized bytes and a durable provider receipt cannot yet be represented for this provider."
+      ],
+      "invalidatedBy": ["identity", "credential", "scope", "build"]
+    },
+    {
+      "provider": "discord",
+      "operation": "revocation",
+      "standIn": {
+        "suite": "cowork-discord-qualification",
+        "result": "passed",
+        "recordedOn": "2026-12-08",
+        "adapterBuild": "aicos-api/0.1.0/channel-adapters-21b",
+        "owner": "cowork-21b",
+        "receipts": ["tests/integration/cowork-discord-qualification.api.test.ts › revocation"]
+      },
+      "live": {
+        "result": "blocked",
+        "missingPrerequisite": "authorized_discord_application_and_test_server",
+        "recordedOn": null,
+        "adapterBuild": null,
+        "owner": null,
+        "externalAccountId": null,
+        "credentialDigest": null,
+        "scope": null,
+        "receipts": []
+      },
+      "limits": [
+        "Local disconnect fences queued work; provider-side revocation is observed by the next credential check or send."
+      ],
+      "invalidatedBy": ["identity", "credential", "scope", "build"]
+    },
+    {
+      "provider": "wecom",
+      "operation": "credential_check",
+      "standIn": {
+        "suite": "cowork-wecom-qualification",
+        "result": "passed",
+        "recordedOn": "2026-12-08",
+        "adapterBuild": "aicos-api/0.1.0/channel-adapters-21b",
+        "owner": "cowork-21b",
+        "receipts": ["tests/integration/cowork-wecom-qualification.api.test.ts › credential check"]
+      },
+      "live": {
+        "result": "blocked",
+        "missingPrerequisite": "authorized_wecom_corporate_application",
+        "recordedOn": null,
+        "adapterBuild": null,
+        "owner": null,
+        "externalAccountId": null,
+        "credentialDigest": null,
+        "scope": null,
+        "receipts": []
+      },
+      "limits": ["A passing credential check qualifies only the credential check."],
+      "invalidatedBy": ["identity", "credential", "scope", "build"]
+    },
+    {
+      "provider": "wecom",
+      "operation": "inbound_event",
+      "standIn": {
+        "suite": "cowork-wecom-qualification",
+        "result": "passed",
+        "recordedOn": "2026-12-08",
+        "adapterBuild": "aicos-api/0.1.0/channel-adapters-21b",
+        "owner": "cowork-21b",
+        "receipts": [
+          "tests/integration/cowork-wecom-qualification.api.test.ts › inbound and pairing"
+        ]
+      },
+      "live": {
+        "result": "blocked",
+        "missingPrerequisite": "authorized_wecom_corporate_application",
+        "recordedOn": null,
+        "adapterBuild": null,
+        "owner": null,
+        "externalAccountId": null,
+        "credentialDigest": null,
+        "scope": null,
+        "receipts": []
+      },
+      "limits": [
+        "Direct messages from a person only; shared channels, bots and other accounts are recorded without effect.",
+        "Commands stay unqualified: an inbound message can only claim a pairing code.",
+        "Corporate member IDs of the configured corporation and application only (ADR-0248); no personal WeChat capability."
+      ],
+      "invalidatedBy": ["identity", "credential", "scope", "build"]
+    },
+    {
+      "provider": "wecom",
+      "operation": "text_delivery",
+      "standIn": {
+        "suite": "cowork-wecom-qualification",
+        "result": "passed",
+        "recordedOn": "2026-12-08",
+        "adapterBuild": "aicos-api/0.1.0/channel-adapters-21b",
+        "owner": "cowork-21b",
+        "receipts": ["tests/integration/cowork-wecom-qualification.api.test.ts › text delivery"]
+      },
+      "live": {
+        "result": "blocked",
+        "missingPrerequisite": "authorized_wecom_corporate_application",
+        "recordedOn": null,
+        "adapterBuild": null,
+        "owner": null,
+        "externalAccountId": null,
+        "credentialDigest": null,
+        "scope": null,
+        "receipts": []
+      },
+      "limits": [
+        "Plain text to an active binding's own conversation only.",
+        "An accepted or unknown outcome is reconciled, never retried automatically."
+      ],
+      "invalidatedBy": ["identity", "credential", "scope", "build"]
+    },
+    {
+      "provider": "wecom",
+      "operation": "document_return",
+      "standIn": null,
+      "live": {
+        "result": "blocked",
+        "missingPrerequisite": "provider_return_custody_schema",
+        "recordedOn": null,
+        "adapterBuild": null,
+        "owner": null,
+        "externalAccountId": null,
+        "credentialDigest": null,
+        "scope": null,
+        "receipts": []
+      },
+      "limits": [
+        "The 20b return requests, selections and attempts carry Telegram-specific custody; a reviewed source, exact bound recipient, authorized bytes and a durable provider receipt cannot yet be represented for this provider."
+      ],
+      "invalidatedBy": ["identity", "credential", "scope", "build"]
+    },
+    {
+      "provider": "wecom",
+      "operation": "image_return",
+      "standIn": null,
+      "live": {
+        "result": "blocked",
+        "missingPrerequisite": "provider_return_custody_schema",
+        "recordedOn": null,
+        "adapterBuild": null,
+        "owner": null,
+        "externalAccountId": null,
+        "credentialDigest": null,
+        "scope": null,
+        "receipts": []
+      },
+      "limits": [
+        "The 20b return requests, selections and attempts carry Telegram-specific custody; a reviewed source, exact bound recipient, authorized bytes and a durable provider receipt cannot yet be represented for this provider."
+      ],
+      "invalidatedBy": ["identity", "credential", "scope", "build"]
+    },
+    {
+      "provider": "wecom",
+      "operation": "revocation",
+      "standIn": {
+        "suite": "cowork-wecom-qualification",
+        "result": "passed",
+        "recordedOn": "2026-12-08",
+        "adapterBuild": "aicos-api/0.1.0/channel-adapters-21b",
+        "owner": "cowork-21b",
+        "receipts": ["tests/integration/cowork-wecom-qualification.api.test.ts › revocation"]
+      },
+      "live": {
+        "result": "blocked",
+        "missingPrerequisite": "authorized_wecom_corporate_application",
+        "recordedOn": null,
+        "adapterBuild": null,
+        "owner": null,
+        "externalAccountId": null,
+        "credentialDigest": null,
+        "scope": null,
+        "receipts": []
+      },
+      "limits": [
+        "Local disconnect fences queued work; provider-side revocation is observed by the next credential check or send."
+      ],
+      "invalidatedBy": ["identity", "credential", "scope", "build"]
+    }
+  ]
+}
