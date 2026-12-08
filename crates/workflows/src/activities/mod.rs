@@ -10,6 +10,7 @@ mod pool_job;
 mod pool_model;
 pub(crate) mod publication;
 pub(crate) mod runtime_inventory;
+pub mod session;
 pub mod spend;
 mod start;
 pub(crate) mod tool;
@@ -51,7 +52,8 @@ pub struct RunActivities {
     loopback_integrations: bool,
     model_timeout: Duration,
     secrets: Option<Arc<aicos_vault::Keyring>>,
-    /// ADR-0207: the API's credential broker; scoped REST reads go through it when set.
+    /// ADR-0207: the API's credential broker; scoped REST reads go through it when set. Cowork
+    /// 14d/14e: also the API base for the run's own session routes ([`session`]).
     broker: Option<reqwest::Url>,
     pub(crate) pools_enabled: bool,
     pub(crate) pickup_seconds: u64,
@@ -271,6 +273,62 @@ impl RunActivities {
         input: Value,
     ) -> Result<Value, ActivityError> {
         self.recovery(input).await
+    }
+    #[activity(name = "sessionTurn")]
+    pub async fn session_turn_activity(
+        self: Arc<Self>,
+        _ctx: ActivityContext,
+        input: Value,
+    ) -> Result<Value, ActivityError> {
+        self.session_turn(input).await
+    }
+    #[activity(name = "sessionGate")]
+    pub async fn session_gate_activity(
+        self: Arc<Self>,
+        _ctx: ActivityContext,
+        input: Value,
+    ) -> Result<Value, ActivityError> {
+        self.session_gate(input).await
+    }
+    #[activity(name = "sessionQuestion")]
+    pub async fn session_question_activity(
+        self: Arc<Self>,
+        _ctx: ActivityContext,
+        input: Value,
+    ) -> Result<Value, ActivityError> {
+        self.session_question(input).await
+    }
+    #[activity(name = "sessionDecision")]
+    pub async fn session_decision_activity(
+        self: Arc<Self>,
+        _ctx: ActivityContext,
+        input: Value,
+    ) -> Result<Value, ActivityError> {
+        self.session_decision(input).await
+    }
+    #[activity(name = "sessionAnswer")]
+    pub async fn session_answer_activity(
+        self: Arc<Self>,
+        _ctx: ActivityContext,
+        input: Value,
+    ) -> Result<Value, ActivityError> {
+        self.session_answer(input).await
+    }
+    #[activity(name = "sessionInterjections")]
+    pub async fn session_interjections_activity(
+        self: Arc<Self>,
+        _ctx: ActivityContext,
+        input: Value,
+    ) -> Result<Value, ActivityError> {
+        self.session_interjections(input).await
+    }
+    #[activity(name = "sessionAcknowledge")]
+    pub async fn session_acknowledge_activity(
+        self: Arc<Self>,
+        _ctx: ActivityContext,
+        input: Value,
+    ) -> Result<Value, ActivityError> {
+        self.session_acknowledge(input).await
     }
     #[activity(name = "finishRun")]
     pub async fn finish_run(

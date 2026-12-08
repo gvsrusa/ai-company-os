@@ -63,6 +63,10 @@ impl Output {
     }
 }
 pub(crate) type Result<T> = std::result::Result<T, ActivityError>;
+/// A bounded preview of a tool's arguments or result for its run event.
+pub(super) fn preview(s: &str) -> String {
+    message::preview(s)
+}
 pub(super) fn digest_hex(bytes: &[u8]) -> String {
     hex::encode(digest(&SHA256, bytes))
 }

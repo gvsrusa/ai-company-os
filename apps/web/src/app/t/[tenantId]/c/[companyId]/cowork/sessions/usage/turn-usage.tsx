@@ -1,19 +1,14 @@
-'use client';
-
-import { useEffect, useState } from 'react';
 import { contextPercent, type TurnUsage } from '@aicos/contracts';
-import { turnUsageAction } from './actions';
 import {
   attemptAmount,
   attemptSay,
   attemptTokens,
   contextSay,
   costParts,
-  shouldFollow,
   tokensSay,
 } from './model';
 
-const POLL_MS = 3000;
+export type UsageState = 'loading' | 'ok' | 'reconnecting' | 'gone' | 'error';
 
 const stamp = (iso: string) => (
   <time dateTime={iso} className="tabular-nums">
@@ -23,56 +18,21 @@ const stamp = (iso: string) => (
 
 /**
  * Cowork 08c: a compact, timestamped gauge of the active turn's observed context and cost, with
- * a per-route breakdown on demand. It follows the turn while it is live (or a hold is open) and
- * keeps the last authorized observation while reconnecting; once access is lost it clears what it
- * showed. Every figure comes from the API's ledger projection; unknown values say so.
+ * a per-route breakdown on demand. Batch 7: the turn card owns the reads. It refreshes the
+ * authorized `/usage` projection only when the turn's event stream reports a new usage watermark
+ * and hands this view the last authorized observation (kept while reconnecting); once access is
+ * lost it passes `null`, so nothing protected stays on screen. Every figure comes from the API's
+ * ledger projection; unknown values say so.
  */
 export function TurnUsageGauge({
-  tenantId,
-  sessionId,
   turnId,
+  usage,
+  state,
 }: {
-  tenantId: string;
-  sessionId: string;
   turnId: string;
+  usage: TurnUsage | null;
+  state: UsageState;
 }) {
-  const [usage, setUsage] = useState<TurnUsage | null>(null);
-  const [state, setState] = useState<'loading' | 'ok' | 'reconnecting' | 'gone' | 'error'>(
-    'loading',
-  );
-
-  useEffect(() => {
-    let stop = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const load = async () => {
-      const r = await turnUsageAction(tenantId, sessionId, turnId).catch(() => null);
-      if (stop) return;
-      if (r?.ok) {
-        setUsage(r.data);
-        if (r.data.result === 'unavailable') {
-          setState('gone');
-          return;
-        }
-        setState('ok');
-        if (shouldFollow(r.data)) timer = setTimeout(load, POLL_MS);
-        return;
-      }
-      if (r && (r.status === 404 || r.status === 403)) {
-        // Access lost: protected figures are cleared, not left on screen.
-        setUsage(null);
-        setState('gone');
-        return;
-      }
-      setState((s) => (s === 'loading' ? 'error' : 'reconnecting'));
-      timer = setTimeout(load, POLL_MS * 2);
-    };
-    void load();
-    return () => {
-      stop = true;
-      clearTimeout(timer);
-    };
-  }, [tenantId, sessionId, turnId]);
-
   const id = `usage-${turnId}`;
   const shown = usage && usage.result === 'observed' ? usage : null;
   const pct = shown ? contextPercent(shown.context) : null;

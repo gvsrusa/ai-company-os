@@ -141,7 +141,14 @@ async fn call_on(
             | "poolToolRecord"
             | "poolPublishPlan"
             | "poolPublishRecord"
-            | "poolRecoveryPlan" => Some(crate::hosted::activity_queue(ctx.task_queue())),
+            | "poolRecoveryPlan"
+            | "sessionTurn"
+            | "sessionGate"
+            | "sessionQuestion"
+            | "sessionDecision"
+            | "sessionAnswer"
+            | "sessionInterjections"
+            | "sessionAcknowledge" => Some(crate::hosted::activity_queue(ctx.task_queue())),
             _ => None,
         }))
         .maybe_heartbeat_timeout(heartbeat.map(Duration::from_secs))

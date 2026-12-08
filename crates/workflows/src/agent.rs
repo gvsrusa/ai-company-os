@@ -2,6 +2,7 @@
 mod activity;
 mod dispatch;
 mod policy;
+mod session;
 mod streak;
 mod window;
 
@@ -142,6 +143,14 @@ struct Run<'a> {
     corrected: bool,
     repair: Option<String>,
     streaks: streak::Streaks,
+    /// The session turn this run belongs to (`null` otherwise), see [`session`].
+    session: Value,
+    /// Whether this run fetches interjections at its model-step boundaries.
+    interjections: bool,
+    /// Interjections already added to the conversation (each is included once).
+    included: Vec<String>,
+    /// Fetched interjections waiting for their step's acknowledgement.
+    notes: Vec<Value>,
 }
 fn now(wf: &WorkflowContext<AgentRun>) -> i64 {
     wf.workflow_time()
@@ -191,6 +200,10 @@ impl<'a> Run<'a> {
             corrected: false,
             repair: None,
             streaks: Default::default(),
+            session: Value::Null,
+            interjections: false,
+            included: vec![],
+            notes: vec![],
         }
     }
     fn now(&self) -> i64 {
@@ -291,6 +304,7 @@ impl<'a> Run<'a> {
         self.finish(outcome, extra).await
     }
     async fn execute(&mut self) -> Result<String, Failure> {
+        self.session_start().await?;
         if self.context["coding"] == true {
             self.prepare().await?
         }
@@ -301,7 +315,21 @@ impl<'a> Run<'a> {
                     .await;
             }
             let seq = self.reserve(8);
-            let step = self.model(seq).await?;
+            self.take_notes().await?;
+            let step = match self.model(seq).await {
+                Ok(step) => step,
+                Err(e) => {
+                    // Nothing was sent: the step that would carry the notes never ran.
+                    if e.kind == "ModelJobTooLarge" && !self.notes.is_empty() {
+                        self.acknowledge_notes(Some(
+                            "the model step that would have carried this note could not run",
+                        ))
+                        .await?;
+                    }
+                    return Err(e);
+                }
+            };
+            self.acknowledge_notes(None).await?;
             self.route = n(&step, "routeIndex");
             self.usage.charge(&step);
             let calls = step["toolCalls"]

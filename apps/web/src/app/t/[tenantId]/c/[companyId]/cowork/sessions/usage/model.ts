@@ -117,3 +117,32 @@ export function shouldFollow(u: TurnUsage): boolean {
   if (u.turnState === 'queued' || u.turnState === 'running') return true;
   return (u.totals?.attempts.held ?? 0) > 0;
 }
+
+/**
+ * Batch 7 (08c in the turn card): the event stream drives usage. `seen` is the watermark the
+ * shown usage was read for (`undefined` before the first read); `page` is an event page's
+ * `usageWatermark`. A page without one (not carried) never triggers a read, and an unchanged
+ * watermark — including on an empty page — never reads again. `null` is a real state (no model
+ * call yet): it differs from a digest, and reading for it shows "not observed", never a figure.
+ */
+export function usageChanged(
+  seen: string | null | undefined,
+  page: string | null | undefined,
+): boolean {
+  return page !== undefined && page !== seen;
+}
+
+/** After the event stream ends, an unsettled hold is re-read at most this many times. */
+export const HOLD_REFRESH_MAX = 40;
+
+/**
+ * Whether to read usage again after the event stream ended: only while a hold is still open
+ * and within the bound (`done` reads so far). Live turns are followed by the event stream.
+ */
+export function followHold(u: TurnUsage | null, done: number): boolean {
+  if (!u || u.result === 'unavailable' || done >= HOLD_REFRESH_MAX) return false;
+  return (u.totals?.attempts.held ?? 0) > 0;
+}
+
+/** Whether a read status means the person lost access (everything protected is cleared). */
+export const accessLost = (status: number) => status === 403 || status === 404;

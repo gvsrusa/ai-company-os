@@ -45,6 +45,10 @@ pub fn router() -> Router<App> {
             post(decide::stop),
         )
         .route(
+            "/v1/agent-runs/{run_id}/session-turn",
+            get(backend::turn_identity),
+        )
+        .route(
             "/v1/agent-runs/{run_id}/session-decisions",
             post(backend::create_request),
         )

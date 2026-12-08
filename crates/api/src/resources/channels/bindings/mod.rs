@@ -69,6 +69,10 @@ pub fn router() -> Router<App> {
             post(delivery::retry),
         )
         .route(
+            "/v1/companies/{company_id}/channels/{provider}/deliveries/retry",
+            post(delivery::retry_provider),
+        )
+        .route(
             "/v1/companies/{company_id}/channels/handoffs",
             post(manage::handoff),
         )

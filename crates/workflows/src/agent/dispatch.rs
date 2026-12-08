@@ -85,7 +85,18 @@ impl Run<'_> {
 
     pub(super) async fn tool(&mut self, call_data: &Value) -> Result<(i64, Value), Failure> {
         let seq = self.reserve(3);
-        let item=call(self.wf,"runTool",json!({"token":self.token,"seq":seq,"call":call_data,"effectiveTools":self.context["effectiveTools"]})).await?;
+        let mut input = json!({"token":self.token,"seq":seq,"call":call_data,"effectiveTools":self.context["effectiveTools"]});
+        // Cowork 14e: on a session turn, `ask_person` asks the person and a high-risk call waits
+        // for their decision first (only histories that recorded the session patch get here).
+        if self.session["turnId"].is_string() {
+            if self.is_question(call_data) {
+                return Ok((seq, self.question(seq, call_data).await?));
+            }
+            if let Some(decision) = self.permission(seq, call_data).await? {
+                input["decision"] = decision;
+            }
+        }
+        let item = call(self.wf, "runTool", input).await?;
         let Some(delegate) = item.get("delegate").filter(|v| !v.is_null()) else {
             return Ok((seq, item));
         };
