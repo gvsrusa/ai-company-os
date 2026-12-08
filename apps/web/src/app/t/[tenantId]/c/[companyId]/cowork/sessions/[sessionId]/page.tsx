@@ -5,19 +5,31 @@ import { notFound, unstable_rethrow } from 'next/navigation';
 import {
   Company,
   CoworkSessionDetail,
+  MemberList,
   Project,
+  SESSION_TITLE_MAX,
   SessionMessagePage,
+  SessionMessageWindow,
+  SessionSharing,
   SessionRecent,
   TaskPage,
 } from '@aicos/contracts';
 import { PageHead, Section, Strip } from '@/components/bits';
 import { ActionForm } from '@/components/action-form';
 import { when } from '@/components/chrome';
+import { FocusOnHash } from '@/components/keep-in-view';
 import { ListPane, type PaneGroup } from '@/components/list-pane';
 import { api } from '@/server/api';
 import { canCreateProjects, loadMe, loadTenant, must } from '@/server/data';
 import { attempt } from '../../work/read';
 import { deleteSessionAction } from '../actions';
+import {
+  participantAction,
+  readPositionAction,
+  removeParticipantAction,
+  renameAction,
+} from '../history-actions';
+import { safeReturn } from '../history-model';
 import { groupByProject, referenceHref, referenceLabel } from '../model';
 import { SessionComposer, type ReferenceOption } from '../session-composer';
 
@@ -36,13 +48,13 @@ export default async function CoworkSessionPage({
   searchParams,
 }: {
   params: Promise<{ tenantId: string; companyId: string; sessionId: string }>;
-  searchParams: Promise<{ older?: string }>;
+  searchParams: Promise<{ older?: string; message?: string; from?: string }>;
 }) {
   const { tenantId, companyId, sessionId } = await params;
-  const { older } = await searchParams;
+  const { older, message, from } = await searchParams;
   const t = { tenantId };
   const s$ = `/v1/cowork-sessions/${encodeURIComponent(sessionId)}`;
-  const [tenant, me, detail, company, recents] = await Promise.all([
+  const [tenant, me, detail, company, recents, sharing, members] = await Promise.all([
     loadTenant(tenantId),
     loadMe(),
     api(CoworkSessionDetail, s$, t).then(must),
@@ -53,21 +65,34 @@ export default async function CoworkSessionPage({
       `/v1/companies/${encodeURIComponent(companyId)}/cowork-sessions?limit=50`,
       t,
     ),
+    api(SessionSharing, `${s$}/sharing`, t),
+    api(MemberList, `/v1/tenants/${encodeURIComponent(tenantId)}/members`, t),
   ]);
   const { session, draft } = detail;
   // A session of another company opened under this company's URL is not found here.
   if (session.companyId !== companyId) notFound();
   const p$ = `/v1/projects/${encodeURIComponent(session.project.id)}`;
   const [history, project, tasks] = await Promise.all([
-    attempt(
-      () =>
-        api(
-          SessionMessagePage,
-          `${s$}/messages?limit=50${older ? `&cursor=${encodeURIComponent(older)}` : ''}`,
-          t,
+    // Cowork 14b: a search hit opens the window around its message, even far back in history.
+    message && !older
+      ? attempt(
+          () =>
+            api(
+              SessionMessageWindow,
+              `${s$}/message-window?messageId=${encodeURIComponent(message)}&radius=10`,
+              t,
+            ),
+          unstable_rethrow,
+        )
+      : attempt(
+          () =>
+            api(
+              SessionMessagePage,
+              `${s$}/messages?limit=50${older ? `&cursor=${encodeURIComponent(older)}` : ''}`,
+              t,
+            ),
+          unstable_rethrow,
         ),
-      unstable_rethrow,
-    ),
     api(Project, p$, t),
     api(TaskPage, `${p$}/tasks?view=active&limit=50`, t),
   ]);
@@ -107,6 +132,23 @@ export default async function CoworkSessionPage({
       }))
     : [];
   const canWrite = canCreateProjects(tenant.role);
+  const back = safeReturn(base, from);
+  const focusId = message && !older && history.kind === 'ok' ? `m-${message}` : null;
+  const share = sharing.ok ? sharing.data : null;
+  const manages = !!share && share.myRole !== 'participant';
+  const nameOf = (id: string) =>
+    id === me.id
+      ? 'You'
+      : ((members.ok ? members.data.items.find((m) => m.userId === id)?.displayName : null) ??
+        'A former member');
+  const addable = members.ok
+    ? members.data.items.filter(
+        (m) =>
+          m.state === 'active' &&
+          m.userId !== share?.ownerId &&
+          !share?.participants.some((p) => p.userId === m.userId),
+      )
+    : [];
   return (
     <>
       <nav aria-label="Breadcrumb" className="crumbs">
@@ -114,6 +156,12 @@ export default async function CoworkSessionPage({
         <Link href={cowork}>Cowork</Link> › <Link href={base}>Sessions</Link> ›{' '}
         <span aria-current="page">{session.title}</span>
       </nav>
+      {back && (
+        <p className="m-0 mb-2">
+          <Link href={`${back}#search`}>Back to search results</Link>
+        </p>
+      )}
+      {focusId && <FocusOnHash key={focusId} id={focusId} />}
       <div className="pane-split">
         <div className="pane-record">
           <PageHead
@@ -188,7 +236,12 @@ export default async function CoworkSessionPage({
                 )}
                 <ol className="m-0 grid list-none gap-4 p-0" aria-label="Messages in order">
                   {history.data.items.map((m) => (
-                    <li key={m.id} className="grid gap-1 [overflow-wrap:anywhere]">
+                    <li
+                      key={m.id}
+                      id={`m-${m.id}`}
+                      className={`grid gap-1 [overflow-wrap:anywhere] ${m.id === message ? 'border-l-2 border-primary pl-3' : ''}`}
+                      aria-current={m.id === message ? 'true' : undefined}
+                    >
                       <p className="m-0 text-xs text-muted-foreground">
                         <span className="tabular-nums">#{m.sequence}</span>,{' '}
                         {m.authorId === me.id ? 'you' : 'another member'},{' '}
@@ -218,6 +271,11 @@ export default async function CoworkSessionPage({
                     </li>
                   ))}
                 </ol>
+                {focusId && (
+                  <p className="m-0 text-sm text-muted-foreground">
+                    Showing the messages around the one you found.
+                  </p>
+                )}
                 {history.data.hasNewer && (
                   <p className="m-0">
                     <Link href={`${here}#history`}>Show the latest messages</Link>
@@ -246,7 +304,164 @@ export default async function CoworkSessionPage({
               }}
             />
           </Section>
-          {canWrite && (
+          <Section id="read" title="Your read position">
+            <p className="m-0 mb-2 text-sm text-muted-foreground">
+              Only you see this; marking read or unread changes nothing for anyone else.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <ActionForm
+                id="mark-read"
+                action={readPositionAction.bind(
+                  null,
+                  tenantId,
+                  companyId,
+                  session.id,
+                  session.revision,
+                )}
+                fields={[]}
+                submit="Mark all read"
+                pending="Saving…"
+                secondary
+                compact
+              />
+              {session.revision > 0 && (
+                <ActionForm
+                  id="mark-unread"
+                  action={readPositionAction.bind(
+                    null,
+                    tenantId,
+                    companyId,
+                    session.id,
+                    session.revision - 1,
+                  )}
+                  fields={[]}
+                  submit="Mark the last message unread"
+                  pending="Saving…"
+                  secondary
+                  compact
+                />
+              )}
+            </div>
+          </Section>
+          {share ? (
+            <Section id="sharing" title="People and shared details">
+              <p className="m-0 mb-2 max-w-[80ch] text-sm text-muted-foreground">
+                {share.archivedAt
+                  ? 'Archived for everyone in it; restoring it brings it back to everyone’s list. '
+                  : ''}
+                Everyone listed reads and writes these messages. Unsent drafts, pins and read
+                positions stay private to each person.
+              </p>
+              <ul className="m-0 mb-3 grid list-none gap-1 p-0" aria-label="People in this session">
+                <li>
+                  {nameOf(share.ownerId)} <span className="text-muted-foreground">· owner</span>
+                </li>
+                {share.participants.map((p) => (
+                  <li key={p.userId} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span>
+                      {nameOf(p.userId)}{' '}
+                      <span className="text-muted-foreground">
+                        · {p.canManage ? 'can manage' : 'participant'}
+                      </span>
+                    </span>
+                    {(manages || p.userId === me.id) && (
+                      <ActionForm
+                        id={`remove-${p.userId}`}
+                        action={removeParticipantAction.bind(
+                          null,
+                          tenantId,
+                          companyId,
+                          session.id,
+                          p.userId,
+                          share.metadataRevision,
+                          p.userId === me.id,
+                        )}
+                        fields={[]}
+                        submit={p.userId === me.id ? 'Leave session' : `Remove ${nameOf(p.userId)}`}
+                        pending="Removing…"
+                        confirmSubmit={p.userId === me.id ? 'Leave session' : 'Remove'}
+                        destructive
+                        secondary
+                        compact
+                      />
+                    )}
+                  </li>
+                ))}
+              </ul>
+              {manages ? (
+                <>
+                  {addable.length > 0 && (
+                    <ActionForm
+                      id="add-participant"
+                      action={participantAction.bind(
+                        null,
+                        tenantId,
+                        companyId,
+                        session.id,
+                        share.metadataRevision,
+                      )}
+                      fields={[
+                        {
+                          kind: 'select',
+                          name: 'userId',
+                          label: 'Add a person',
+                          options: addable.map((m) => ({ value: m.userId, label: m.displayName })),
+                        },
+                        {
+                          kind: 'checkbox',
+                          name: 'canManage',
+                          label: 'Can manage',
+                          help: 'Managers can rename, archive, restore and delete it, and add or remove people.',
+                        },
+                      ]}
+                      submit="Add to session"
+                      pending="Adding…"
+                      secondary
+                    />
+                  )}
+                  <ActionForm
+                    id="rename-session"
+                    action={renameAction.bind(
+                      null,
+                      tenantId,
+                      companyId,
+                      session.id,
+                      share.metadataRevision,
+                    )}
+                    fields={[
+                      {
+                        kind: 'text',
+                        name: 'title',
+                        label: 'Title (for everyone in it)',
+                        required: true,
+                        maxLength: SESSION_TITLE_MAX,
+                        defaultValue: share.title,
+                      },
+                    ]}
+                    submit="Rename"
+                    pending="Renaming…"
+                    secondary
+                  />
+                  <p className="m-0 mt-3 text-sm">
+                    <Link
+                      href={`${base}/review?action=${share.archivedAt ? 'restore' : 'archive'}&ids=${encodeURIComponent(session.id)}`}
+                    >
+                      {share.archivedAt ? 'Restore this session…' : 'Archive this session…'}
+                    </Link>
+                  </p>
+                </>
+              ) : (
+                <p className="m-0 text-sm text-muted-foreground">
+                  Only its owner or a manager can rename, archive or delete it, or add people.
+                </p>
+              )}
+            </Section>
+          ) : (
+            <p className="notice m-0" role="status">
+              Who this session is shared with could not be read. Reload to try again.
+            </p>
+          )}
+          {canWrite && manages && (
             <Section id="delete" title="Delete session">
               <ActionForm
                 id="delete-session"
