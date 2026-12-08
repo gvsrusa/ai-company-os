@@ -187,6 +187,12 @@ pub(crate) async fn command(app: &App, args: &[String]) -> Result<()> {
             let pass = resources::admission::scheduler::pass(app).await?;
             println!("{}", serde_json::to_string(&pass)?);
         }
+        [name] if name == "fire-routines" => {
+            let report = resources::routines::oneshot::pass(app)
+                .await
+                .map_err(job_error)?;
+            println!("{report}");
+        }
         [name] if name == "evaluate-monitor" => {
             let report = resources::monitor::report(app).await.map_err(job_error)?;
             println!("{report}");

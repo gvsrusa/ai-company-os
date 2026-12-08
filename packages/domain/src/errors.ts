@@ -24,6 +24,12 @@ export const ERROR_CODES = {
   /** ADR-0230: only a steward of the addressed assignment reads, acknowledges or opens its
    * mail. Listed before forbidden. */
   team_mail_recipient_required: 403,
+  /** ADR-0231: only an owner approves a routine with positive unattended spend. Listed before
+   * forbidden. */
+  routine_owner_required: 403,
+  /** ADR-0231: only the sponsor, an owner or an admin cancels a routine. Listed before
+   * forbidden. */
+  routine_cancel_forbidden: 403,
   forbidden: 403,
   not_found: 404,
   /** A gated action has no approved request yet (ADR-0033). Listed before conflict so that a
@@ -316,6 +322,10 @@ export const ERROR_CODES = {
   team_mail_attachment_revoked: 409,
   /** ADR-0230: the attachment's bytes are no longer available as they were sent. */
   team_mail_attachment_inaccessible: 409,
+  /** ADR-0231: the employee, policy or project no longer allows the routine's run. */
+  routine_terms_unavailable: 409,
+  /** ADR-0231: the routine already fired, ended or was cancelled. */
+  routine_not_cancellable: 409,
   conflict: 409,
   /** ADR-0168: the review a form was opened in is no longer the one the task is in (it ended,
    * or a later review began, even with the same reviewer); nothing was recorded. Listed before
@@ -324,6 +334,9 @@ export const ERROR_CODES = {
   /** ADR-0192: someone took or handed off the task since its coordinator was read (another
    * claim won); nothing was recorded. Listed before precondition_failed (see above). */
   task_coordinator_changed: 412,
+  /** ADR-0231: what the routine would run changed since the preview being approved. Listed
+   * before precondition_failed. */
+  routine_preview_stale: 412,
   precondition_failed: 412,
   payload_too_large: 413,
   idempotency_key_reuse: 422,
@@ -333,6 +346,10 @@ export const ERROR_CODES = {
   coordinator_not_eligible: 422,
   /** A signal, change record or evidence of another application or environment (ADR-0064). */
   verification_out_of_scope: 422,
+  /** ADR-0231: the local time occurs twice in the zone (DST fold); choose earlier or later. */
+  routine_time_ambiguous: 422,
+  /** ADR-0231: the local time does not occur in the zone (DST gap). */
+  routine_time_nonexistent: 422,
   precondition_required: 428,
   rate_limited: 429,
   internal_error: 500,

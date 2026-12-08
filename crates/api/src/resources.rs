@@ -58,6 +58,7 @@ pub mod repositories;
 pub mod required_checks;
 pub mod requirements;
 pub mod review_questions;
+pub mod routines;
 pub mod run_mandates;
 pub mod run_reviews;
 pub mod runs;

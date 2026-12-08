@@ -213,6 +213,13 @@ import {
   TeamMailSend,
 } from './team-mail.js';
 import {
+  OneShotRoutine,
+  OneShotRoutineApproval,
+  OneShotRoutineList,
+  OneShotRoutinePreview,
+  OneShotRoutineTerms,
+} from './oneshot-routines.js';
+import {
   CliInventoryReceipt,
   CliInventoryReport,
   InstallationCliInventory,
@@ -1232,6 +1239,12 @@ export const API_ROUTES = [
   ['post', '/v1/team-mail/:messageId/acknowledgement'],
   ['get', '/v1/team-mail/:messageId/attachments/:position'],
   ['post', '/v1/team-mail/:messageId/attachments/:position/revocation'],
+  // ADR-0231 (Cowork 19a): one-shot routines.
+  ['post', '/v1/companies/:companyId/routines/preview'],
+  ['get', '/v1/companies/:companyId/routines'],
+  ['post', '/v1/companies/:companyId/routines'],
+  ['get', '/v1/routines/:routineId'],
+  ['post', '/v1/routines/:routineId/cancel'],
   ['post', '/v1/plan-drafts/:draftId/objective-confirmations'],
   ['post', '/v1/plan-drafts/:draftId/review-answers'],
 ] as const;
@@ -1310,6 +1323,81 @@ const tenantIfMatch = (
 const op = (o: ZodOpenApiOperationObject) => ({ security: [{ bearer: [] }], ...o });
 
 /** ADR-0226: the file-batch routes (installation transport and people's endpoints). */
+/** ADR-0231: one-shot routines (preview, approve, read, cancel). */
+function oneShotRoutinePaths() {
+  const company = z.object({ companyId: Uuid });
+  const routine = z.object({ routineId: Uuid });
+  return {
+    '/v1/companies/{companyId}/routines/preview': {
+      post: op({
+        requestParams: { path: company, header: tenantHeader },
+        requestBody: json(OneShotRoutineTerms),
+        responses: {
+          '200': {
+            description: 'What would run; nothing is written',
+            ...json(OneShotRoutinePreview),
+          },
+          ...errors,
+          '422': problem('The local time does not occur in the zone (`routine_time_nonexistent`)'),
+        },
+      }),
+    },
+    '/v1/companies/{companyId}/routines': {
+      get: op({
+        requestParams: { path: company, header: tenantHeader },
+        responses: {
+          '200': { description: 'Routines, newest first', ...json(OneShotRoutineList) },
+          ...errors,
+        },
+      }),
+      post: op({
+        requestParams: { path: company, header: tenantHeader.merge(idempotencyHeader) },
+        requestBody: json(OneShotRoutineApproval),
+        responses: {
+          '201': { description: 'Approved', headers: etag, ...json(OneShotRoutine) },
+          ...errors,
+          '403': problem(
+            'Wrong role, or positive spend without an owner (`routine_owner_required`)',
+          ),
+          '409': problem(
+            'The employee, policy or project no longer allows the run (`routine_terms_unavailable`)',
+          ),
+          '412': problem('The preview changed (`routine_preview_stale`)'),
+          '422': problem(
+            'DST fold unchosen (`routine_time_ambiguous`) or gap (`routine_time_nonexistent`)',
+          ),
+        },
+      }),
+    },
+    '/v1/routines/{routineId}': {
+      get: op({
+        requestParams: { path: routine, header: tenantHeader },
+        responses: {
+          '200': { description: 'The routine record', headers: etag, ...json(OneShotRoutine) },
+          ...errors,
+        },
+      }),
+    },
+    '/v1/routines/{routineId}/cancel': {
+      post: op({
+        requestParams: { path: routine, header: tenantHeader.extend({ 'if-match': z.string() }) },
+        responses: {
+          '200': {
+            description: 'Cancelled before it fired',
+            headers: etag,
+            ...json(OneShotRoutine),
+          },
+          ...errors,
+          '403': problem('Not the sponsor, an owner or an admin (`routine_cancel_forbidden`)'),
+          '409': problem('Already fired, ended or cancelled (`routine_not_cancellable`)'),
+          '412': problem('Stale version'),
+          '428': problem('If-Match required'),
+        },
+      }),
+    },
+  };
+}
+
 /** ADR-0230: team mail between assignments of an applied plan. */
 function teamMailPaths() {
   const message = z.object({ messageId: Uuid });
@@ -3040,6 +3128,7 @@ export function buildOpenApi(): OpenApiDocument {
       },
       ...fileBatchPaths(),
       ...teamMailPaths(),
+      ...oneShotRoutinePaths(),
       '/v1/companies/{companyId}/execution-policy': {
         get: tenantGet({ companyId: Uuid }, ExecutionPolicy),
         put: op({
