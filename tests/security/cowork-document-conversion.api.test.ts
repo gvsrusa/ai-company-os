@@ -102,9 +102,7 @@ describe('document conversion authority', () => {
     const p = await conversionPreview(w, w.alice, a.task.id, body);
     await conversionConfirm(w, w.carol, a.task.id, body, p.previewSha256).expect(403);
     await w.carol.post(`${base(a.task.id)}/${job.id}/attempts`, {}, w.h).expect(403);
-    await w.carol
-      .post(`${base(a.task.id)}/${job.id}/reader-receipts`, receipt(), w.h)
-      .expect(403);
+    await w.carol.post(`${base(a.task.id)}/${job.id}/reader-receipts`, receipt(), w.h).expect(403);
   });
 
   it('refuses a suspended member everything until reinstated', async () => {

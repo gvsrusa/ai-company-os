@@ -82,8 +82,8 @@ function JobView({ tenantId, taskId, j }: { tenantId: string; taskId: string; j:
       {v && (
         <details className="mt-1">
           <summary>
-            Validation: {v.checks.filter((c) => c.outcome === 'passed').length} of{' '}
-            {v.checks.length} checks passed ({v.validatorBuild})
+            Validation: {v.checks.filter((c) => c.outcome === 'passed').length} of {v.checks.length}{' '}
+            checks passed ({v.validatorBuild})
           </summary>
           <ul className="m-0 mt-1 grid list-none gap-1 p-0">
             {v.checks.map((c) => (
@@ -111,8 +111,8 @@ function JobView({ tenantId, taskId, j }: { tenantId: string; taskId: string; j:
       {o && v?.outcome === 'passed' && !j.independentlyAccepted && (
         <>
           <p className="m-0 mt-1 text-muted-foreground">
-            Not yet opened in an independent reader. A reviewer records what it showed; the
-            platform never claims it.
+            Not yet opened in an independent reader. A reviewer records what it showed; the platform
+            never claims it.
           </p>
           <ConversionReceiptForm
             tenantId={tenantId}
@@ -176,8 +176,11 @@ export async function ConversionPanel({
         (j): j is Job => j.format === 'conversion' && j.criterion.position === position,
       )
     : [];
-  const kind = sourceMime.split(';')[0]!.trim();
-  const profiles = CONVERSION_PROFILES.map((name) => ({ name, ...CONVERSION_PROFILE_CATALOG[name] }))
+  const kind = (sourceMime.split(';')[0] ?? '').trim();
+  const profiles = CONVERSION_PROFILES.map((name) => ({
+    name,
+    ...CONVERSION_PROFILE_CATALOG[name],
+  }))
     .filter((p) => p.sourceMime.split(';')[0] === kind)
     .map((p) => ({
       name: p.name,

@@ -9,3 +9,4 @@ dist/
 .superpowers
 .claude/worktrees/
 .impeccable/
+tests/fixtures/artifact-production/conversion/

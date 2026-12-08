@@ -4,11 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { z } from 'zod';
-import {
-  ProductionJobList,
-  ConversionProduction,
-  TaskEvidence,
-} from '@aicos/contracts';
+import { ProductionJobList, ConversionProduction, TaskEvidence } from '@aicos/contracts';
 import { previewWorld, reviewed, sha, type PreviewWorld } from '../support/criterion-preview.js';
 import { base, inputEvidence, lostJob } from '../support/artifact-production.js';
 import {
@@ -310,7 +306,10 @@ describe('text-bearing PDF → Markdown', () => {
     await w.dave
       .post(
         `${base(t.task.id)}/${mdJob.id}/reader-receipts`,
-        { ...receipt(reopened, []), observation: { ...receipt(reopened, []).observation, find: 'zzz' } },
+        {
+          ...receipt(reopened, []),
+          observation: { ...receipt(reopened, []).observation, find: 'zzz' },
+        },
         w.h,
       )
       .expect(400);
@@ -368,17 +367,17 @@ describe('losses, refusals and recovery', () => {
     for (const [bytes, conversion, reason] of cases) {
       const e = await inputEvidence(w, t.run.id, bytes);
       const r = await w.alice
-        .post(`${base(t.task.id)}/preview`, conversionRequest(w, t.version, e.evidenceId, conversion), w.h)
+        .post(
+          `${base(t.task.id)}/preview`,
+          conversionRequest(w, t.version, e.evidenceId, conversion),
+          w.h,
+        )
         .expect(409);
       expect(r.body.code).toBe('artifact_production_unavailable');
       expect(r.body.errors[0].message).toBe(reason);
     }
     const small = await w.alice
-      .post(
-        `${base(t.task.id)}/preview`,
-        { ...toPdf, limits: { maxInputBytes: 100 } },
-        w.h,
-      )
+      .post(`${base(t.task.id)}/preview`, { ...toPdf, limits: { maxInputBytes: 100 } }, w.h)
       .expect(409);
     expect(small.body.errors[0].message).toBe('exceeds_limits');
     const pages = await w.alice
@@ -470,9 +469,7 @@ describe('losses, refusals and recovery', () => {
   });
 
   it('lists conversions beside other production formats', async () => {
-    const list = ProductionJobList.parse(
-      (await w.dave.get(base(t.task.id), w.h).expect(200)).body,
-    );
+    const list = ProductionJobList.parse((await w.dave.get(base(t.task.id), w.h).expect(200)).body);
     expect(list.items.length).toBeGreaterThan(3);
     expect(list.items.every((j) => j.format === 'conversion')).toBe(true);
   });

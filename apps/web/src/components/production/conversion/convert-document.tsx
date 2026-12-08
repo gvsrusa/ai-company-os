@@ -199,9 +199,9 @@ export function ConvertDocument({
             {p.inputs.map((i) => (
               <li key={i.evidenceId} className="min-w-0 break-words">
                 Source: {i.detected.pages === null ? '' : `${i.detected.pages} pages, `}
-                {i.detected.elements} elements, {i.detected.headings} headings,{' '}
-                {i.detected.links} links, {i.detected.images} images.{' '}
-                <code className="break-all text-muted-foreground">{i.sha256}</code>
+                {i.detected.elements} elements, {i.detected.headings} headings, {i.detected.links}{' '}
+                links, {i.detected.images} images.{' '}
+                <code className="break-all text-muted-foreground">{i.source.sha256}</code>
               </li>
             ))}
             <li>
@@ -240,7 +240,12 @@ export function ConvertDocument({
       )}
 
       <div className="flex flex-wrap gap-2">
-        <Submit name="step" value="preview" label={p ? 'Preview again' : 'Preview'} busy="Previewing…" />
+        <Submit
+          name="step"
+          value="preview"
+          label={p ? 'Preview again' : 'Preview'}
+          busy="Previewing…"
+        />
         {p && <Submit name="step" value="confirm" label="Convert" busy="Converting…" />}
       </div>
       <p role="status" className="m-0 text-[13px] text-muted-foreground">

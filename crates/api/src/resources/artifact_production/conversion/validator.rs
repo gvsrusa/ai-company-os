@@ -54,7 +54,8 @@ pub(in crate::resources) struct Facts {
     pub words: Vec<String>,
     pub headings: Vec<String>,
     pub links: Vec<String>,
-    pub table_words: Vec<String>,
+    /// Words of each table, in reading order.
+    pub table_words: Vec<Vec<String>>,
     pub tables: usize,
     pub images: usize,
     pub pages: Option<usize>,
@@ -92,6 +93,7 @@ pub(in crate::resources) fn markdown_facts(src: &str) -> (Facts, usize, bool) {
             Event::Start(Tag::Table(_)) => {
                 in_table = true;
                 f.tables += 1;
+                f.table_words.push(Vec::new());
             }
             Event::End(TagEnd::Table) => {
                 in_table = false;
@@ -108,7 +110,9 @@ pub(in crate::resources) fn markdown_facts(src: &str) -> (Facts, usize, bool) {
                     h.push_str(&t);
                 }
                 if in_table {
-                    f.table_words.extend(words(&t));
+                    if let Some(t_words) = f.table_words.last_mut() {
+                        t_words.extend(words(&t));
+                    }
                 }
                 text.push_str(&t);
             }
@@ -288,6 +292,12 @@ pub(in crate::resources) fn in_order(want: &[String], have: &[String]) -> (usize
     (matched, missing, total)
 }
 
+/// Most of `want` matched in order, trying every output position of its first word as the start.
+fn best_in_order(want: &[String], have: &[String]) -> usize {
+    let Some(first) = want.first() else { return 0 };
+    (0..have.len()).filter(|&i| &have[i] == first).map(|i| in_order(want, &have[i..]).0).max().unwrap_or(0)
+}
+
 pub(in crate::resources) fn permille(missing: usize, total: usize) -> u32 {
     if total == 0 { 0 } else { ((missing as u64 * 1000).div_ceil(total as u64)) as u32 }
 }
@@ -428,8 +438,10 @@ pub(in crate::resources) fn validate(spec: &Spec, source: &[u8], output: &[u8], 
     let (tables_ok, td) = match spec.profile {
         Profile::PdfToMarkdown => (false, "A PDF carries no table structure this lane can detect, so table structure is not carried.".to_owned()),
         _ => {
-            let (m, _, _) = in_order(&facts.table_words, &out_words);
-            let n = facts.table_words.len();
+            // Each table is matched from wherever its first word appears in the output (best
+            // start), since a table may sit far from the previous table.
+            let m: usize = facts.table_words.iter().map(|t| best_in_order(t, &out_words)).sum();
+            let n: usize = facts.table_words.iter().map(Vec::len).sum();
             if facts.tables == 0 {
                 (true, "The source has no tables.".to_owned())
             } else if m == n {
@@ -550,6 +562,15 @@ mod tests {
         let v = validate(&s, src.as_bytes(), &out.bytes, DEFAULT_LIMITS.max_output_bytes);
         assert!(!v.checks.iter().find(|c| c.id == "images").unwrap().passed);
         assert!(!v.checks.iter().find(|c| c.id == "links").unwrap().passed);
+    }
+
+    #[test]
+    fn matches_a_table_far_from_the_start_of_the_output() {
+        let w = |s: &str| s.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let mut have = w("Region intro");
+        have.extend(std::iter::repeat_n("filler".to_owned(), 200));
+        have.extend(w("Region Orders North 1"));
+        assert_eq!(best_in_order(&w("Region Orders North 1"), &have), 4);
     }
 
     #[test]

@@ -1063,8 +1063,11 @@ pub(super) async fn receipt(app: &App, headers: &HeaderMap, key: &str, job: &str
             .bind(&task)
             .fetch_optional(&mut *ctx.tx)
             .await?;
-    if format.as_deref() != Some("conversion") {
-        return Ok(None);
+    match format.as_deref() {
+        Some("conversion") => {}
+        // `compare_pages` is only a conversion receipt: a missing job is this lane's 404.
+        None if obj.get("operation").and_then(Value::as_str) == Some("compare_pages") => return Err(Problem::Missing),
+        _ => return Ok(None),
     }
     let bad = |e: serde_json::Error| Problem::InvalidInput("Request validation failed", json!([issue("(body)", &e.to_string())]));
     let mut head_obj = obj.clone();

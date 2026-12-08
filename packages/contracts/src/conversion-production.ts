@@ -25,7 +25,11 @@ const Build = z.string().regex(/^[a-z0-9][a-z0-9._@/-]{0,99}$/);
 export const MARKDOWN_MIME = 'text/markdown; charset=utf-8';
 export const PDF_MIME = 'application/pdf';
 
-export const CONVERSION_PROFILES = ['markdown_to_pdf', 'pdf_to_markdown', 'markdown_to_docx'] as const;
+export const CONVERSION_PROFILES = [
+  'markdown_to_pdf',
+  'pdf_to_markdown',
+  'markdown_to_docx',
+] as const;
 export type ConversionProfileName = (typeof CONVERSION_PROFILES)[number];
 
 /**
@@ -152,7 +156,11 @@ export const ConversionSpec = z
   .superRefine((s, ctx) => {
     const want = CONVERSION_PROFILE_CATALOG[s.profile].sourceMime;
     if (s.sourceMime !== want)
-      ctx.addIssue({ code: 'custom', path: ['sourceMime'], message: `This profile reads ${want}.` });
+      ctx.addIssue({
+        code: 'custom',
+        path: ['sourceMime'],
+        message: `This profile reads ${want}.`,
+      });
     if ((s.encoding === 'utf-8') !== (want === MARKDOWN_MIME))
       ctx.addIssue({
         code: 'custom',

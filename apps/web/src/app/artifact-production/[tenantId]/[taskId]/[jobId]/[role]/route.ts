@@ -36,10 +36,7 @@ export async function GET(
   }: { params: Promise<{ tenantId: string; taskId: string; jobId: string; role: string }> },
 ) {
   const { tenantId, taskId, jobId, role } = await params;
-  if (
-    ![tenantId, taskId, jobId].every((v) => UUID.test(v)) ||
-    !Object.hasOwn(TYPES, role)
-  )
+  if (![tenantId, taskId, jobId].every((v) => UUID.test(v)) || !Object.hasOwn(TYPES, role))
     return new NextResponse('Not found', { status: 404, headers: HEADERS });
   const session = await requireSession(false);
   const res = await fetch(
@@ -54,7 +51,8 @@ export async function GET(
   );
   const notFound = () =>
     new NextResponse('Not found', { status: res.status === 401 ? 401 : 404, headers: HEADERS });
-  if (!res.ok || res.headers.get('content-type') !== TYPES[role as keyof typeof TYPES]) return notFound();
+  if (!res.ok || res.headers.get('content-type') !== TYPES[role as keyof typeof TYPES])
+    return notFound();
   const body = new Uint8Array(await res.arrayBuffer());
   const stated = res.headers.get('etag')?.replace(/^"|"$/g, '');
   const actual = `sha256:${createHash('sha256').update(body).digest('hex')}`;

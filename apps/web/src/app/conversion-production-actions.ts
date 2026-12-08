@@ -76,7 +76,11 @@ export async function conversionAction(
   if (!parsed.success) {
     const fields: Record<string, string> = {};
     for (const i of parsed.error.issues) {
-      const k = [...i.path].reverse().map(String).find((p) => FIELD.includes(p)) ?? 'profile';
+      const k =
+        [...i.path]
+          .reverse()
+          .map(String)
+          .find((p) => FIELD.includes(p)) ?? 'profile';
       fields[k] ??= i.message;
     }
     return { status: 'error', message: 'Check the highlighted fields.', fields };
