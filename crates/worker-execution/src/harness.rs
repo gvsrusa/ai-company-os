@@ -70,6 +70,9 @@ impl PlatformProofs {
 /// Permission to start a harness process, obtainable only through [`live_gate`].
 #[derive(Debug)]
 pub struct Qualified(());
+/// Test-only: lets other modules' tests drive gated mechanics with local stand-ins.
+#[cfg(test)]
+pub(crate) const TEST_QUALIFIED: Qualified = Qualified(());
 
 /// `Ok` only when every platform proof is present; otherwise the missing ones, by check name.
 pub fn live_gate(p: &PlatformProofs) -> Result<Qualified, Vec<&'static str>> {
@@ -418,7 +421,7 @@ impl Receipt {
 }
 
 #[cfg(unix)]
-fn group_alive(pgid: i32) -> bool {
+pub(crate) fn group_alive(pgid: i32) -> bool {
     // SAFETY: killpg with signal 0 only checks for the group's existence.
     unsafe { libc::killpg(pgid, 0) == 0 }
 }
@@ -432,7 +435,7 @@ fn kill_group(pgid: i32) {
 
 /// Kills what remains of the group and waits (bounded) until none of it remains.
 #[cfg(unix)]
-async fn end_group(pgid: i32) -> bool {
+pub(crate) async fn end_group(pgid: i32) -> bool {
     for _ in 0..100 {
         if !group_alive(pgid) {
             return true;

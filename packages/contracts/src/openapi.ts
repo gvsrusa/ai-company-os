@@ -424,6 +424,21 @@ import {
   HarnessTupleRevocationRequest,
   InstallationHarnessCertification,
 } from './harness-certification.js';
+import {
+  AcpHandshakeAttempt,
+  AcpHandshakeAttemptRequest,
+  AcpRegistration,
+  AcpRegistrationCreate,
+  AcpRegistrationPreview,
+  AcpRegistrationPreviewRequest,
+  AcpRegistrationRepair,
+  AcpRegistrationRevocation,
+  AcpRegistrationRevocationRequest,
+  AcpResolutionRecorded,
+  AcpResolutionReport,
+  AcpWorkerRegistrations,
+  InstallationAcpRegistrations,
+} from './acp-registration.js';
 import { RunWebRetrievalDetail, RunWebRetrievals } from './web-retrieval.js';
 import {
   RunAbandonmentReview,
@@ -1026,6 +1041,15 @@ export const API_ROUTES = [
   ['get', '/v1/worker-pools/:poolId/installations/:installationId/harness-certification'],
   ['post', '/v1/worker-pools/:poolId/installations/:installationId/harness-certification/attempts'],
   ['post', '/v1/harness-tuples/:tupleId/revocation'],
+  // ADR-0236 (12b): custom ACP registration, repair, handshake attempts and resolution.
+  ['get', '/v1/worker-pools/:poolId/installations/:installationId/acp-registrations'],
+  ['post', '/v1/worker-pools/:poolId/installations/:installationId/acp-registrations'],
+  ['post', '/v1/worker-pools/:poolId/installations/:installationId/acp-registrations/preview'],
+  ['post', '/v1/acp-registrations/:registrationId/revisions'],
+  ['post', '/v1/acp-registrations/:registrationId/handshake-attempts'],
+  ['post', '/v1/acp-registrations/:registrationId/revocation'],
+  ['get', '/v1/worker-pools/installations/:installationId/acp-registrations'],
+  ['post', '/v1/worker-pools/installations/:installationId/acp-resolutions'],
   ['post', '/v1/worker-pools/heartbeat'],
   ['post', '/v1/worker-pools/jobs/lease'],
   ['post', '/v1/worker-pools/jobs/:jobId/renew'],
@@ -4362,6 +4386,88 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/harness-tuples/{tupleId}/revocation': {
         post: tenantPost({ tupleId: Uuid }, HarnessTupleRevocationRequest, HarnessTupleRevocation),
+      },
+      // ADR-0236 (12b): custom ACP agent registration and per-mode certification.
+      '/v1/worker-pools/{poolId}/installations/{installationId}/acp-registrations': {
+        get: tenantGet({ poolId: Uuid, installationId: Uuid }, InstallationAcpRegistrations),
+        post: tenantCreate(
+          { poolId: Uuid, installationId: Uuid },
+          AcpRegistrationCreate,
+          AcpRegistration,
+        ),
+      },
+      '/v1/worker-pools/{poolId}/installations/{installationId}/acp-registrations/preview': {
+        post: tenantPost(
+          { poolId: Uuid, installationId: Uuid },
+          AcpRegistrationPreviewRequest,
+          AcpRegistrationPreview,
+        ),
+      },
+      '/v1/acp-registrations/{registrationId}/revisions': {
+        post: op({
+          requestParams: { path: z.object({ registrationId: Uuid }), header: tenantHeader },
+          requestBody: json(AcpRegistrationRepair),
+          responses: {
+            '201': { description: 'Repaired: a new revision', ...json(AcpRegistration) },
+            ...errors,
+            '409': problem('The registration is revoked (`acp_registration_revoked`)'),
+            '412': problem('Another revision is current'),
+          },
+        }),
+      },
+      '/v1/acp-registrations/{registrationId}/handshake-attempts': {
+        post: op({
+          requestParams: {
+            path: z.object({ registrationId: Uuid }),
+            header: tenantHeader.extend(idempotencyHeader.shape),
+          },
+          requestBody: json(AcpHandshakeAttemptRequest),
+          responses: {
+            '201': {
+              description: 'Recorded (refused while live execution is disabled)',
+              ...json(AcpHandshakeAttempt),
+            },
+            ...errors,
+            '409': problem('The registration is revoked (`acp_registration_revoked`)'),
+            '412': problem('Another revision or executable resolution is current'),
+            '422': problem('Idempotency key reused with different body'),
+          },
+        }),
+      },
+      '/v1/acp-registrations/{registrationId}/revocation': {
+        post: tenantPost(
+          { registrationId: Uuid },
+          AcpRegistrationRevocationRequest,
+          AcpRegistrationRevocation,
+        ),
+      },
+      '/v1/worker-pools/installations/{installationId}/acp-registrations': {
+        get: {
+          security: [{ bearer: [] }],
+          requestParams: { path: z.object({ installationId: Uuid }) },
+          responses: {
+            '200': { description: 'Registrations to resolve', ...json(AcpWorkerRegistrations) },
+            '401': errors['401'],
+            '409': problem('Another installation or the shared token (`installation_mismatch`)'),
+            '429': problem('Rate limited'),
+          },
+        },
+      },
+      '/v1/worker-pools/installations/{installationId}/acp-resolutions': {
+        post: {
+          security: [{ bearer: [] }],
+          requestParams: { path: z.object({ installationId: Uuid }) },
+          requestBody: json(AcpResolutionReport),
+          responses: {
+            '200': { description: 'Recorded', ...json(AcpResolutionRecorded) },
+            '400': errors['400'],
+            '401': errors['401'],
+            '409': problem(
+              'Another installation or the shared token (`installation_mismatch`), an unknown or revoked registration or a stale revision (`acp_resolution_stale`)',
+            ),
+            '429': problem('Rate limited'),
+          },
+        },
       },
       // Cowork 07c (ADR-0224): MCP intake, connection-bound OAuth and revocation.
       '/v1/companies/{companyId}/mcp-intake/preview': {

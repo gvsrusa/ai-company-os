@@ -1,3 +1,4 @@
+pub mod acp_registration;
 pub mod admission;
 pub mod agent_runs;
 pub mod approvals;

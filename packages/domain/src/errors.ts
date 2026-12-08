@@ -180,6 +180,10 @@ export const ERROR_CODES = {
   /** ADR-0220: the installation already recorded a CLI inventory report with this or a later
    * sequence; nothing changed. */
   cli_inventory_out_of_order: 409,
+  /** ADR-0236: the ACP registration is revoked; nothing changed. */
+  acp_registration_revoked: 409,
+  /** ADR-0236: the resolution names an unknown or revoked registration or a stale revision. */
+  acp_resolution_stale: 409,
   /** ADR-0224: MCP intake review and detected configuration. */
   mcp_intake_wrong_actor: 409,
   mcp_intake_already_applied: 409,
