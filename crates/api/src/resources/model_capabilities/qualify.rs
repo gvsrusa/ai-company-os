@@ -402,6 +402,14 @@ async fn qualify(app: &App, id: &RequestId, key: &str, req: Request) -> Result<R
         &path,
         &canonical,
     )?;
+    // The send happens between two commits, so `replay`'s own lock does not cover it: hold the
+    // key's effect lock until the result is stored, so one key sends at most one request.
+    let held = idem
+        .hold(
+            &app.db,
+            "A qualification check with this Idempotency-Key is still in progress. Try again shortly to see its result.",
+        )
+        .await?;
     if let Some((code, body)) = idem.replay(&mut ctx.tx).await? {
         ctx.tx.commit().await?;
         return Ok((code, Entity(body)).into_response());
@@ -474,6 +482,8 @@ async fn qualify(app: &App, id: &RequestId, key: &str, req: Request) -> Result<R
             .is_some_and(|d| d.modalities.iter().any(|m| m == op.modality()));
 
     // Decide before sending anything. Every refusal here sends zero requests.
+    // The refusal is the recorded outcome itself, built once and consumed right after.
+    #[allow(clippy::result_large_err)]
     let decided: Result<Probe, Outcome> = (|| {
         let Some(family) = family else {
             return Err(refused(
@@ -725,6 +735,10 @@ async fn qualify(app: &App, id: &RequestId, key: &str, req: Request) -> Result<R
     body["staleReason"] = Value::Null;
     idem.store(&mut ctx.tx, &body).await?;
     ctx.tx.commit().await?;
+    if let Some(held) = held {
+        // The result is stored; releasing the lock lets a waiting same-key request replay it.
+        let _ = held.commit().await;
+    }
     Ok((StatusCode::CREATED, Entity(body)).into_response())
 }
 

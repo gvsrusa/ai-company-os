@@ -87,6 +87,38 @@ impl<'a> PostKey<'a> {
             body,
         )))
     }
+    /// For a create whose side effect runs outside its transaction (a provider send between two
+    /// commits), `replay`'s transaction lock is released before the result is stored. Holding this
+    /// lock on its own connection from before `replay` until after `store` commits makes a second
+    /// request with the same key wait and then replay the stored result, so only one side effect
+    /// happens per key. A wait longer than `lock_timeout` answers 409 "still in progress" instead.
+    /// The lock is released when the returned transaction ends (commit, rollback or drop).
+    pub async fn hold(
+        &self,
+        db: &sqlx::PgPool,
+        busy: &'static str,
+    ) -> Result<Option<Transaction<'static, Postgres>>, Problem> {
+        let Some(key) = self.key.as_deref() else {
+            return Ok(None);
+        };
+        let mut tx = db.begin().await?;
+        // Below the pool's 10 s statement_timeout, so a long wait ends as a lock timeout.
+        sqlx::query("SET LOCAL lock_timeout='9s'")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!("idem-effect:{}:{key}", self.user))
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| {
+                if e.as_database_error().and_then(|d| d.code()).as_deref() == Some("55P03") {
+                    Problem::ResourceConflict(busy)
+                } else {
+                    e.into()
+                }
+            })?;
+        Ok(Some(tx))
+    }
     pub async fn store(
         &self,
         tx: &mut Transaction<'_, Postgres>,

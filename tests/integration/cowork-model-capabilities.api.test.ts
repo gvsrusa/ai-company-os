@@ -27,7 +27,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  *
  * Stand-in models: `good` answers text, or a call of the probe tool when tools are offered;
  * `missing` is not served (404); `silent` answers without usage; `big` reports usage beyond the
- * bound. Ollama `qwen3:4b` answers; Ollama `broken` fails with 500.
+ * bound; `slow` answers like `good` after SLOW_MS, so two same-key requests overlap the send.
+ * Ollama `qwen3:4b` answers; Ollama `broken` fails with 500.
  */
 const K1 = randomBytes(32).toString('base64');
 let db: TestDatabase;
@@ -42,6 +43,7 @@ let aliceId: string;
 const hits: { path: string; body: Record<string, unknown>; auth?: string }[] = [];
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const PRICE = { prompt: 1000, completion: 2000 };
+const SLOW_MS = 1500;
 let accepted = `model-key-${randomBytes(8).toString('hex')}-one`;
 
 const R = {
@@ -50,6 +52,7 @@ const R = {
   paid: 'openai-compatible:paid:good',
   paidSilent: 'openai-compatible:paid:silent',
   paidBig: 'openai-compatible:paid:big',
+  paidSlow: 'openai-compatible:paid:slow',
   keyed: 'openai-compatible:keyed:good',
   stored: 'openai-compatible:stored:good',
   local: 'ollama:qwen3:4b',
@@ -146,7 +149,7 @@ beforeAll(async () => {
   responder = createServer((req, res) => {
     let raw = '';
     req.on('data', (c: Buffer) => (raw += c.toString()));
-    req.on('end', () => {
+    req.on('end', async () => {
       const path = req.url ?? '';
       const body = (raw ? JSON.parse(raw) : {}) as Record<string, unknown>;
       hits.push({ path, body, auth: req.headers.authorization });
@@ -155,6 +158,7 @@ beforeAll(async () => {
         res.end(JSON.stringify(b));
       };
       const model = String(body.model ?? '');
+      if (model === 'slow') await new Promise((r) => setTimeout(r, SLOW_MS));
       if (path === '/api/chat') {
         if (model === 'broken') return json(500, { error: 'model crashed' });
         return json(200, {
@@ -219,7 +223,16 @@ beforeAll(async () => {
     pricePer1kPromptMicros: PRICE.prompt,
     pricePer1kCompletionMicros: PRICE.completion,
   });
-  await setPolicy([R.good, R.missing, R.paid, R.paidSilent, R.paidBig, R.local, R.broken]);
+  await setPolicy([
+    R.good,
+    R.missing,
+    R.paid,
+    R.paidSilent,
+    R.paidBig,
+    R.paidSlow,
+    R.local,
+    R.broken,
+  ]);
 }, 120_000);
 afterAll(async () => {
   await api?.close();
@@ -364,6 +377,45 @@ describe('Cowork 08: qualify model routes by named model and capability', () => 
       [R.paid],
     );
     expect(rows.rows[0]!.n).toBe(1);
+  });
+
+  it('two concurrent requests with one Idempotency-Key send one paid request; the second replays it', async () => {
+    const body = await reviewed(R.paidSlow, 'chat');
+    expect(body.maxChargeMicros).toBeGreaterThan(0);
+    const key = { ...h, 'Idempotency-Key': `qual-${randomUUID()}` };
+    const sent = () => hits.filter((x) => x.body.model === 'slow').length;
+    const before = sent();
+    // Both are in flight together: the second arrives while the first is waiting on the provider.
+    const [a, b] = await Promise.all([qualify(body, key), qualify(body, key)]);
+    expect([a.status, b.status]).toEqual([201, 201]);
+    expect(sent()).toBe(before + 1);
+    const ra = ModelQualificationResult.parse(a.body);
+    const rb = ModelQualificationResult.parse(b.body);
+    expect(rb).toEqual(ra);
+    expect(ra).toMatchObject({ requestsSent: 1, cost: { settlement: 'settled' } });
+    const rows = await db.su.query(
+      `SELECT count(*)::int AS n FROM model_qualification_observations WHERE route = $1`,
+      [R.paidSlow],
+    );
+    expect(rows.rows[0]!.n).toBe(1);
+  });
+
+  it('a concurrent different request with the same Idempotency-Key sends nothing and is refused', async () => {
+    const chat = await reviewed(R.paidSlow, 'chat');
+    const tool = await reviewed(R.paidSlow, 'toolCall');
+    const key = { ...h, 'Idempotency-Key': `qual-${randomUUID()}` };
+    const sent = () => hits.filter((x) => x.body.model === 'slow').length;
+    const before = sent();
+    const [a, b] = await Promise.all([qualify(chat, key), qualify(tool, key)]);
+    expect([a.status, b.status].sort()).toEqual([201, 422]);
+    const refused = a.status === 422 ? a : b;
+    expect(refused.body.code).toBe('idempotency_key_reuse');
+    expect(sent()).toBe(before + 1);
+    const rows = await db.su.query(
+      `SELECT count(*)::int AS n FROM model_qualification_observations WHERE route = $1`,
+      [R.paidSlow],
+    );
+    expect(rows.rows[0]!.n).toBe(2);
   });
 
   it('unreported usage and usage beyond the bound stay ambiguous, never settled at a guess', async () => {
