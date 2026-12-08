@@ -639,7 +639,7 @@ function PaneView({
               tabIndex={t.tabId === shown?.tabId ? 0 : -1}
               onClick={() => onChoose(t)}
               onKeyDown={(e) => onKey(e, i)}
-              className={`max-w-full px-2 py-1 text-left text-[13px] break-words ${t.tabId === shown?.tabId ? 'border-b-2 border-accent-mark font-medium' : 'text-muted-foreground'}`}
+              className={`max-w-full rounded-none border-x-0 border-t-0 bg-transparent px-2 py-1 text-left text-[13px] break-words ${t.tabId === shown?.tabId ? 'border-b-2 border-accent-mark font-medium text-foreground' : 'border-b-0 font-normal text-muted-foreground'}`}
             >
               {t.pinned && <span className="text-muted-foreground">Pinned · </span>}
               {name(t)}

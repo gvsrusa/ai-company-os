@@ -188,7 +188,8 @@ test('Spreadsheet production: produce and validate a workbook beside the criteri
     await su.query(`UPDATE tasks SET state = 'running' WHERE id = $1 AND state = 'ready'`, [task]);
     await su.query(`UPDATE tasks SET state = 'in_review' WHERE id = $1`, [task]);
 
-    await signIn(page, 'alice@alpha.test');
+    // Alice created the task, so the reviewer reading the evidence is Dave (invited above).
+    await signIn(page, 'dave@alpha.test');
     const here = `/t/${tenant}/task/${task}`;
     const reader = page.getByRole('region', { name: 'Proposed citation for criterion 1' });
     const sheet = reader.getByRole('region', { name: 'Spreadsheet from this evidence' });

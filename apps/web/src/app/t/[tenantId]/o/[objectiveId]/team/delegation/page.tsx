@@ -53,6 +53,8 @@ interface Ctx {
   objectiveId: string;
   draftId: string;
   people: People;
+  /** When the board was read; the clock the form's bounds are computed from. */
+  observedAt: string;
 }
 
 function Delegation({ a, ctx }: { a: TeamAssignment; ctx: Ctx }) {
@@ -234,6 +236,10 @@ function Leader({
   const p = l.parent;
   const open = (id: string) => `/t/${tenantId}/o/${objectiveId}/team/delegation/results/${id}`;
   const childOf = (assignmentId: string) => l.delegations.find((d) => d.id === assignmentId)?.child;
+  // A child may not outlive the parent mandate: offer only whole hours that end before it does.
+  const maxHours = p?.expiresAt
+    ? Math.min(720, Math.floor((Date.parse(p.expiresAt) - Date.parse(ctx.observedAt)) / 3_600_000))
+    : 720;
   return (
     <section className="sec" aria-labelledby={`leader-${l.key}-h`}>
       <div className="sec-head">
@@ -273,7 +279,9 @@ function Leader({
         {l.delegations.length === 0 ? (
           <p className={quiet}>No work delegated from this assignment yet.</p>
         ) : (
-          <ul className="inbox m-0 list-none p-0" aria-label={`Delegations from ${l.title}`}>
+          // Not `.inbox`: inside a pane split that hides every row but the open one from 1280 px,
+          // which would hide every delegation and its decisions.
+          <ul className="m-0 list-none p-0" aria-label={`Delegations from ${l.title}`}>
             {l.delegations.map((a) => (
               <Delegation key={a.id} a={a} ctx={ctx} />
             ))}
@@ -294,7 +302,12 @@ function Leader({
             />
           )}
 
-        {l.viewer.canPropose && p?.status === 'active' && targets.length > 0 && (
+        {l.viewer.canPropose && p?.status === 'active' && targets.length > 0 && maxHours < 1 && (
+          <p className={quiet}>
+            The parent mandate ends within the hour, so no work can be delegated under it.
+          </p>
+        )}
+        {l.viewer.canPropose && p?.status === 'active' && targets.length > 0 && maxHours >= 1 && (
           <details>
             <summary className="cursor-pointer text-sm">Delegate bounded work</summary>
             <div className="pt-3">
@@ -335,8 +348,11 @@ function Leader({
                     name: 'hours',
                     label: 'Expires in (hours)',
                     min: 1,
-                    max: 720,
-                    defaultValue: 4,
+                    max: maxHours,
+                    defaultValue: Math.min(4, maxHours),
+                    ...(p.expiresAt
+                      ? { help: `No later than the parent mandate, until ${when(p.expiresAt)}.` }
+                      : {}),
                   },
                 ]}
                 submit="Propose"
@@ -622,7 +638,13 @@ export default async function TeamDelegation({
                 <Leader
                   key={l.key}
                   l={l}
-                  ctx={{ tenantId, objectiveId, draftId: board.draftId ?? '', people }}
+                  ctx={{
+                    tenantId,
+                    objectiveId,
+                    draftId: board.draftId ?? '',
+                    people,
+                    observedAt: board.observedAt,
+                  }}
                   targets={board.assignments.flatMap((a) =>
                     a.key !== l.key && a.employee && !['accepted', 'cancelled'].includes(a.state)
                       ? [{ value: a.key, label: `${a.title} (${a.employee.name})` }]
