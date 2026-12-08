@@ -68,6 +68,7 @@ import {
   setRunIntentAction,
 } from '@/app/runtime-actions';
 import { IntentSourcePicker } from './intent-source';
+import { FolderSourceSection } from './folder-source/section';
 import { intentTermFields, renewalTerms } from '@/app/run-terms';
 import { requestMergeAction } from '@/app/approval-actions';
 import { api } from '@/server/api';
@@ -1441,6 +1442,11 @@ export default async function TaskRecord({
                   </Section>
                 )}
                 <KnowledgeOriginSection tenantId={tenantId} taskId={taskId} people={people} />
+                <FolderSourceSection
+                  tenantId={tenantId}
+                  taskId={taskId}
+                  projectId={d.task.projectId}
+                />
                 {d.acceptance && (
                   <AcceptanceReceiptSection
                     tenantId={tenantId}
