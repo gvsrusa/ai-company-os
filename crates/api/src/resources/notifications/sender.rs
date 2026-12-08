@@ -166,8 +166,8 @@ impl Claim {
 
     async fn process(&self, app: &App) -> Result<Option<&'static str>, Problem> {
         let mut ctx = self.scope(app).await?;
-        let row=sqlx::query("SELECT d.subscription_id::text,s.user_id::text,d.kind,d.episode,d.record_id::text,d.created_at,d.attempts,s.kinds,
-                coalesce(s.paused_until>now(),false) AS paused FROM push_deliveries d JOIN push_subscriptions s ON s.id=d.subscription_id
+        let row=sqlx::query("SELECT d.subscription_id::text,s.user_id::text,d.kind,d.episode,d.record_id::text,d.created_at,d.attempts,
+                push_kind_enabled(d.kind,s.kinds,s.tenant_id,s.id) AS enabled,coalesce(s.paused_until>now(),false) AS paused FROM push_deliveries d JOIN push_subscriptions s ON s.id=d.subscription_id
                 WHERE d.id=$1::text::uuid AND d.claim_token=$2::text::uuid AND d.status='pending'")
             .bind(&self.delivery).bind(&self.token).fetch_optional(&mut *ctx.tx).await?;
         ctx.tx.commit().await?;
@@ -183,7 +183,7 @@ impl Claim {
                 .timestamp_millis(),
             attempts: row.try_get("attempts")?,
         };
-        let outcome = if !row.try_get::<Vec<String>, _>("kinds")?.contains(&d.kind) {
+        let outcome = if !row.try_get::<bool, _>("enabled")? {
             Outcome::skipped("kind turned off")
         } else if Utc::now().timestamp_millis() - d.created > MAX_AGE {
             Outcome::skipped("expired before sending")
@@ -198,6 +198,7 @@ impl Claim {
                 &d.episode,
                 &d.record,
                 &d.subscription,
+                &self.delivery,
             )
             .await?
             {
@@ -225,13 +226,13 @@ impl Claim {
         let device=sqlx::query("UPDATE push_deliveries d SET claimed_until=clock_timestamp()+interval '60 seconds'
             FROM push_subscriptions s WHERE d.subscription_id=s.id AND d.id=$1::text::uuid AND d.claim_token=$2::text::uuid
             AND d.status='pending' AND s.user_id=$3::text::uuid
-            RETURNING s.endpoint,s.p256dh,s.auth,s.kinds,coalesce(s.paused_until>clock_timestamp(),false) AS paused")
+            RETURNING s.endpoint,s.p256dh,s.auth,push_kind_enabled(d.kind,s.kinds,s.tenant_id,s.id) AS enabled,coalesce(s.paused_until>clock_timestamp(),false) AS paused")
             .bind(&self.delivery).bind(&self.token).bind(&d.user).fetch_optional(&mut *ctx.tx).await?;
         ctx.tx.commit().await?;
         let Some(device) = device else {
             return Ok(None);
         };
-        if !device.try_get::<Vec<String>, _>("kinds")?.contains(&d.kind) {
+        if !device.try_get::<bool, _>("enabled")? {
             return Ok(Some(Outcome::skipped("kind turned off")));
         }
         if device.try_get("paused")? {
@@ -278,6 +279,33 @@ impl Claim {
         ctx.tx.commit().await?;
         Ok((affected > 0).then_some(outcome.status))
     }
+}
+
+/// ADR-0247: one owner-triggered test of a browser, never retried: the push service's answer
+/// as an allowlisted outcome and its HTTP status.
+pub(super) async fn device_test(
+    app: &App,
+    device: &PgRow,
+    payload: Value,
+) -> Result<(&'static str, Option<i32>), Problem> {
+    let d = Delivery {
+        subscription: String::new(),
+        user: String::new(),
+        kind: String::new(),
+        episode: String::new(),
+        record: String::new(),
+        created: Utc::now().timestamp_millis(),
+        attempts: MAX_ATTEMPTS,
+    };
+    let o = send(app, device, &d, payload).await?;
+    let outcome = match (o.status, o.code) {
+        ("sent", _) => "accepted",
+        ("skipped", _) => "not_configured",
+        ("failed", None) => "network_uncertain",
+        ("failed", Some(429 | 503)) => "rate_limited",
+        _ => "rejected",
+    };
+    Ok((outcome, o.code.filter(|c| (100..=599).contains(c))))
 }
 
 pub(crate) async fn run(app: &App) -> Result<Value, Problem> {

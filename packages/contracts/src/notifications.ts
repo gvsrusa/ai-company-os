@@ -2,6 +2,7 @@ import explanations from './push-delivery-explanations.json' with { type: 'json'
 import { z } from 'zod';
 import { Timestamp, Uuid } from './common.js';
 import type { WorkQueueLink } from './operations.js';
+import { CoworkNotificationClass } from './notification-preferences.js';
 
 /**
  * Browser push for actionable work (ADR-0058). A person opts one browser in, per tenant, for some
@@ -80,6 +81,8 @@ export const PushKind = z.enum([
   'knowledge_reopened',
 ]);
 
+/** ADR-0247: what a recorded delivery can be about: a kind above or a Cowork class. */
+export const PushDeliveryKind = z.enum([...PushKind.options, ...CoworkNotificationClass.options]);
 const B64URL = /^[A-Za-z0-9_-]+={0,2}$/;
 
 /** base64url (padding optional) that decodes to exactly `bytes` bytes. Browser-safe. */
@@ -229,7 +232,7 @@ export const PushLastDelivery = z
     /** PUSH_DELIVERY_EXPLANATION[state]. */
     explanation: z.string().min(1).max(200),
     /** The notification kind it was about (the item itself stays on the authenticated page). */
-    kind: PushKind,
+    kind: PushDeliveryKind,
     plannedAt: Timestamp,
     /** When the last request to the push service was made; null when none was or it predates ADR-0142. */
     attemptedAt: Timestamp.nullable(),
@@ -273,7 +276,7 @@ export const PushDeliveryPage = z
 export const PushDeliveryAction = z
   .object({
     deliveryId: Uuid,
-    kind: PushKind,
+    kind: PushDeliveryKind,
     state: z.enum(['open', 'ended']),
     /** A same-origin app path (page, tab and anchor of the action); null once it ended. */
     path: z

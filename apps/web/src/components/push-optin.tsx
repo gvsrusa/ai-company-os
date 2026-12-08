@@ -166,6 +166,8 @@ export function PushOptIn({ tenantId, push }: { tenantId: string; push: PushStat
         <p className="m-0 text-[13px] text-muted-foreground">
           A notification names only the kind of item and its company, never a title or content;
           selecting it opens the item. This applies to this organization in this browser only.
+          Cowork alerts (turns, questions, tool permissions, routines) are chosen separately for
+          each browser under its Cowork alerts link below.
         </p>
         {usable && (
           <fieldset className="field checks" aria-describedby={`${id}-hint`}>

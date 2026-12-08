@@ -54,6 +54,12 @@ pub(in crate::resources) async fn resolve(
     id: &str,
     sending: bool,
 ) -> Result<Result<Alert, &'static str>, Problem> {
+    if crate::resources::notifications::preferences::source::is_cowork(kind) {
+        return crate::resources::notifications::preferences::source::resolve(
+            ctx, kind, episode, id,
+        )
+        .await;
+    }
     if matches!(kind, "review_answer" | "review_returned") {
         if !aicos_authz::can(&ctx.role, "task.review") || episode != format!("{kind}:{id}") {
             return Ok(Err(INACTIVE));

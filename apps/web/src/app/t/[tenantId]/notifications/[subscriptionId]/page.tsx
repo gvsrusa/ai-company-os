@@ -1,7 +1,11 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
-import { PushDeliveryPage, PushSubscriptionList } from '@aicos/contracts';
+import {
+  CoworkNotificationPreferences,
+  PushDeliveryPage,
+  PushSubscriptionList,
+} from '@aicos/contracts';
 import { when } from '@/components/chrome';
 import { ListPages, Mono, PageHead, Section, StatusBadge } from '@/components/bits';
 import { DELIVERY_STATE, KIND_LABELS } from '@/components/push-labels';
@@ -17,6 +21,7 @@ import { ActionForm } from '@/components/action-form';
 import { api } from '@/server/api';
 import { loadTenant, must } from '@/server/data';
 import { openDeliveryAction } from './delivery-actions';
+import { CoworkPreferences } from './cowork-preferences';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
 export const metadata: Metadata = { title: 'Recent deliveries' };
@@ -42,12 +47,18 @@ export default async function DeviceDeliveriesPage({
   if (!UUID.test(subscriptionId)) notFound();
   const q = new URLSearchParams({ limit: '25' });
   if (cursor) q.set('cursor', cursor);
-  const [tenant, devices, page] = await Promise.all([
+  const [tenant, devices, page, cowork] = await Promise.all([
     loadTenant(tenantId),
     api(PushSubscriptionList, '/v1/me/push-subscriptions', { tenantId }).then(must),
     api(PushDeliveryPage, `/v1/me/push-subscriptions/${subscriptionId}/deliveries?${q}`, {
       tenantId,
     }).then(must),
+    // ADR-0247: this browser's Cowork choices; a failed read is shown, never guessed.
+    api(
+      CoworkNotificationPreferences,
+      `/v1/me/push-subscriptions/${subscriptionId}/cowork-preferences`,
+      { tenantId },
+    ),
   ]);
   const device = devices.items.find((d) => d.id === subscriptionId);
   // Removed between the two reads (revoked elsewhere, or the push service said it is gone).
@@ -71,6 +82,23 @@ export default async function DeviceDeliveriesPage({
         }
         lede="Each row is one notification planned for this browser and what last happened to it. Accepted means the push service took it; whether the browser then showed it is not recorded. Open current action checks, at that moment, whether its work still waits for you. Revoking the browser removes it and this history."
       />
+      <Section id="cowork-h" title="Cowork alerts on this browser">
+        {cowork.ok ? (
+          <CoworkPreferences
+            tenantId={tenantId}
+            subscriptionId={subscriptionId}
+            deviceName={name}
+            endpoint={device.endpointDigest}
+            initial={cowork.data}
+          />
+        ) : (
+          <p className="notice error m-4" role="alert">
+            {cowork.status === 404
+              ? 'This browser is no longer registered. Reload the page.'
+              : 'Cowork alert choices could not be loaded right now. Reload the page to try again; nothing was changed.'}
+          </p>
+        )}
+      </Section>
       <Section
         id="deliveries-h"
         title="Recent deliveries"

@@ -1,6 +1,7 @@
 mod eligibility;
 mod history;
 mod holds;
+pub(super) mod preferences;
 pub(crate) mod sender;
 mod validation;
 
@@ -38,6 +39,14 @@ pub fn router() -> Router<App> {
         .route(
             "/v1/me/push-subscriptions/{subscription_id}/deliveries",
             get(history::page),
+        )
+        .route(
+            "/v1/me/push-subscriptions/{subscription_id}/cowork-preferences",
+            get(preferences::get).put(preferences::put),
+        )
+        .route(
+            "/v1/me/push-subscriptions/{subscription_id}/cowork-preferences/test",
+            axum::routing::post(preferences::test),
         )
 }
 

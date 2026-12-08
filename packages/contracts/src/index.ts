@@ -24,6 +24,7 @@ export * from './secrets.js';
 export * from './search.js';
 export * from './planning.js';
 export * from './notifications.js';
+export * from './notification-preferences.js';
 export * from './contract-evidence.js';
 export * from './test-profiles.js';
 export * from './required-checks.js';
