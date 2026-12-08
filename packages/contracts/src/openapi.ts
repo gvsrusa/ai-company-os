@@ -120,6 +120,19 @@ import {
   TaskFolderPinList,
 } from './folder-grants.js';
 import { CoworkWorkPage, CoworkWorkQuery } from './cowork-work.js';
+import {
+  CoworkSessionCreate,
+  CoworkSessionCreated,
+  CoworkSessionDetail,
+  SessionAppend,
+  SessionAppended,
+  SessionDraft,
+  SessionDraftSave,
+  SessionMessagePage,
+  SessionMessagesQuery,
+  SessionRecent,
+  SessionRecentQuery,
+} from './cowork-sessions.js';
 import { TeamBoard, TeamBoardQuery } from './team-board.js';
 import {
   CliInventoryReceipt,
@@ -929,6 +942,16 @@ export const API_ROUTES = [
   ['get', '/v1/projects/:projectId/timeline'],
   ['get', '/v1/companies/:companyId/changes'],
   ['get', '/v1/companies/:companyId/cowork/work'],
+  // Cowork 14 (ADR-0228): project-scoped, person-owned sessions.
+  ['post', '/v1/projects/:projectId/cowork-sessions'],
+  ['get', '/v1/projects/:projectId/cowork-sessions'],
+  ['get', '/v1/companies/:companyId/cowork-sessions'],
+  ['get', '/v1/cowork-sessions/:sessionId'],
+  ['delete', '/v1/cowork-sessions/:sessionId'],
+  ['get', '/v1/cowork-sessions/:sessionId/messages'],
+  ['post', '/v1/cowork-sessions/:sessionId/messages'],
+  ['put', '/v1/cowork-sessions/:sessionId/draft'],
+  ['delete', '/v1/cowork-sessions/:sessionId/draft'],
   // ADR-0204: the company's runs that executed one runtime component (for an operator's retirement).
   ['get', '/v1/companies/:companyId/runtime-exposure'],
   ['post', '/v1/companies/:companyId/changes/reviews'],
@@ -1602,6 +1625,66 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/companies/{companyId}/cowork/work': {
         get: tenantGet({ companyId: Uuid }, CoworkWorkPage, CoworkWorkQuery),
+      },
+      // Cowork 14 (ADR-0228): project-scoped, person-owned sessions.
+      '/v1/projects/{projectId}/cowork-sessions': {
+        post: op({
+          requestParams: { path: z.object({ projectId: Uuid }), header: tenantHeader },
+          requestBody: json(CoworkSessionCreate),
+          responses: {
+            '201': { description: 'Created', ...json(CoworkSessionCreated) },
+            '200': {
+              description: 'The session this client ID created',
+              ...json(CoworkSessionCreated),
+            },
+            ...errors,
+            '422': problem('The client session ID was used with another title or project'),
+          },
+        }),
+        get: tenantGet({ projectId: Uuid }, SessionRecent, SessionRecentQuery),
+      },
+      '/v1/companies/{companyId}/cowork-sessions': {
+        get: tenantGet({ companyId: Uuid }, SessionRecent, SessionRecentQuery),
+      },
+      '/v1/cowork-sessions/{sessionId}': {
+        get: tenantGet({ sessionId: Uuid }, CoworkSessionDetail),
+        delete: op({
+          requestParams: { path: z.object({ sessionId: Uuid }), header: tenantHeader },
+          responses: { '204': { description: 'Hidden now; purged by retention' }, ...errors },
+        }),
+      },
+      '/v1/cowork-sessions/{sessionId}/messages': {
+        get: tenantGet({ sessionId: Uuid }, SessionMessagePage, SessionMessagesQuery),
+        post: op({
+          requestParams: { path: z.object({ sessionId: Uuid }), header: tenantHeader },
+          requestBody: json(SessionAppend),
+          responses: {
+            '201': { description: 'Appended', headers: etag, ...json(SessionAppended) },
+            '200': { description: 'Exact replay: the original message', ...json(SessionAppended) },
+            ...errors,
+            '412': problem('The session has newer messages; nothing was sent'),
+            '422': problem('The client message ID was used with different content'),
+          },
+        }),
+      },
+      '/v1/cowork-sessions/{sessionId}/draft': {
+        put: op({
+          requestParams: {
+            path: z.object({ sessionId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(SessionDraftSave),
+          responses: {
+            '200': { description: 'Saved', headers: etag, ...json(SessionDraft) },
+            ...errors,
+            '412': problem('The draft was saved from another tab'),
+            '428': problem('If-Match required'),
+          },
+        }),
+        delete: op({
+          requestParams: { path: z.object({ sessionId: Uuid }), header: tenantHeader },
+          responses: { '204': { description: 'Discarded' }, ...errors },
+        }),
       },
       '/v1/companies/{companyId}/runtime-exposure': {
         get: tenantGet({ companyId: Uuid }, RuntimeExposure, RuntimeExposureQuery),
