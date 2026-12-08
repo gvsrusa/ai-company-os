@@ -27,9 +27,9 @@ migration"; DECISIONS "Batch 5b" assigns 0231).
    the capability CHECK and `auth.folder_capabilities_report`). Without it nothing is inspected
    or changed (`git_inspection_unsupported`); an attempt whose installation stops reporting it is
    cancelled before it is leased.
-2. **One table, two kinds.** `git_index_attempts` holds an *inspection* (read-only; any active
+2. **One table, two kinds.** `git_index_attempts` holds an _inspection_ (read-only; any active
    member who may read the project; bound to installation, root generation and read grant) or a
-   *mutation* (owner/admin/member; bound in addition to the completed inspection it was reviewed
+   _mutation_ (owner/admin/member; bound in addition to the completed inspection it was reviewed
    from, the current `publish` write grant on the company's dedicated installation, the action,
    the reviewed instruction and its digest, and the Idempotency-Key). Requests are immutable,
    finished attempts final, rows never deleted. `git_index_receipts` holds one immutable receipt

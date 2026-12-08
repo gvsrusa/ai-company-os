@@ -934,6 +934,16 @@ fn read_receipt(obj: serde_json::Map<String, Value>) -> Result<(ReceiptIn, Obser
     Ok((b, obs))
 }
 
+/// A deck reader receipt: its observation lists slides (`edit_reopen`) or reports presentation mode
+/// (`open_render`). Word receipts share the outer shape, so the observation decides.
+pub(in crate::resources) fn claims_receipt(obj: &Result<serde_json::Map<String, Value>, Problem>) -> bool {
+    obj.as_ref().is_ok_and(|o| {
+        o.get("observation")
+            .and_then(Value::as_object)
+            .is_some_and(|ob| ob.contains_key("slideOrder") || ob.contains_key("presentationMode"))
+    })
+}
+
 /// `POST …/reader-receipts` for a deck job: compare what a reader showed with the spec, bound to
 /// the delivered digest.
 pub(in crate::resources) async fn receipt(

@@ -26,6 +26,7 @@ pub(super) struct Leased {
 
 /// Run the next attempt of `job` if it is waiting for a worker; false when it is not.
 pub(super) async fn attempt(app: &App, headers: &HeaderMap, task: &str, job: &str) -> Result<bool, Problem> {
+    if super::word::run::owns(app, headers, task, job).await? { return super::word::run::attempt(app, headers, task, job).await; }
     if let Some(ran) = super::decks::flow::attempt_if_deck(app, headers, task, job).await? {
         return Ok(ran);
     }

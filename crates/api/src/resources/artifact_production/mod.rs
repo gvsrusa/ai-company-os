@@ -13,6 +13,7 @@ pub(in crate::resources) mod image;
 pub(in crate::resources) mod request;
 pub(in crate::resources) mod run;
 pub(in crate::resources) mod spreadsheet;
+pub(in crate::resources) mod word;
 
 use super::artifact_derivatives::source::digest;
 use super::*;
@@ -97,6 +98,7 @@ pub(super) async fn job_dto(ctx: &mut TenantScope, task: &str, job: &str) -> Res
     .fetch_optional(&mut *ctx.tx)
     .await?
     .ok_or(Problem::Missing)?;
+    if row.try_get::<&str, _>(5)? == "docx" { return word::handlers::job_dto(ctx, task, job).await; }
     let state: String = row.try_get(16)?;
     let lost: bool = row.try_get(18)?;
     let inputs = sqlx::query(
@@ -261,6 +263,7 @@ async fn preview(
     if image::requested(&obj) {
         return image::preview(app, id, key, headers, obj).await;
     }
+    if word::handlers::claims(&obj) { return word::handlers::preview(app, &id, key, headers, obj).await; }
     let result = async {
         let mut ctx = scope(&app, &headers, None, "task.write").await?;
         let task = uuid_param("taskId", &key)?;
@@ -311,6 +314,7 @@ async fn confirm(
     if image::requested(&obj) {
         return image::confirm(app, id, key, headers, obj).await;
     }
+    if word::handlers::claims(&obj) { return word::handlers::confirm(app, &id, key, headers, obj).await; }
     let result = async {
         let mut ctx = scope(&app, &headers, None, "task.write").await?;
         let task = uuid_param("taskId", &key)?;
@@ -509,6 +513,7 @@ async fn download(
     Path((key, job, role)): Path<(String, String, String)>,
     headers: HeaderMap,
 ) -> Response {
+    if matches!(role.as_str(), "document" | "form") { return word::handlers::download(app, &id, key, job, role, headers).await; }
     let result = async {
         let mut ctx = scope(&app, &headers, None, "project.read").await?;
         let task = uuid_param("taskId", &key)?;
@@ -610,16 +615,16 @@ async fn receipt(
     req: Request,
 ) -> Response {
     let (headers, obj) = split(req);
-    // A deck receipt also names an operation; it carries `observation` where an image's has `observed`.
-    if image::receipt_requested(&obj) && !obj.as_ref().is_ok_and(|o| o.contains_key("observation")) {
+    // A deck receipt (23d) shares Word's body shape; its observation names slides or presentation mode.
+    let deck_body = decks::flow::claims_receipt(&obj);
+    if !deck_body && word::handlers::claims_receipt(&obj) { return word::handlers::receipt(app, &id, key, job, headers, obj).await; }
+    if !deck_body && image::receipt_requested(&obj) {
         return image::receipt(app, id, key, job, headers, obj).await;
     }
     let result = async {
         let mut ctx = scope(&app, &headers, None, "task.review").await?;
         let task = uuid_param("taskId", &key)?;
         let job = uuid_param("jobId", &job)?;
-        // A deck receipt (it carries `observation`) for a job this caller cannot see is a 404, not a body error.
-        let deck_body = obj.as_ref().is_ok_and(|o| o.contains_key("observation"));
         if deck_body || decks::flow::is_deck(&mut ctx, &task, &job).await? {
             return decks::flow::receipt(ctx, &task, &job, obj?).await;
         }

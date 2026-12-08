@@ -7,6 +7,7 @@ import {
   ArtifactProduction,
   ArtifactProductionInput,
 } from './artifact-production.js';
+import { WordProduction } from './word-production.js';
 
 /**
  * Cowork 23b (ADR-0238 addendum): the image extension of the shared production job.
@@ -455,5 +456,10 @@ export const ImageReaderReceiptCreate = z
   .strict();
 
 /** A production job of any format (the shared list and job routes return either). */
-export const ProductionJob = z.union([ArtifactProduction, ImageProduction, DeckProduction]);
+export const ProductionJob = z.union([
+  ArtifactProduction,
+  ImageProduction,
+  WordProduction,
+  DeckProduction,
+]);
 export const ProductionJobList = z.object({ items: z.array(ProductionJob) }).strict();
