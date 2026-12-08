@@ -188,6 +188,9 @@ export default async function RoleGallery({
       <Link href={`${base}/blueprints`} className={buttonVariants({ variant: 'ghost' })}>
         Open blueprints
       </Link>
+      <Link href={`${base}/agents/installed`} className={buttonVariants({ variant: 'ghost' })}>
+        Manage installed assistants
+      </Link>
     </>
   );
 

@@ -86,6 +86,17 @@ import {
 } from './criterion-evidence.js';
 import { EmployeeMcpGrantUpdate, EmployeeMcpGrantView } from './employee-mcp-grants.js';
 import {
+  AssistantDuplicate,
+  AssistantDuplicateReceipt,
+  AssistantOrderUpdate,
+  AssistantSettings,
+  AssistantSettingsList,
+  AssistantSettingsUpdate,
+  PickerDefaultsQuery,
+  PickerDefaultsUpdate,
+  ResolvedPickerDefaults,
+} from './assistant-defaults.js';
+import {
   ModelRouteVerificationList,
   ModelRouteVerificationRequest,
   ModelRouteVerificationResult,
@@ -633,6 +644,14 @@ export const API_ROUTES = [
   // Cowork 07b: one employee's grant to one MCP server.
   ['get', '/v1/agents/:agentId/mcp-grants/:connectionId'],
   ['put', '/v1/agents/:agentId/mcp-grants/:connectionId'],
+  // Cowork 05b (ADR-0222): installed assistant settings, order, duplicates and picker defaults.
+  ['get', '/v1/agents/:agentId/assistant-settings'],
+  ['patch', '/v1/agents/:agentId/assistant-settings'],
+  ['get', '/v1/companies/:companyId/assistant-settings'],
+  ['put', '/v1/companies/:companyId/assistant-order'],
+  ['post', '/v1/agents/:agentId/duplicates'],
+  ['get', '/v1/companies/:companyId/assistant-defaults'],
+  ['put', '/v1/companies/:companyId/assistant-defaults'],
   ['get', '/v1/companies/:companyId/execution-policy'],
   ['put', '/v1/companies/:companyId/execution-policy'],
   ['post', '/v1/companies/:companyId/model-endpoints'],
@@ -1891,6 +1910,57 @@ export function buildOpenApi(): OpenApiDocument {
           EmployeeMcpGrantUpdate,
           EmployeeMcpGrantView,
         ),
+      },
+      // Cowork 05b (ADR-0222): installed assistant settings, order, duplicates and picker defaults.
+      '/v1/agents/{agentId}/assistant-settings': {
+        get: tenantGet({ agentId: Uuid }, AssistantSettings),
+        patch: tenantPatch({ agentId: Uuid }, AssistantSettingsUpdate, AssistantSettings),
+      },
+      '/v1/companies/{companyId}/assistant-settings': {
+        get: tenantGet({ companyId: Uuid }, AssistantSettingsList),
+      },
+      '/v1/companies/{companyId}/assistant-order': {
+        put: op({
+          requestParams: { path: z.object({ companyId: Uuid }), header: tenantHeader },
+          requestBody: json(AssistantOrderUpdate),
+          responses: {
+            '200': { description: 'Saved order', ...json(AssistantSettingsList) },
+            ...errors,
+            '412': problem('The order or the set of employees changed; nothing moved'),
+          },
+        }),
+      },
+      '/v1/agents/{agentId}/duplicates': {
+        post: op({
+          requestParams: {
+            path: z.object({ agentId: Uuid }),
+            header: tenantHeader.extend({ 'idempotency-key': z.string().min(8).max(128) }),
+          },
+          requestBody: json(AssistantDuplicate),
+          responses: {
+            '201': {
+              description: 'One paused employee with no grants, and its lineage edge',
+              ...json(AssistantDuplicateReceipt),
+            },
+            ...errors,
+            '409': problem('The slug is taken or the source is retired; nothing duplicated'),
+            '412': problem('The source changed since it was reviewed; nothing duplicated'),
+            '422': problem('Idempotency key reused with different body'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/assistant-defaults': {
+        get: tenantGet({ companyId: Uuid }, ResolvedPickerDefaults, PickerDefaultsQuery),
+        put: op({
+          requestParams: { path: z.object({ companyId: Uuid }), header: tenantHeader },
+          requestBody: json(PickerDefaultsUpdate),
+          responses: {
+            '200': { description: 'Saved and resolved', ...json(ResolvedPickerDefaults) },
+            ...errors,
+            '409': problem('The employee is retired'),
+            '412': problem('Your defaults changed in another tab; nothing saved'),
+          },
+        }),
       },
       '/v1/companies/{companyId}/model-endpoints': {
         post: tenantCreate({ companyId: Uuid }, ModelEndpointCreate, ModelEndpoint),
