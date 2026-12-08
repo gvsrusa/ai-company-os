@@ -12,6 +12,24 @@ export const EndpointBaseUrl = z.string().max(500).refine(isAllowedEndpointUrl, 
 });
 const Price = z.number().int().min(0).max(1_000_000_000);
 
+/**
+ * Explicit retention consent for stored completions (ADR-0088 addendum, 07a). Required when an
+ * endpoint is created with storage, when storage is turned on, when the base URL changes while
+ * storage stays on, and once for rows turned on before consent was recorded. Bound to the
+ * company, the destination that will receive stored calls and the revision the person reviewed
+ * (`null` when creating; the `If-Match` version when editing). The actor is the signed-in user.
+ * Rejected when the write leaves storage off.
+ */
+export const StoreRetentionAcknowledgement = z
+  .object({
+    acknowledged: z.literal(true),
+    companyId: Uuid,
+    baseUrl: EndpointBaseUrl,
+    reviewedVersion: Version.nullable(),
+  })
+  .strict()
+  .meta({ id: 'StoreRetentionAcknowledgement' });
+
 export const ModelEndpointCreate = z
   .object({
     alias: EndpointAlias,
@@ -29,6 +47,7 @@ export const ModelEndpointCreate = z
      * retention terms. Default off; owners and admins only.
      */
     storeCompletions: z.boolean().default(false),
+    retentionAcknowledgement: StoreRetentionAcknowledgement.optional(),
   })
   .strict()
   .meta({ id: 'ModelEndpointCreate' });
@@ -39,6 +58,7 @@ export const ModelEndpointUpdate = z
     pricePer1kPromptMicros: Price.optional(),
     pricePer1kCompletionMicros: Price.optional(),
     storeCompletions: z.boolean().optional(),
+    retentionAcknowledgement: StoreRetentionAcknowledgement.optional(),
   })
   .strict()
   .refine((v) => Object.values(v).some((x) => x !== undefined), {

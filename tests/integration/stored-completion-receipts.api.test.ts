@@ -246,7 +246,17 @@ beforeAll(async () => {
               baseUrl: `http://127.0.0.1:${port}/${alias}/v1`,
               pricePer1kPromptMicros: 0,
               pricePer1kCompletionMicros: alias === 'free' ? 0 : 1000,
-              ...(store ? { storeCompletions: true } : {}),
+              ...(store
+                ? {
+                    storeCompletions: true,
+                    retentionAcknowledgement: {
+                      acknowledged: true,
+                      companyId: p.company,
+                      baseUrl: `http://127.0.0.1:${port}/${alias}/v1`,
+                      reviewedVersion: null,
+                    },
+                  }
+                : {}),
             },
             h,
           )
@@ -326,7 +336,23 @@ describe('the endpoint setting', () => {
     await alice.patch(path, { storeCompletions: 'yes' }, ifm(1)).expect(400);
     await alice.patch(path, { store: true }, ifm(1)).expect(400);
     const on = ModelEndpoint.parse(
-      (await alice.patch(path, { storeCompletions: true }, ifm(1)).expect(200)).body,
+      (
+        await alice
+          .patch(
+            path,
+            {
+              storeCompletions: true,
+              retentionAcknowledgement: {
+                acknowledged: true,
+                companyId: p.company,
+                baseUrl: 'https://llm.example.com/v1',
+                reviewedVersion: 1,
+              },
+            },
+            ifm(1),
+          )
+          .expect(200)
+      ).body,
     );
     expect(on).toMatchObject({ storeCompletions: true, version: 2 });
     const off = ModelEndpoint.parse(

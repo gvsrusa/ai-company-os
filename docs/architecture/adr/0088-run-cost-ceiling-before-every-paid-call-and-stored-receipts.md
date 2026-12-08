@@ -137,3 +137,46 @@ lock, so no cycle is possible.
   and the input bound includes its bytes; a 4xx names the setting and is not transient.
 - `tests/integration/routing.api.test.ts`: the cost-budget case now expects a refusal before
   sending (zero calls) instead of an overrun to 600 µ$ on a 500 µ$ budget.
+
+## Addendum (2026-12-07): retention consent enforced by the native API (Cowork 07a follow-up)
+
+The model-settings form asked for retention consent, but the native create and patch handlers
+accepted `storeCompletions` from any owner or admin, and the older employee page did not ask.
+The rule now lives in `crates/api/src/resources/runtime_config/endpoints.rs`:
+
+- **When an acknowledgement is required.** On create with `storeCompletions: true`; on a change
+  from off to on; on a base URL change while storage stays on; and once for a row that is on but
+  has no recorded acknowledgement for its current base URL (storage turned on before this
+  addendum). The prior setting and base URL come from the row locked `FOR UPDATE`, never from the
+  request. Ordinary edits that keep storage and destination need none. Disabling never needs one,
+  and an acknowledgement sent with a write that leaves storage off is refused (400), not recorded.
+- **What it binds.** `retentionAcknowledgement` (`StoreRetentionAcknowledgement`, strict) carries
+  `acknowledged: true`, `companyId`, `baseUrl` and `reviewedVersion` (`null` on create; the
+  locked version on edit). Company and base URL must equal the endpoint's company and the base URL
+  that will receive stored calls (400 otherwise); a `reviewedVersion` other than the locked
+  version is `412 precondition_failed`, so an acknowledgement for one revision cannot be replayed
+  onto another. The actor is the authenticated user; a body `actorId` is an unknown key (400).
+- **Where it is recorded.** In the existing change audit: the `model_endpoint.created` /
+  `model_endpoint.updated` audit metadata gains `retentionAcknowledgement` with `actorId`,
+  `companyId`, `baseUrl`, `reviewedVersion`, `resultingVersion` and `reason`
+  (`create | enable | destination | review | reaffirm`). No migration.
+- **Unchanged.** Default off; owner/admin only (scope and the `model_endpoint_store_guard`
+  trigger); `If-Match` is checked before consent (428/412); a create replayed with the same
+  `Idempotency-Key` returns the stored response with no second row or audit record, and a
+  different acknowledgement under the same key is `idempotency_key_reuse`.
+- **Attributable consent** is "the change audit holds an acknowledgement for this endpoint and
+  its current base URL". Every API path that turns storage on or moves it records one, so only
+  rows turned on before this addendum fail the check. The API refuses any further edit that
+  leaves such a row storing until an owner or admin acknowledges (a PATCH carrying only the
+  acknowledgement is accepted as the review) or turns storage off.
+- **Open: the runtime gate.** The workers that send `store: true` (`crates/workflows` endpoint
+  resolution, `apps/worker`) run as `aicos_worker`, which cannot read `audit_events`. Stopping
+  storing calls on unreviewed legacy rows before review therefore needs a migration (a recorded
+  consent on the row, or a narrow worker-readable check) and is not part of this addendum.
+- **Web.** Both entry points (`runtime-actions.ts` create, `admin-actions.ts` edit, used by the
+  model-settings page and the employee page) send the acknowledgement only when both
+  "store completions" and the consent checkbox are ticked; both pages show the consent checkbox,
+  and an acknowledgement problem is shown on it.
+- **Tests.** `tests/integration/cowork-store-consent.api.test.ts`,
+  `tests/security/cowork-store-consent.api.test.ts`; `stored-completion-receipts` now sends the
+  acknowledgement when it enables storage.

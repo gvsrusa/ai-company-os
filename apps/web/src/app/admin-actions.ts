@@ -30,6 +30,7 @@ import type { z } from 'zod';
 import { api, type ApiResult } from '@/server/api';
 import { STALE, confirmed, fromProblem, text, type FormState } from '@/server/forms';
 import { usd } from '@/components/chrome';
+import { consentProblem, retentionAcknowledgement, withConsent } from '@/app/store-consent';
 import { parsePreviewed, planChanges } from '@/components/blueprint-plan-diff';
 
 /**
@@ -555,15 +556,17 @@ export async function updateEndpointAction(
   _p: FormState,
   fd: FormData,
 ): Promise<FormState> {
-  const v = values(fd);
+  const v = withConsent(values(fd));
+  const baseUrl = text(fd, 'baseUrl').trim();
   const r = await api(ModelEndpoint, `/v1/model-endpoints/${enc(endpointId)}`, {
     method: 'PATCH',
     body: {
-      baseUrl: text(fd, 'baseUrl').trim(),
+      baseUrl,
       credentialRef: text(fd, 'credentialRef').trim() || null,
       pricePer1kPromptMicros: int(fd, 'pricePer1kPromptMicros'),
       pricePer1kCompletionMicros: int(fd, 'pricePer1kCompletionMicros'),
       storeCompletions: fd.get('storeCompletions') === 'true',
+      retentionAcknowledgement: retentionAcknowledgement(fd, companyId, baseUrl, version),
     },
     tenantId,
     ifMatch: version,
@@ -571,7 +574,7 @@ export async function updateEndpointAction(
   });
   revalidatePath(companyPath(tenantId, companyId, 'agents'));
   if (!r.ok)
-    return rejected(r, v, async () => {
+    return rejected({ ...r, problem: consentProblem(r.problem) }, v, async () => {
       const e = await api(ModelEndpoint, `/v1/model-endpoints/${enc(endpointId)}`, {
         tenantId,
         canWriteCookies: true,

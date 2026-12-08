@@ -69,6 +69,10 @@ const CREDENTIAL_HELP =
 
 const STORE_HELP =
   'Sends store: true with every call, asking the provider to keep the prompt and the completion under its own retention terms. A call whose answer arrived without usable usage can then be settled from the stored record. Leave off unless the provider supports it and you accept that it keeps this content.';
+const CONSENT_LABEL =
+  'I accept that the provider keeps prompts and completions under its own retention terms';
+const CONSENT_HELP =
+  'Needed to turn storage on, to change the base URL while it is on, and once for storage turned on before this acknowledgement was recorded.';
 const TABS = ['employees', 'policy', 'approvals', 'endpoints'] as const;
 
 export default async function Agents({
@@ -826,6 +830,12 @@ export default async function Agents({
                         help: STORE_HELP,
                         defaultChecked: false,
                       },
+                      {
+                        kind: 'checkbox',
+                        name: 'storeConsent',
+                        label: CONSENT_LABEL,
+                        help: CONSENT_HELP,
+                      },
                     ]}
                   />
                 </FormOverlay>
@@ -943,6 +953,12 @@ export default async function Agents({
                                   label: 'Ask the provider to store completions (receipts)',
                                   help: `${STORE_HELP} Changing it makes a new endpoint version; calls authorized on the old version keep it.`,
                                   defaultChecked: e.storeCompletions,
+                                },
+                                {
+                                  kind: 'checkbox',
+                                  name: 'storeConsent',
+                                  label: CONSENT_LABEL,
+                                  help: CONSENT_HELP,
                                 },
                               ]}
                             />

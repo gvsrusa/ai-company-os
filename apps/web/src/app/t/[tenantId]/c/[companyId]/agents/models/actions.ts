@@ -173,7 +173,11 @@ export async function addEndpointAction(
   return r;
 }
 
-/** Edits an endpoint (existing action, version checked); turning on stored completions needs consent. */
+/**
+ * Edits an endpoint (existing action, version checked); turning on stored completions needs
+ * consent. `wasStored` only shapes this early message: the native API derives the prior setting
+ * from the locked row and decides whether an acknowledgement is required (07a).
+ */
 export async function editEndpointAction(
   tenantId: string,
   companyId: string,
