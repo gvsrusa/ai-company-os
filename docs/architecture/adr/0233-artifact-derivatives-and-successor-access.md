@@ -199,3 +199,45 @@ Migration 0227, api `artifact_workbench`, contracts `artifact-workbench.ts`, web
 7. **Not offered.** No private-root publication, export or sharing of a workbench, draft or
    snapshot; publication of a successor stays a separate reviewed 10 action. Office formats stay
    out until 23a's independent validation.
+
+## Addendum — Cowork 22e: qualified viewer profiles and the reviewed HTML excerpt (2026-12-08)
+
+No migration; this extends the 22b derivative identity and reuses ADR-0244's review semantics.
+
+1. **Viewer profiles are renderer builds.** `math-v1` (`aicos-viewer-math@2026.12.1`),
+   `mermaid-v1` (`aicos-viewer-mermaid@2026.12.1`), `wavedrom-v1`
+   (`aicos-viewer-wavedrom@2026.12.1`) and `html-excerpt-v1` (`aicos-html-excerpt@2026.12.1`) are
+   served under `/v1/tasks/{task_id}/artifact-derivatives/profiles/{profile}` (GET status, POST
+   render with `task.review`, GET `…/pages/{page}` bound to the page digest), with the same
+   criterion selection, reauthorization, dedup (source revision + build + profile), retention,
+   retirement (`artifact_renderer_retirements` → `renderer_retired` disposal) and
+   `no-store`/sandbox CSP as the inert profile. The inert routes and their strict contracts are
+   unchanged, so the flattened HTML reader stays available.
+2. **Isolation by construction.** Each build parses the source in process, bounded (characters,
+   depth, nodes, edges, lanes, cycles, blocks), with no network, process or third-party renderer,
+   and stores one `table`/`application/json` page per block: an **inert model** — a MathML element
+   tree from a fixed whitelist, a laid-out flowchart/sequence diagram, or timing runs — plus a text
+   alternative. Commands that could reach outside the document (`\href`, `\url`, `\includegraphics`,
+   Mermaid `click`/`href`) are refused or dropped and reported as fidelity loss. The browser draws a
+   model with fixed MathML/SVG elements and escaped text; nothing from an artifact becomes markup,
+   a URL, a style or an event handler. A block a build cannot read is kept as source with a stable
+   reason (`invalid_syntax`, `exceeds_limits`, `diagram_type_not_qualified`, …). No iframe is used:
+   the web app's CSP forbids framing, and an inert model needs no script sandbox.
+3. **HTML excerpt.** `html-excerpt-v1` stores the visible text of authorized HTML as numbered
+   blocks (forms and their values, scripts, embeds, media, comments, hidden content and every
+   attribute — event handlers, URLs, styles — removed). `POST /v1/tasks/{task_id}/html-excerpts/
+preview` (`task.write`) takes only a block range and a destination conversation, re-reads and
+   re-hashes the source bytes, and returns the exact sanitized text, the source revision, the
+   destination's recipients and `recipientRevision`, a 15-minute expiry and a
+   `disclosureDigest` over all of them. `POST /v1/cowork-sessions/{session_id}/html-excerpts`
+   re-derives everything under a per-person request lock and the destination row lock; any
+   difference is 412, a destination the caller cannot write in (or of another project) is 409.
+4. **Delivery and receipt.** The excerpt becomes the caller's ordinary, non-executable message in
+   that conversation with a `task` reference (the 0208 append). The 0238 disclosure table requires a
+   source session and message, so it cannot hold an artifact-sourced receipt without a migration;
+   the message itself is the receipt: `client_message_id` = the client request ID, its content
+   digest binds the text and the task reference. A replay of the same review returns the same
+   message (200); another request under that ID is `idempotency_key_reuse`. No model is called and
+   no turn starts. Because the delivered message is an ordinary message, a later `@@` disclosure of
+   it is possible (an explicit second hop by its author); recording 22e receipts in a disclosure
+   table is left to a later migration.
