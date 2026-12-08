@@ -369,6 +369,23 @@ export const ERROR_CODES = {
   channel_binding_disconnected: 409,
   /** ADR-0232: the web sign-in handoff expired, was used or was replaced. */
   channel_handoff_expired: 409,
+  /** ADR-0239: the company has no support destination; the report is kept as a draft. */
+  support_destination_missing: 409,
+  /** ADR-0239: delivery to the destination is not available here (not yet qualified, or its
+   * credentials cannot be used); the report is kept as a draft. */
+  support_destination_unavailable: 409,
+  /** ADR-0239: the destination changed after the attempt was sent, so it cannot be checked. */
+  support_destination_changed: 409,
+  /** ADR-0239: the payload or destination changed since the review; nothing was sent. */
+  feedback_review_stale: 409,
+  /** ADR-0239: the report was already sent and its delivery is not settled. */
+  feedback_already_submitted: 409,
+  /** ADR-0239: the report was already delivered or discarded. */
+  feedback_report_closed: 409,
+  /** ADR-0239: the attempt is being sent right now. */
+  feedback_delivery_in_progress: 409,
+  /** ADR-0239: the attempt's outcome is already known. */
+  feedback_nothing_to_reconcile: 409,
   /** ADR-0227 (13b): this deployment runs no isolated browser; the citation opens externally. */
   browser_isolation_unavailable: 409,
   /** ADR-0227 (13b): the browser session's state does not accept the action. */

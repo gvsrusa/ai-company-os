@@ -25,6 +25,7 @@ pub mod cowork;
 pub mod credential_broker;
 pub mod design_systems;
 pub mod dispatch;
+pub mod feedback;
 pub mod file_batches;
 pub mod file_starts;
 pub mod folder_grants;

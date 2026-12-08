@@ -309,6 +309,18 @@ import {
   TelegramWebhookAck,
 } from './channel-bindings.js';
 import {
+  FeedbackOverview,
+  FeedbackPreview,
+  FeedbackReconcile,
+  FeedbackReport,
+  FeedbackReportCreate,
+  FeedbackReportEdit,
+  FeedbackRevision,
+  FeedbackScreenshotPut,
+  FeedbackSubmit,
+  SupportDestinationConfigure,
+} from './feedback.js';
+import {
   TeamMailMailbox,
   TeamMailMailboxQuery,
   TeamMailMessage,
@@ -1433,6 +1445,18 @@ export const API_ROUTES = [
   ['get', '/v1/channel-drafts/:draftId'],
   ['post', '/v1/channel-handoffs/redeem'],
   ['post', '/webhooks/telegram/:endpointId'],
+  // ADR-0239 (Cowork 27): reviewed support reports and confirmed delivery.
+  ['get', '/v1/companies/:companyId/feedback'],
+  ['put', '/v1/companies/:companyId/feedback/destination'],
+  ['post', '/v1/companies/:companyId/feedback/reports'],
+  ['get', '/v1/feedback/reports/:reportId'],
+  ['patch', '/v1/feedback/reports/:reportId'],
+  ['get', '/v1/feedback/reports/:reportId/screenshot'],
+  ['put', '/v1/feedback/reports/:reportId/screenshot'],
+  ['post', '/v1/feedback/reports/:reportId/preview'],
+  ['post', '/v1/feedback/reports/:reportId/discard'],
+  ['post', '/v1/feedback/reports/:reportId/submit'],
+  ['post', '/v1/feedback/reports/:reportId/reconcile'],
   ['post', '/v1/plan-drafts/:draftId/objective-confirmations'],
   ['post', '/v1/plan-drafts/:draftId/review-answers'],
 ] as const;
@@ -1568,6 +1592,153 @@ function browserSessionPaths() {
 }
 
 /** ADR-0232 (Cowork 20): Telegram chat bindings, chat drafts and the web sign-in handoff. */
+/** ADR-0239 (Cowork 27): reviewed support reports and confirmed delivery. */
+function feedbackPaths() {
+  const company = z.object({ companyId: Uuid });
+  const report = z.object({ reportId: Uuid });
+  const stale = problem('The report changed since it was read (current revision in the problem)');
+  const draftOnly = problem(
+    'Already sent and unsettled (`feedback_already_submitted`) or delivered/discarded (`feedback_report_closed`)',
+  );
+  const reportOk = (description: string) => ({ description, ...json(FeedbackReport) });
+  return {
+    '/v1/companies/{companyId}/feedback': {
+      get: op({
+        requestParams: { path: company, header: tenantHeader },
+        responses: {
+          '200': {
+            description: 'Support destination, your reports and what you may do',
+            ...json(FeedbackOverview),
+          },
+          ...errors,
+        },
+      }),
+    },
+    '/v1/companies/{companyId}/feedback/destination': {
+      put: op({
+        requestParams: { path: company, header: tenantHeader },
+        requestBody: json(SupportDestinationConfigure),
+        responses: {
+          '200': { description: 'Saved as a new revision', ...json(FeedbackOverview) },
+          ...errors,
+          '412': problem('The destination changed since it was read'),
+        },
+      }),
+    },
+    '/v1/companies/{companyId}/feedback/reports': {
+      post: op({
+        requestParams: { path: company, header: tenantHeader.extend(idempotencyHeader.shape) },
+        requestBody: json(FeedbackReportCreate),
+        responses: { '201': reportOk('A private, redacted draft'), ...errors },
+      }),
+    },
+    '/v1/feedback/reports/{reportId}': {
+      get: op({
+        requestParams: { path: report, header: tenantHeader },
+        responses: { '200': reportOk('Your report and its delivery attempts'), ...errors },
+      }),
+      patch: op({
+        requestParams: { path: report, header: tenantHeader },
+        requestBody: json(FeedbackReportEdit),
+        responses: {
+          '200': reportOk('A new, redacted revision; the review is cleared'),
+          ...errors,
+          '409': draftOnly,
+          '412': stale,
+        },
+      }),
+    },
+    '/v1/feedback/reports/{reportId}/screenshot': {
+      get: op({
+        requestParams: { path: report, header: tenantHeader },
+        responses: {
+          '200': {
+            description: 'The exact image that would be sent, never cached',
+            content: {
+              'image/png': { schema: { type: 'string', format: 'binary' } },
+              'image/jpeg': { schema: { type: 'string', format: 'binary' } },
+              'image/webp': { schema: { type: 'string', format: 'binary' } },
+            },
+          },
+          ...errors,
+        },
+      }),
+      put: op({
+        requestParams: { path: report, header: tenantHeader },
+        requestBody: json(FeedbackScreenshotPut),
+        responses: {
+          '200': reportOk('Attached (any previous image is deleted); a new revision'),
+          ...errors,
+          '409': draftOnly,
+          '412': stale,
+        },
+      }),
+    },
+    '/v1/feedback/reports/{reportId}/preview': {
+      post: op({
+        requestParams: { path: report, header: tenantHeader },
+        requestBody: json(FeedbackRevision),
+        responses: {
+          '200': {
+            description:
+              'Exactly what would be sent and where; with a destination, the review submit requires',
+            ...json(FeedbackPreview),
+          },
+          ...errors,
+          '409': draftOnly,
+          '412': stale,
+        },
+      }),
+    },
+    '/v1/feedback/reports/{reportId}/discard': {
+      post: op({
+        requestParams: { path: report, header: tenantHeader },
+        requestBody: json(FeedbackRevision),
+        responses: {
+          '200': reportOk('Discarded; content and screenshot deleted'),
+          ...errors,
+          '409': draftOnly,
+          '412': stale,
+        },
+      }),
+    },
+    '/v1/feedback/reports/{reportId}/submit': {
+      post: op({
+        requestParams: {
+          path: report,
+          header: tenantHeader.extend({ 'idempotency-key': z.string().min(8).max(128) }),
+        },
+        requestBody: json(FeedbackSubmit),
+        responses: {
+          '200': reportOk('This key already claimed an attempt; nothing was sent again'),
+          '201': reportOk(
+            "Sent once; `delivered` only with the intake's authenticated acceptance, otherwise pending, unknown, rejected or not sent",
+          ),
+          ...errors,
+          '409': problem(
+            'No destination (`support_destination_missing`), delivery unavailable (`support_destination_unavailable`), review stale (`feedback_review_stale`), already sent (`feedback_already_submitted`) or closed (`feedback_report_closed`)',
+          ),
+          '412': stale,
+          '422': problem('Idempotency-Key reused with a different body'),
+        },
+      }),
+    },
+    '/v1/feedback/reports/{reportId}/reconcile': {
+      post: op({
+        requestParams: { path: report, header: tenantHeader },
+        requestBody: json(FeedbackReconcile),
+        responses: {
+          '200': reportOk("Reconciled by the attempt's delivery key"),
+          ...errors,
+          '409': problem(
+            'In progress (`feedback_delivery_in_progress`), already known (`feedback_nothing_to_reconcile`), destination changed (`support_destination_changed`) or unavailable (`support_destination_unavailable`)',
+          ),
+        },
+      }),
+    },
+  };
+}
+
 function channelBindingPaths() {
   const company = z.object({ companyId: Uuid });
   const challenge = z.object({ challengeId: Uuid });
@@ -3979,6 +4150,7 @@ export function buildOpenApi(): OpenApiDocument {
       ...folderIntakePaths(),
       ...oneShotRoutinePaths(),
       ...channelBindingPaths(),
+      ...feedbackPaths(),
       ...browserSessionPaths(),
       '/v1/companies/{companyId}/execution-policy': {
         get: tenantGet({ companyId: Uuid }, ExecutionPolicy),

@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
+import { useParams, usePathname } from 'next/navigation';
 import { ShieldAlert, TriangleAlert } from 'lucide-react';
 import { Button, buttonVariants } from '@/components/ui/button';
 import {
@@ -24,7 +24,8 @@ export default function TenantError({
   error: Error & { digest?: string };
   retry: () => void;
 }) {
-  const { tenantId } = useParams<{ tenantId: string }>();
+  const { tenantId, companyId } = useParams<{ tenantId: string; companyId?: string }>();
+  const path = usePathname();
   const denied = error.digest === 'problem:forbidden';
   return (
     <Empty className="py-16">
@@ -56,6 +57,19 @@ export default function TenantError({
         >
           Go to Home
         </Link>
+        {companyId && !denied && (
+          // Cowork 27: the report form keeps only the route pattern; record IDs are dropped.
+          <Link
+            data-slot="button"
+            className={buttonVariants({ variant: 'outline', size: 'lg' })}
+            href={`/t/${tenantId}/c/${companyId}/feedback?${new URLSearchParams({
+              from: path,
+              at: new Date().toISOString(),
+            })}`}
+          >
+            Report this problem
+          </Link>
+        )}
       </EmptyContent>
     </Empty>
   );
