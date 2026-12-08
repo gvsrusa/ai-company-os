@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 // Playwright does not resolve workspace packages from tests/; use the built package directly.
 import { signEnvelope } from '../../packages/agent-runtime/dist/index.js';
-import { apiOrigin as API, atApp } from './origins.js';
+import { apiOrigin as API, atApp, serverEnv } from './origins.js';
 import { OIDC } from '../support/env.js';
 
 /**
@@ -18,7 +18,8 @@ import { OIDC } from '../support/env.js';
  * (tests/integration|security/cowork-command-decisions.api.test.ts).
  */
 const run = Date.now().toString(36);
-const envelopeKey = process.env.WORKER_ENVELOPE_KEY ?? '';
+// The servers read it from .env (serverEnv); the test process does not load .env itself.
+const envelopeKey = serverEnv.WORKER_ENVELOPE_KEY ?? '';
 
 async function token(username = 'alice@alpha.test') {
   const res = await fetch(OIDC.tokenUrl, {

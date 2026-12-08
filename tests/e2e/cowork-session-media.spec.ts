@@ -62,6 +62,13 @@ test('a person attaches, reviews, sends and discards session media', async ({ pa
   ).session.id;
 
   await context.clearPermissions(); // the microphone is not granted
+  // Headless Chromium leaves an ungranted microphone request pending (no prompt to answer), and
+  // neither --deny-permission-prompts nor CDP Browser.setPermission settles it; answer it as a
+  // browser does when the person refuses: NotAllowedError.
+  await context.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = () =>
+      Promise.reject(new DOMException('Permission denied', 'NotAllowedError'));
+  });
   await page.goto('/');
   await page.locator('#username').fill('alice@alpha.test');
   await page.locator('#password').fill(OIDC.password);

@@ -65,10 +65,17 @@ test('Compare attempts: preview, start two, open evidence, select one, confirm p
       h,
     })
   ).id as string;
+  const product = (
+    await call(`/v1/companies/${company}/products`, {
+      method: 'POST',
+      body: { slug: 'shop', name: 'Shop' },
+      h,
+    })
+  ).id as string;
   const app = (
     await call(`/v1/companies/${company}/applications`, {
       method: 'POST',
-      body: { slug: 'shop', name: 'Shop', kind: 'web', projectId: project },
+      body: { slug: 'shop', name: 'Shop', productId: product, owningProjectId: project },
       h,
     })
   ).id as string;
@@ -167,9 +174,19 @@ test('Compare attempts: preview, start two, open evidence, select one, confirm p
   await expect(page.getByRole('heading', { name: 'Attempt B' })).toBeVisible();
   await expect(page.getByText(/^comparison\//).first()).toBeVisible();
 
-  // What the workers record: each attempt prepared its copy, wrote one file and finished.
+  // What the workers record: each attempt prepared its copy, wrote one file and finished. The
+  // live hosted worker picks both runs up at once and ends them (no model is reachable here), so
+  // wait for that end, then replace what it recorded after RUN_STARTED with the finished attempt.
+  // Run events are append-only and a terminal run is fenced; this fixture write skips those
+  // triggers for its own transaction only, as cowork-workbench-viewers does.
   const group = page.url().split('/').pop()!;
   const g = await call(`/v1/comparison-groups/${group}`, { h });
+  for (const a of g.attempts as { run: { id: string } }[])
+    await expect
+      .poll(async () => (await call(`/v1/agent-runs/${a.run.id}`, { h })).state, {
+        timeout: 90_000,
+      })
+      .toMatch(/succeeded|failed|cancelled/);
   const su2 = new pg.Client({ connectionString: pgUrl('postgres', dbName) });
   await su2.connect();
   try {
@@ -180,25 +197,34 @@ test('Compare attempts: preview, start two, open evidence, select one, confirm p
           `INSERT INTO run_events (tenant_id, company_id, run_id, seq, type, payload) VALUES ($1,$2,$3,$4,$5,$6)`,
           [tenant, company, r, seq, type, JSON.stringify(payload)],
         );
-      await ev(2, 'WORKSPACE_PREPARED', { baseSha: 'a'.repeat(40), defaultBranch: 'main' });
-      const a = (
-        await su2.query<{ id: string }>(
-          `INSERT INTO artifacts (tenant_id, company_id, kind, content_type, sha256, size_bytes, bytes, run_id)
-           VALUES ($1,$2,'file_content','text/plain; charset=utf-8',$3,$4,$5,$6) RETURNING id`,
-          [tenant, company, sha(text), Buffer.byteLength(text), Buffer.from(text), r],
-        )
-      ).rows[0]!.id;
-      await ev(3, 'TOOL_SUCCEEDED', {
-        tool: 'workspace_write',
-        path: 'src/total.mjs',
-        artifactId: a,
-        sha256: sha(text),
-      });
-      await ev(5, 'RUN_COMPLETED', { reason: 'done' });
-      await su2.query(
-        `UPDATE agent_runs SET state = 'succeeded', outcome = 'completed_unverified', ended_at = now() WHERE id = $1`,
-        [r],
-      );
+      await su2.query('BEGIN');
+      try {
+        await su2.query('SET LOCAL session_replication_role = replica');
+        await su2.query('DELETE FROM run_events WHERE run_id = $1 AND seq > 1', [r]);
+        await ev(2, 'WORKSPACE_PREPARED', { baseSha: 'a'.repeat(40), defaultBranch: 'main' });
+        const a = (
+          await su2.query<{ id: string }>(
+            `INSERT INTO artifacts (tenant_id, company_id, kind, content_type, sha256, size_bytes, bytes, run_id)
+             VALUES ($1,$2,'file_content','text/plain; charset=utf-8',$3,$4,$5,$6) RETURNING id`,
+            [tenant, company, sha(text), Buffer.byteLength(text), Buffer.from(text), r],
+          )
+        ).rows[0]!.id;
+        await ev(3, 'TOOL_SUCCEEDED', {
+          tool: 'workspace_write',
+          path: 'src/total.mjs',
+          artifactId: a,
+          sha256: sha(text),
+        });
+        await ev(5, 'RUN_COMPLETED', { reason: 'done' });
+        await su2.query(
+          `UPDATE agent_runs SET state = 'succeeded', outcome = 'completed_unverified', failure_reason = NULL, ended_at = now() WHERE id = $1`,
+          [r],
+        );
+        await su2.query('COMMIT');
+      } catch (e) {
+        await su2.query('ROLLBACK');
+        throw e;
+      }
     }
   } finally {
     await su2.end();
@@ -226,6 +252,8 @@ test('Compare attempts: preview, start two, open evidence, select one, confirm p
   const pub = page.getByRole('alertdialog');
   await expect(pub.getByText(/Round totals to cents/)).toBeVisible();
   await pub.getByRole('button', { name: 'Cancel' }).click();
+  // The dialog fades out; wait until it has closed before measuring the page.
+  await expect(pub).toBeHidden();
 
   for (const width of [375, 768, 1440]) {
     await page.setViewportSize({ width, height: 900 });

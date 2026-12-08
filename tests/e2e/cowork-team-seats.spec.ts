@@ -177,7 +177,9 @@ test('Team seats: set up one employee in two seats, pause and resume one, name w
   // Keyboard: pause the seat without a pointer; the leader seat is untouched.
   await seat.getByRole('button', { name: 'Pause' }).focus();
   await page.keyboard.press('Enter');
-  await expect(seat.getByText('Paused', { exact: true })).toBeVisible();
+  // The state badge and the "Paused" fact (who and when) both say so.
+  await expect(seat.locator('[data-slot="badge"]', { hasText: /^Paused$/ })).toBeVisible();
+  await expect(seat.getByRole('term').filter({ hasText: /^Paused$/ })).toBeVisible();
   await expect(seats.getByRole('link', { name: /Design the schema/ })).not.toContainText('paused');
   await seat.getByRole('button', { name: 'Resume' }).click();
   await expect(seat.getByRole('button', { name: 'Pause' })).toBeVisible();

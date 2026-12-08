@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import Link from 'next/link';
 import type { Metadata } from 'next';
 import { unstable_rethrow } from 'next/navigation';
@@ -130,6 +131,7 @@ function AttemptColumn({ a, ctx }: { a: ComparisonAttempt; ctx: Ctx }) {
             ]}
             submit="Select this result"
             pending="Selecting…"
+            idempotencyKey={randomUUID()}
             confirm={{
               title: `Select Attempt ${a.label}?`,
               description:
@@ -160,7 +162,9 @@ export default async function ComparisonView({
   const path = `/v1/comparison-groups/${encodeURIComponent(groupId)}`;
   const base = `/t/${tenantId}/task/${taskId}/comparisons/${groupId}`;
   const first = await attempt(() => api(ComparisonGroup, path, t), unstable_rethrow);
-  // Opening an attempt's evidence records the open (the selection requires it), then re-reads.
+  // Opening an attempt's evidence records the open (the selection requires it). The evidence
+  // answer carries the attempt as re-read after recording the open; a second GET of the group
+  // here would be memoized by Next.js to the first answer and still say "not opened".
   const target =
     first.kind === 'ok' ? first.data.attempts.find((a) => a.label === open) : undefined;
   const evidence =
@@ -176,8 +180,16 @@ export default async function ComparisonView({
         )
       : null;
   const read =
-    evidence?.kind === 'ok'
-      ? await attempt(() => api(ComparisonGroup, path, t), unstable_rethrow)
+    evidence?.kind === 'ok' && first.kind === 'ok'
+      ? {
+          ...first,
+          data: {
+            ...first.data,
+            attempts: first.data.attempts.map((a) =>
+              a.id === evidence.data.attempt.id ? evidence.data.attempt : a,
+            ),
+          },
+        }
       : first;
   const people = await loadPeople(tenantId);
   const g = read.kind === 'ok' ? read.data : null;
@@ -385,6 +397,7 @@ export default async function ComparisonView({
                 fields={[]}
                 submit="Publish selected result"
                 pending="Starting…"
+                idempotencyKey={randomUUID()}
                 confirm={{
                   title: 'Publish the selected result?',
                   description: `A new run of “${g.brief.title}” starts from Attempt ${g.selection.label}’s exact files, held by ${selected.employee.name ?? 'its employee'}, and opens its change on the task’s repository through the normal review.`,

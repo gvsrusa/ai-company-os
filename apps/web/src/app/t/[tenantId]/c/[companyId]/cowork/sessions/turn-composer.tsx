@@ -67,6 +67,14 @@ export function TurnComposer({
   const area = useRef<HTMLTextAreaElement>(null);
   const taskRef = useRef<HTMLSelectElement>(null);
   const startRef = useRef<HTMLButtonElement>(null);
+  const focusStart = useRef(false);
+  // After a review, focus moves to Start once React has committed the preview (a frame callback
+  // can run before that commit, when the button does not exist yet).
+  useEffect(() => {
+    if (!preview || !focusStart.current) return;
+    focusStart.current = false;
+    startRef.current?.focus();
+  }, [preview]);
 
   // @ file search, debounced.
   useEffect(() => {
@@ -196,13 +204,13 @@ export function TurnComposer({
     setBusy(false);
     if (!r) return setError('No answer came back. Your text is kept; review again.');
     if (!r.ok) return setError(r.error);
+    focusStart.current = true;
     setPreview(r.data);
     setStatus(
       r.data.startable
         ? 'Review ready. Check the effect, then start the run.'
         : 'This turn cannot start now; the reason is shown.',
     );
-    requestAnimationFrame(() => startRef.current?.focus());
   };
 
   const start = async () => {
