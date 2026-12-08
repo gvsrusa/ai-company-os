@@ -37,6 +37,7 @@ import { SessionComposer, type ReferenceOption } from '../session-composer';
 import { TurnCard } from '../turn-card';
 import { TurnComposer } from '../turn-composer';
 import { TurnUsageGauge } from '../usage/turn-usage';
+import { TurnDecisionCards } from '../command-decisions/turn-decisions';
 import { SessionTools } from '../session-tools';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
@@ -314,17 +315,20 @@ export default async function CoworkSessionPage({
                 )}
                 {/* ponytail: the 5 newest turns follow live; older ones open from the run link. */}
                 {turns.data.items.slice(0, 5).map((x) => (
-                  <TurnCard
-                    key={`${me.id}:${x.id}`}
-                    tenantId={tenantId}
-                    sessionId={session.id}
-                    turn={x}
-                    prompt={
-                      history.kind === 'ok'
-                        ? (history.data.items.find((m) => m.id === x.messageId)?.body ?? null)
-                        : null
-                    }
-                  />
+                  <div key={`${me.id}:${x.id}`} className="grid gap-2">
+                    <TurnCard
+                      tenantId={tenantId}
+                      sessionId={session.id}
+                      turn={x}
+                      prompt={
+                        history.kind === 'ok'
+                          ? (history.data.items.find((m) => m.id === x.messageId)?.body ?? null)
+                          : null
+                      }
+                    />
+                    {/* Cowork 14e: the turn's questions, permissions and commands. */}
+                    <TurnDecisionCards tenantId={tenantId} sessionId={session.id} turnId={x.id} />
+                  </div>
                 ))}
               </div>
             )}
