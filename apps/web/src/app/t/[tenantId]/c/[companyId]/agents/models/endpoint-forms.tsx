@@ -21,6 +21,8 @@ const STORE_HELP =
   'Sends store: true with every call, so the provider keeps the prompt and the completion under its own retention terms. A call whose usage did not arrive can then be settled from the stored record.';
 const CONSENT_LABEL =
   'I accept that the provider keeps prompts and completions under its own retention terms';
+const CONSENT_HELP =
+  'Needed to turn storage on, to change the base URL while it is on, and once for storage turned on before this acknowledgement was recorded. It is recorded with your name, this base URL and the version you reviewed.';
 
 const priceFields = (prompt = 0, completion = 0): FieldSpec[] => [
   {
@@ -164,9 +166,7 @@ export function EditEndpoint({
             help: STORE_HELP,
             defaultChecked: e.storeCompletions,
           },
-          ...(e.storeCompletions
-            ? []
-            : [{ kind: 'checkbox', name: 'storeConsent', label: CONSENT_LABEL } as const]),
+          { kind: 'checkbox', name: 'storeConsent', label: CONSENT_LABEL, help: CONSENT_HELP },
         ]}
       />
     </FormOverlay>

@@ -17,6 +17,7 @@ import type { z } from 'zod';
 import { api } from '@/server/api';
 import { fromProblem, text, type FormState } from '@/server/forms';
 import { renewIntentRequest, runIntentRequest } from '@/app/run-terms';
+import { consentProblem, retentionAcknowledgement, withConsent } from '@/app/store-consent';
 
 const values = (fd: FormData) => {
   const v: Record<string, string> = {};
@@ -69,13 +70,15 @@ export async function createEndpointAction(
   _p: FormState,
   fd: FormData,
 ): Promise<FormState> {
+  const baseUrl = text(fd, 'baseUrl').trim();
   const body = {
     alias: text(fd, 'alias').trim(),
-    baseUrl: text(fd, 'baseUrl').trim(),
+    baseUrl,
     credentialRef: text(fd, 'credentialRef').trim() || null,
     pricePer1kPromptMicros: int(fd, 'pricePer1kPromptMicros'),
     pricePer1kCompletionMicros: int(fd, 'pricePer1kCompletionMicros'),
     storeCompletions: fd.get('storeCompletions') === 'true',
+    retentionAcknowledgement: retentionAcknowledgement(fd, companyId, baseUrl, null),
   };
   const r = await api(
     ModelEndpoint,
@@ -88,7 +91,7 @@ export async function createEndpointAction(
       canWriteCookies: true,
     },
   );
-  if (!r.ok) return fromProblem(r.problem, values(fd));
+  if (!r.ok) return fromProblem(consentProblem(r.problem), withConsent(values(fd)));
   revalidatePath(`/t/${tenantId}/c/${companyId}/agents`);
   return {
     nextKey: randomUUID(),
