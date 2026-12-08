@@ -43,6 +43,10 @@ pub fn router() -> Router<App> {
             "/v1/model-endpoints/{endpoint_id}",
             read(View::Endpoint).patch(endpoints::update),
         )
+        .route(
+            "/v1/companies/{company_id}/model-route-verifications",
+            get(endpoints::verify::list).post(endpoints::verify::create),
+        )
 }
 
 fn parse(raw: String) -> Result<Value, Problem> {

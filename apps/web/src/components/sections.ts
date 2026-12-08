@@ -15,5 +15,6 @@ export const MORE_SECTIONS = [
   ['blueprints', 'Blueprints'],
   ['integrations', 'Integrations'],
   ['worker-pools', 'Worker pools'],
+  ['agents/models', 'Models and providers'],
   ['secrets', 'Secrets'],
 ] as const;

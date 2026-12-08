@@ -4,6 +4,8 @@ use regex::Regex;
 use std::sync::LazyLock;
 use url::Url;
 
+pub(super) mod verify;
+
 const COLUMNS: [(&str, &str); 5] = [
     ("baseUrl", "base_url"),
     ("credentialRef", "credential_ref"),
