@@ -97,3 +97,65 @@ following the `approvals/revoke.rs` precedent. The lock ends with its transactio
 panic path releases it on rollback. Requests without a key are unchanged. No schema change.
 Tested in `tests/integration/cowork-model-capabilities.api.test.ts` (concurrent same body;
 concurrent different body) against a responder that delays its answer.
+
+## Addendum (2026-12-07): provider key groups, discovery and bounded rotation (Cowork 08b)
+
+Source: `docs/design/cowork/BATCH4.md` §08b, decided under the founder's delegation. Migration
+`0210_model_key_groups.up.sql`.
+
+1. **Key groups hold references only.** One optional ordered group per configured endpoint
+   (`model_key_groups`, versioned; members per revision immutable in `model_key_group_members`).
+   A member is a company vault reference (`vault:NAME`) that must exist in the same company; an
+   environment reference or a value is refused. `PUT /v1/companies/{companyId}/model-key-groups/
+{endpointId}` (`policy.manage`, `expectedRevision`, 412 when stale) adds, removes, reorders,
+   enables or disables. An endpoint without a group keeps its single `credential_ref` path
+   unchanged (run calls and 08 qualification).
+2. **Batches.** `POST …/model-key-groups/{endpointId}/batches` (`policy.manage`, Idempotency-Key
+   required) runs one reviewed `discover`, `testOne`, `testAll` or `rotate` against the group,
+   endpoint and policy revisions shown (412 otherwise) and the approved total charge (a chat
+   probe's maximum per billable reference; a rotation bills at most one; ≤ 1,000,000 µ$). Refusals
+   before sending are problems with nothing recorded or sent: no group, destination outside the
+   worker's rules, loopback disabled, model not allowed by policy, storage without current
+   retention consent, every reference disabled or in backoff, another batch of the group in
+   flight (409). Destination, named model, storage and location never change within a batch.
+3. **Claim before transmission.** The batch row (with the caller's key and a request hash) and
+   then each attempt row (`claimed`, with its reserved maximum, the secret's version and the
+   endpoint version) are committed before any byte is sent; the attempt is finished exactly once
+   afterwards (guard triggers). A lost sender leaves the attempt `claimed` (shown in flight, then
+   awaiting reconciliation) and the batch unfinished; the same key returns that state (200) and
+   sends nothing. A different body with the key is 422.
+4. **Classification and rotation** (`aicos_models::key_group`). 401/403 invalid credential, 404 not
+   entitled, 429 rate limited (backoff from `Retry-After`, 1 s–1 h, default 60 s; the reference is
+   skipped until then), no connection unreachable (nothing sent): these advance a rotation. 5xx,
+   deadline, transport failure after sending or an oversized answer are ambiguous: the rotation
+   stops, the reservation stays, charge awaits reconciliation. Other 4xx or an answer that does not
+   prove the check fail and stop. `testAll` runs at most two probes at once; a member removed (any
+   group revision change) before its claim is recorded `skipped` with zero requests. A revoked or
+   missing secret is `refused` with zero requests.
+5. **Discovery** lists `GET {base}/models` with one reference (never billable); IDs are filtered to a
+   conservative character set, de-duplicated, at most 500. 404/405/501 or a non-listing is
+   `unsupported`, distinct from an empty list. Discovered, declared, qualified and eligible stay
+   separate facts; a passing key check or a listing qualifies nothing (0206 observations remain the
+   only qualification evidence). Overrides go through 08's declaration writer and 07a's endpoint
+   writer.
+6. **Reads.** `GET …/model-key-groups` (`run.read`) per endpoint: destination, storage terms, group,
+   members with reference state/revision, selection eligibility and latest health (stale when the
+   endpoint or the secret's version changed), latest discovery, named models with the four facts
+   and per-probe maximum, quote and recent batches; plus `…/model-key-batches/{id}` and
+   `…/model-key-attempts/{id}`.
+7. **Selection hook.** `model_keys::ordered_references` returns the references a call through an
+   endpoint tries now (`None` without a group). Wiring it into the worker's run-call path is the
+   integrator's hook; until then runs keep the single-reference path.
+
+RLS: ENABLE + FORCE on all four tables, tenant + active member for reads, owner/admin as
+themselves for inserts, the claimer for finishing an attempt; composite tenant/company FKs; the
+worker role has no grant. No secret value is stored in any row, event, receipt or log.
+
+Not yet qualified: no real provider's discovery or key rotation has been exercised; evidence comes
+from a controlled local responder. Private Ollama has no endpoint row and therefore no key group.
+
+Tests: `crates/models` `key_group` and `crates/api` `model_keys` unit tests;
+`packages/contracts/src/model-key-groups.test.ts`; web `agents/models/key-groups.test.ts`;
+`tests/integration/cowork-model-key-groups.api.test.ts`;
+`tests/security/cowork-model-key-groups.api.test.ts`; e2e
+`tests/e2e/cowork-model-key-groups.spec.ts` (written, not run).

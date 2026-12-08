@@ -67,8 +67,14 @@ fn call_url(route: &str, endpoint: Option<&Endpoint>) -> Option<url::Url> {
             .and_then(|u| u.join("/api/chat").ok())
             .filter(aicos_outbound::fetch_url_allowed);
     }
-    let base = endpoint?.base_url.trim_end_matches('/');
-    let url = url::Url::parse(&format!("{base}/chat/completions")).ok()?;
+    endpoint_url(&endpoint?.base_url, "chat/completions")
+}
+
+/// A URL under a configured endpoint's base URL, by the platform worker's destination rules; None
+/// when the worker would refuse it. Shared with Cowork 08b's key-group discovery and probes.
+pub(crate) fn endpoint_url(base_url: &str, path: &str) -> Option<url::Url> {
+    let base = base_url.trim_end_matches('/');
+    let url = url::Url::parse(&format!("{base}/{path}")).ok()?;
     let plain_loopback = base.starts_with("http://") && loopback(&url);
     ((base.starts_with("https://") || plain_loopback)
         && !base.chars().any(char::is_whitespace)
@@ -76,6 +82,39 @@ fn call_url(route: &str, endpoint: Option<&Endpoint>) -> Option<url::Url> {
         && url.fragment().is_none()
         && aicos_outbound::fetch_url_allowed(&url))
     .then_some(url)
+}
+
+/// Whether a destination is a loopback host (refused unless the deployment allows loopback models).
+pub(crate) fn is_loopback(url: &url::Url) -> bool {
+    loopback(url)
+}
+
+/// `scheme://host[:port]` of a destination, as observations record it.
+pub(crate) fn destination_origin(url: &url::Url) -> String {
+    origin(url)
+}
+
+/// Cowork 08b: whether each named route is allowed, declared, qualified and eligible now, exactly
+/// as the capability list computes it. Discovery never changes any of these facts.
+pub(crate) async fn route_facts(
+    tx: &mut Tx,
+    company: &str,
+    routes: &[String],
+) -> Result<HashMap<String, Value>, Problem> {
+    let s = snapshot(tx, company).await?;
+    let (latest, _) = observations(tx, company).await?;
+    Ok(routes
+        .iter()
+        .map(|r| {
+            let v = route_view(&s, r, &latest, &[]);
+            (
+                r.clone(),
+                json!({"allowed": v["policy"]["allowed"], "declared": v["declaration"].is_object(),
+                    "qualifiedOperations": v["facts"]["qualified"]["operations"],
+                    "eligibleOperations": v["facts"]["eligible"]["operations"]}),
+            )
+        })
+        .collect())
 }
 
 fn origin(url: &url::Url) -> String {
