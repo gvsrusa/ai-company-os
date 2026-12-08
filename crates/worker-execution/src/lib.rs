@@ -1,5 +1,6 @@
 //! Execution shared by the hosted and private workers. Private jobs are validated before
 //! resolving credentials or accessing a working copy.
+pub mod acp;
 pub mod actions;
 mod contract;
 pub mod filesystem;

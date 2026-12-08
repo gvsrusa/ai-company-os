@@ -3,6 +3,7 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import {
   Company,
+  InstallationAcpRegistrations,
   InstallationCliInventory,
   InstallationHarnessCertification,
 } from '@aicos/contracts';
@@ -21,6 +22,7 @@ import { api } from '@/server/api';
 import { must } from '@/server/data';
 import { STATE, availability, detectedHref, explain, shortSha } from '../../states';
 import { CertificationSection } from '../../certification-section';
+import { AcpSection } from '../../acp-section';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
 export const metadata: Metadata = { title: 'Detected agents' };
@@ -45,11 +47,13 @@ export default async function DetectedAgentsPage({
   if (!UUID.test(poolId) || !UUID.test(installationId)) notFound();
   const t = { tenantId };
   const installationPath = `/v1/worker-pools/${encodeURIComponent(poolId)}/installations/${encodeURIComponent(installationId)}`;
-  const [company, read, certification] = await Promise.all([
+  const [company, read, certification, acp] = await Promise.all([
     api(Company, `/v1/companies/${encodeURIComponent(companyId)}`, t).then(must),
     api(InstallationCliInventory, `${installationPath}/cli-inventory`, t),
     // ADR-0229 (Cowork 12): the harness certification of this installation.
     api(InstallationHarnessCertification, `${installationPath}/harness-certification`, t),
+    // ADR-0236 (Cowork 12b): custom ACP agents registered on this installation.
+    api(InstallationAcpRegistrations, `${installationPath}/acp-registrations`, t),
   ]);
   if (!read.ok && read.status === 404) notFound();
   const base = `/t/${encodeURIComponent(tenantId)}/c/${encodeURIComponent(companyId)}`;
@@ -252,6 +256,17 @@ export default async function DetectedAgentsPage({
           <p className="m-0">
             <strong>Certification unavailable.</strong> The harness certification of this
             installation could not be read, so nothing is shown as certified.{' '}
+            <Link href={detectedHref(tenantId, companyId, poolId, installationId)}>Try again</Link>
+          </p>
+        </div>
+      )}
+      {acp.ok ? (
+        <AcpSection tenantId={tenantId} companyId={companyId} view={acp.data} />
+      ) : (
+        <div className="notice error" role="alert">
+          <p className="m-0">
+            <strong>ACP agents unavailable.</strong> The custom ACP registrations of this
+            installation could not be read, so none is shown.{' '}
             <Link href={detectedHref(tenantId, companyId, poolId, installationId)}>Try again</Link>
           </p>
         </div>
