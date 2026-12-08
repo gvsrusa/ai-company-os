@@ -113,7 +113,15 @@ test('narrows one session’s MCP tools, survives a stale save and ends them', a
   await call(
     'PUT',
     `/v1/agents/${ada.id}/mcp-grants/${conn.id}`,
-    { tools: ['search', 'fetch'], basis: grant.basis },
+    {
+      tools: ['search', 'fetch'],
+      // The reviewed basis is the policy version and discovery digest; the view's other
+      // basis fields are read-only context and the strict contract rejects them.
+      basis: {
+        policyVersion: grant.basis.policyVersion,
+        discoveryDigest: grant.basis.discoveryDigest,
+      },
+    },
     { 'If-Match': `"${grant.version}"` },
   );
   const session = (
@@ -146,7 +154,10 @@ test('narrows one session’s MCP tools, survives a stale save and ends them', a
   await page.keyboard.press('Space');
   await expect(tools.getByText(/After saving: 1 MCP tool/)).toBeVisible();
   await tools.getByRole('button', { name: 'Save tools for this session' }).click();
-  await expect(tools.getByText(/Saved\. 1 MCP tool\(s\) are available to Ada/)).toBeVisible();
+  // The save is announced once through the live region; its visible twin is aria-hidden.
+  await expect(
+    tools.getByRole('status').filter({ hasText: /Saved\. 1 MCP tool\(s\) are available to Ada/ }),
+  ).toHaveCount(1);
   await expect(tools.getByText('Not selected for this session.')).toBeVisible();
   await expect(tools.getByText('Applied')).toBeVisible();
 

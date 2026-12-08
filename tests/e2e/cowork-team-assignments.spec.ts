@@ -176,7 +176,8 @@ test('Team delegation: propose, approve and admit bounded child work under the m
       permittedOperations: ['implement'],
       budgetMicros: 1_000_000,
       reviewShareMicros: 100_000,
-      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      // Long enough that a whole-hour child fits inside it (a child may not outlive it).
+      expiresAt: new Date(Date.now() + 3 * 3_600_000).toISOString(),
     },
     h: { ...h, 'Idempotency-Key': randomUUID() },
   });
@@ -185,12 +186,15 @@ test('Team delegation: propose, approve and admit bounded child work under the m
   await page.goto(`/t/${tenant}/o/${objective}/team?draft=${draft}`);
   await page.getByRole('link', { name: 'Delegation', exact: true }).click();
   const leader = page.getByRole('region', { name: 'Design the schema' });
-  await expect(leader.getByText('$0.90')).toBeVisible();
+  // The Remaining figure; the envelope and the cap help also mention $0.90.
+  await expect(leader.getByText('$0.90', { exact: true })).toBeVisible();
 
   // Keyboard: open the proposal form and reach its first field without a pointer.
   await leader.getByText('Delegate bounded work').focus();
   await page.keyboard.press('Enter');
-  const propose = page.locator('#propose-schema');
+  // ActionForm's id prefixes its field ids; the form sits in the leader's disclosure.
+  const propose = leader.getByRole('group').filter({ hasText: 'Delegate bounded work' });
+  await expect(propose.getByLabel('To assignment')).toBeVisible();
   await propose.getByLabel('To assignment').selectOption('api');
   await propose.getByLabel('Scope').fill('Build the orders API on the schema.');
   await propose.getByLabel('Permitted paths (optional)').fill('src/api');
@@ -206,7 +210,7 @@ test('Team delegation: propose, approve and admit bounded child work under the m
   await delegation.getByRole('button', { name: 'Admit and reserve $0.30' }).click();
   await expect(delegation.getByText('Admitted · awaiting its run')).toBeVisible();
   // The remaining parent bound is the envelope less the reserved cap.
-  await expect(leader.getByText('$0.60')).toBeVisible();
+  await expect(leader.getByText('$0.60', { exact: true })).toBeVisible();
 
   for (const width of [375, 768, 1440]) {
     await page.setViewportSize({ width, height: 900 });

@@ -110,7 +110,15 @@ export function ProduceSpreadsheet({
   const p = state.status === 'preview' ? state.preview : null;
 
   return (
-    <form action={action} className="mt-2 grid max-w-xl gap-3" aria-label="Produce spreadsheet">
+    <form
+      action={action}
+      // React resets a form after its action settles; a controlled <select> then falls back to
+      // its first option in the DOM ("No chart"), so "Produce workbook" would send a request
+      // other than the one previewed and be refused as stale. Every field here is controlled.
+      onReset={(e) => e.preventDefault()}
+      className="mt-2 grid max-w-xl gap-3"
+      aria-label="Produce spreadsheet"
+    >
       <input type="hidden" name="tenantId" value={tenantId} />
       <input type="hidden" name="taskId" value={taskId} />
       {Object.entries(selection).map(([k, val]) => (
