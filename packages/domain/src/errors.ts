@@ -15,6 +15,9 @@ export const ERROR_CODES = {
   /** ADR-0219: only an enrolled installation's own credential registers roots or answers reads;
    * the shared pool token cannot. Listed before forbidden. */
   installation_required: 403,
+  /** ADR-0226: the project has no current stage or publish grant of the folder. Listed before
+   * forbidden. */
+  folder_write_grant_required: 403,
   forbidden: 403,
   not_found: 404,
   /** A gated action has no approved request yet (ADR-0033). Listed before conflict so that a
@@ -250,6 +253,19 @@ export const ERROR_CODES = {
   /** ADR-0219: the deployment has no approved private path to deliver file bytes to a browser;
    * nothing was requested from the installation. */
   preview_unavailable: 409,
+  /** ADR-0226: write-back to private folders is not qualified on this deployment. */
+  folder_write_unavailable: 409,
+  /** ADR-0226: the folder's installation is not opted in as a dedicated host. */
+  folder_write_not_dedicated: 409,
+  /** ADR-0226: the batch is not in a state that can be published, reconciled or discarded. */
+  file_batch_not_publishable: 409,
+  /** ADR-0226: the reviewed manifest digest is not the batch's staged manifest. */
+  file_batch_manifest_changed: 409,
+  /** ADR-0226: a selected operation has a collision, missing or refused source, or is
+   * unsupported. */
+  file_batch_operation_blocked: 409,
+  /** ADR-0226: an overwrite or delete was not confirmed by its exact file name. */
+  file_batch_confirmation_required: 409,
   conflict: 409,
   /** ADR-0168: the review a form was opened in is no longer the one the task is in (it ended,
    * or a later review began, even with the same reviewer); nothing was recorded. Listed before
