@@ -14,6 +14,7 @@
 //! from [`crate::harness::live_gate`] with every queue 2a/2b proof present, and this build has
 //! none. The tests drive the mechanics with local stand-in agents (`/bin/sh` scripts), never a
 //! real agent CLI; a stand-in proves the client's classification and containment, never a tuple.
+#![allow(clippy::result_large_err)] // ponytail: Outcome-carrying errors are built once per handshake; boxing buys nothing.
 use crate::harness::{HarnessError, Qualified, file_digest};
 use serde_json::{Value, json};
 use std::{

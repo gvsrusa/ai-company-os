@@ -511,12 +511,31 @@ pub async fn run(_qualified: &Qualified, l: Launch) -> Result<Receipt, HarnessEr
     let mut failed = false;
     let mut final_message = None;
     let mut line = Vec::new();
+    // Once the harness process itself exits, a background child it left behind may still hold
+    // stdout open; read what remains for a short grace period instead of waiting for EOF until
+    // the run deadline (which would misreport a finished harness as timed out).
+    let mut exited_grace: Option<tokio::time::Instant> = None;
+    let mut keep_partial = false;
     loop {
-        line.clear();
-        let mut limited = (&mut reader).take((MAX_LINE + 1) as u64);
+        if !keep_partial {
+            line.clear();
+        }
+        keep_partial = false;
+        let mut limited = (&mut reader).take((MAX_LINE + 1 - line.len().min(MAX_LINE)) as u64);
         let read = tokio::select! {
             r = limited.read_until(b'\n', &mut line) => r,
-            () = tokio::time::sleep_until(deadline) => { stop = Some("timeout"); break; }
+            w = child.wait(), if exited_grace.is_none() => {
+                w?;
+                exited_grace = Some(tokio::time::Instant::now() + Duration::from_millis(500));
+                keep_partial = true;
+                continue;
+            }
+            () = tokio::time::sleep_until(exited_grace.unwrap_or(deadline)) => {
+                if exited_grace.is_none() {
+                    stop = Some("timeout");
+                }
+                break;
+            }
             () = l.cancel.cancelled() => { stop = Some("stopRequested"); break; }
         };
         let n = read?;

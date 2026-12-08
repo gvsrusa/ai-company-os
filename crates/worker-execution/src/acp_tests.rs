@@ -64,7 +64,9 @@ sleep 30"#
     ));
     // SAFETY: test-only; nothing else in this process reads it concurrently in a way that matters.
     unsafe { std::env::set_var("AICOS_LEAK", "inherited") };
-    let r = handshake(&Q, hs(&s, Duration::from_secs(10))).await.unwrap();
+    let r = handshake(&Q, hs(&s, Duration::from_secs(10)))
+        .await
+        .unwrap();
     let Outcome::Handshaken(f) = &r.outcome else {
         panic!("{:?}", r.outcome)
     };
@@ -92,7 +94,9 @@ async fn an_agent_that_needs_login_is_authentication_required() {
 read line
 echo '{{"jsonrpc":"2.0","id":1,"error":{{"code":-32000,"message":"Authentication required"}}}}'"#
     ));
-    let r = handshake(&Q, hs(&s, Duration::from_secs(10))).await.unwrap();
+    let r = handshake(&Q, hs(&s, Duration::from_secs(10)))
+        .await
+        .unwrap();
     assert_eq!(
         r.outcome,
         Outcome::AuthenticationRequired {
@@ -107,17 +111,23 @@ async fn another_protocol_version_is_incompatible() {
         r#"read line
 echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":2,"agentCapabilities":{}}}'"#,
     );
-    let r = handshake(&Q, hs(&s, Duration::from_secs(10))).await.unwrap();
+    let r = handshake(&Q, hs(&s, Duration::from_secs(10)))
+        .await
+        .unwrap();
     assert_eq!(r.outcome.name(), "incompatible");
 }
 
 #[tokio::test]
 async fn a_peer_that_exits_is_offline_and_garbage_is_malformed() {
     let s = stand_in("exit 3");
-    let r = handshake(&Q, hs(&s, Duration::from_secs(10))).await.unwrap();
+    let r = handshake(&Q, hs(&s, Duration::from_secs(10)))
+        .await
+        .unwrap();
     assert_eq!(r.outcome, Outcome::Offline);
     let s = stand_in("read line\necho 'Welcome to agent 1.0'");
-    let r = handshake(&Q, hs(&s, Duration::from_secs(10))).await.unwrap();
+    let r = handshake(&Q, hs(&s, Duration::from_secs(10)))
+        .await
+        .unwrap();
     assert_eq!(r.outcome, Outcome::MalformedOutput);
 }
 
@@ -167,10 +177,7 @@ fn resolution_reads_metadata_only() {
         }
     );
     assert!(!s.scratch.join("ran").exists());
-    assert_eq!(
-        resolve_executable(&s.cwd.join("nope")),
-        Resolution::Missing
-    );
+    assert_eq!(resolve_executable(&s.cwd.join("nope")), Resolution::Missing);
     assert_eq!(resolve_executable(&s.cwd), Resolution::NotExecutable);
     let plain = s.cwd.join("plain");
     std::fs::write(&plain, "x").unwrap();
