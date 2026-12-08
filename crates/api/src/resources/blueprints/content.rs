@@ -14,6 +14,7 @@ pub(in crate::resources) const BUILTIN: &[&str] = &[
     "submit_design_concept",
     "knowledge_search",
     "request_pull_request_merge",
+    "web_search",
 ];
 use crate::resources::approvals::ACTIONS;
 static KEY: LazyLock<Regex> =

@@ -5,6 +5,7 @@ pub mod events;
 
 pub mod mcp;
 pub mod rest;
+pub mod search;
 use aicos_outbound::{
     Failure as NetworkFailure,
     policy::{Class, Policy, classify},

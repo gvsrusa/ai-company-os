@@ -139,6 +139,7 @@ import {
   CliInventoryReport,
   InstallationCliInventory,
 } from './cli-inventory.js';
+import { RunWebRetrievalDetail, RunWebRetrievals } from './web-retrieval.js';
 import {
   RunAbandonmentReview,
   RunAbandonment,
@@ -728,6 +729,9 @@ export const API_ROUTES = [
   ['get', '/v1/agent-runs/:runId/pool-timeline'],
   // ADR-0200: the run's spans from the durable trace outbox, with observers and export state.
   ['get', '/v1/agent-runs/:runId/trace'],
+  // Cowork 13 (ADR-0227): the run's bounded, sourced web searches and their receipts.
+  ['get', '/v1/agent-runs/:runId/web-retrievals'],
+  ['get', '/v1/agent-runs/:runId/web-retrievals/:toolSeq'],
   // ADR-0167: read-only check of what a terminal publication left on GitHub.
   ['get', '/v1/agent-runs/:runId/publication-checks'],
   ['post', '/v1/agent-runs/:runId/publication-checks'],
@@ -2664,6 +2668,15 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/agent-runs/{runId}/trace': {
         get: tenantGet({ runId: Uuid }, RunTrace),
+      },
+      '/v1/agent-runs/{runId}/web-retrievals': {
+        get: tenantGet({ runId: Uuid }, RunWebRetrievals),
+      },
+      '/v1/agent-runs/{runId}/web-retrievals/{toolSeq}': {
+        get: tenantGet(
+          { runId: Uuid, toolSeq: z.string().regex(/^[1-9][0-9]{0,9}$/) },
+          RunWebRetrievalDetail,
+        ),
       },
       '/v1/agent-runs/{runId}/publication-checks': {
         get: tenantGet({ runId: Uuid }, RunPublicationChecks),

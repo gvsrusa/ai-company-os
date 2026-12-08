@@ -267,7 +267,8 @@ async fn brokered(app: &App, id: &RequestId, run: &str, req: Request) -> Result<
     let alias: String = c.try_get::<Option<String>, _>("alias")?.unwrap_or_default();
     let grant = format!("http:{alias}");
     // The call is bound to a tool call of this run that its own fence already authorized.
-    let authorized:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM run_effect_authorizations WHERE run_id=$1::text::uuid AND kind='tool' AND seq=$2 AND name IN ($3,$4))")
+    // ADR-0227: a web_search call reads through the connector it names (its grant is checked below).
+    let authorized:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM run_effect_authorizations WHERE run_id=$1::text::uuid AND kind='tool' AND seq=$2 AND name IN ($3,$4,'web_search'))")
         .bind(run).bind(ask.seq).bind(&grant).bind(format!("http__{alias}")).fetch_one(&mut *ctx.tx).await?;
     if !authorized {
         return Err(refused(
