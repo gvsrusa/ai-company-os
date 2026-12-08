@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import Link from 'next/link';
 import type { Metadata } from 'next';
-import { AgentList, OneShotRoutineList, ProjectPage } from '@aicos/contracts';
+import { AgentList, OneShotRoutineList, ProjectPage, RecurringRoutineList } from '@aicos/contracts';
 import { PageHead, Section, StatusBadge } from '@/components/bits';
 import { api } from '@/server/api';
 import { canCreateProjects, loadTenant, must } from '@/server/data';
@@ -11,7 +11,10 @@ import {
   AUTHORITY_TONE,
   DISPOSITION_TEXT,
   DISPOSITION_TONE,
+  RECURRING_TEXT,
+  RECURRING_TONE,
   dollars,
+  scheduleText,
   utc,
   wall,
 } from './model';
@@ -34,9 +37,10 @@ export default async function Routines({
   const { tenantId, companyId } = await params;
   const t = { tenantId };
   const c = encodeURIComponent(companyId);
-  const [tenant, list] = await Promise.all([
+  const [tenant, list, recurring] = await Promise.all([
     loadTenant(tenantId),
     api(OneShotRoutineList, `/v1/companies/${c}/routines`, t).then(must),
+    api(RecurringRoutineList, `/v1/companies/${c}/recurring-routines`, t).then(must),
   ]);
   const write = canCreateProjects(tenant.role);
   const [projects, agents] = write
@@ -50,7 +54,7 @@ export default async function Routines({
     <>
       <PageHead
         title="Routines"
-        lede="One scheduled occurrence of work, approved once with its time, employee and maximum spend. It fires at most once."
+        lede="Scheduled work, approved with its times, employee and maximum spend. A one-shot fires at most once; a recurring schedule starts at most one task per approved instant."
         readOnly={
           write ? undefined : 'Read-only: approving a routine needs an owner, admin or member role.'
         }
@@ -87,6 +91,52 @@ export default async function Routines({
           </ul>
         )}
       </Section>
+      <Section id="recurring-list" title="Recurring schedules" count={recurring.items.length}>
+        {recurring.items.length === 0 ? (
+          <p className={quiet}>No recurring schedule yet.</p>
+        ) : (
+          <ul className="m-0 grid list-none gap-0 p-0">
+            {recurring.items.map((r) => (
+              <li key={r.id} className="inbox-row">
+                <div className="grid min-w-0 gap-1">
+                  <Link
+                    href={`${base}/recurring/${r.id}`}
+                    className="font-medium [overflow-wrap:anywhere]"
+                  >
+                    {r.title}
+                  </Link>
+                  <p className={quiet}>
+                    {scheduleText(r.terms.schedule, r.terms.timeZone)} · {r.employee.name} ·{' '}
+                    {r.next ? (
+                      <span className="tabular-nums">next {utc(r.next.dueAt)}</span>
+                    ) : (
+                      'nothing waiting'
+                    )}
+                    {r.origin.kind === 'agent' ? ' · proposed by an AI employee' : ''}
+                  </p>
+                </div>
+                <div className="grid justify-items-end gap-1">
+                  <StatusBadge
+                    status={RECURRING_TONE[r.authority]}
+                    text={RECURRING_TEXT[r.authority]}
+                  />
+                  {r.lastOccurrence && (
+                    <StatusBadge
+                      status={DISPOSITION_TONE[r.lastOccurrence.disposition]}
+                      text={`Last: ${DISPOSITION_TEXT[r.lastOccurrence.disposition]}`}
+                    />
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Section>
+      {write && (
+        <p className="m-0">
+          <Link href={`${base}/recurring/new`}>Schedule recurring work</Link>
+        </p>
+      )}
       {write && (
         <Section id="routines-new" title="Schedule one occurrence">
           {!projects?.ok || !agents?.ok ? (

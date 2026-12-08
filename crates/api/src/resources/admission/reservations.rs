@@ -279,14 +279,12 @@ async fn unattended(
     let Some((per, rolling)) = limits else {
         return Ok(envelope(None, &[]));
     };
-    // ADR-0231: a routine occurrence's approved bound caps the per-occurrence term ($0: unpaid).
-    let routine: Option<i64> = sqlx::query_scalar(
-        "SELECT r.spend_limit_micros FROM routine_occurrences o JOIN routines r ON r.tenant_id=o.tenant_id AND r.id=o.routine_id
-          WHERE o.run_id=$1::text::uuid",
-    )
-    .bind(run)
-    .fetch_optional(&mut **tx)
-    .await?;
+    // ADR-0231: a routine occurrence's approved bound caps the per-occurrence term ($0: unpaid);
+    // for a recurring routine, also what its cumulative cap has left (19b).
+    let routine: Option<i64> = sqlx::query_scalar("SELECT routine_spend_bound($1::text::uuid)")
+        .bind(run)
+        .fetch_one(&mut **tx)
+        .await?;
     let per = routine.map_or(per, |bound| per.min(bound));
     let company_used: i64 = sqlx::query_scalar(r#"SELECT coalesce(sum(CASE
             WHEN s.state = 'admitted' THEN greatest(s.reserved_micros, s.settled_micros + s.outstanding_micros)

@@ -74,6 +74,7 @@ export * from './team-board.js';
 export * from './team-assignments.js';
 export * from './team-mail.js';
 export * from './oneshot-routines.js';
+export * from './routine-recurrence.js';
 export * from './channel-bindings.js';
 export * from './feedback.js';
 export * from './browser-sessions.js';

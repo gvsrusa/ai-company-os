@@ -43,12 +43,13 @@ pub(super) async fn detail(
     async {
         let mut ctx = scope(&app, &headers, None, "company.read").await?;
         let routine = uuid_param("routineId", &raw)?;
-        let company: String =
-            sqlx::query_scalar("SELECT company_id::text FROM routines WHERE id=$1::text::uuid")
-                .bind(&routine)
-                .fetch_optional(&mut *ctx.tx)
-                .await?
-                .ok_or(Problem::Missing)?;
+        let company: String = sqlx::query_scalar(
+            "SELECT company_id::text FROM routines WHERE id=$1::text::uuid AND kind='one_shot'",
+        )
+        .bind(&routine)
+        .fetch_optional(&mut *ctx.tx)
+        .await?
+        .ok_or(Problem::Missing)?;
         let dto = view(&mut ctx.tx, &company, &routine, &ctx.user, &ctx.role).await?;
         ctx.tx.commit().await?;
         Ok::<_, Problem>(crate::resources::write::versioned(dto))

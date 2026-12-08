@@ -11,9 +11,9 @@
 //! - `POST /v1/routines/{routine_id}/cancel` (If-Match): the sponsor, an owner or an admin stops
 //!   an enabled routine before its occurrence fires.
 //! - `fire::pass`: leases due occurrences and decides each once under current authority.
-mod fire;
+pub(in crate::resources::routines) mod fire;
 mod read;
-mod terms;
+pub(in crate::resources::routines) mod terms;
 mod write;
 pub(crate) use fire::pass;
 
@@ -52,7 +52,11 @@ pub(crate) const GRACE_MINUTES: i64 = 10;
 /// Most routines one list returns (newest first).
 const LIST_MAX: i64 = 200;
 
-fn refused(status: StatusCode, code: &'static str, detail: &str) -> Problem {
+pub(in crate::resources::routines) fn refused(
+    status: StatusCode,
+    code: &'static str,
+    detail: &str,
+) -> Problem {
     Problem::Refused(status, code, detail.to_owned())
 }
 
@@ -102,13 +106,13 @@ const ROUTINES: &str = concat!(
   LEFT JOIN agent_runs ar ON ar.tenant_id=o.tenant_id AND ar.id=o.run_id
   LEFT JOIN admission_requests q ON q.tenant_id=o.tenant_id AND q.run_id=o.run_id
   LEFT JOIN admission_reservations s ON s.tenant_id=q.tenant_id AND s.request_id=q.id AND s.resource_kind='spend'
- WHERE r.company_id=$1::text::uuid AND ($2::text IS NULL OR r.id=$2::text::uuid)
+ WHERE r.company_id=$1::text::uuid AND r.kind='one_shot' AND ($2::text IS NULL OR r.id=$2::text::uuid)
  ORDER BY r.created_at DESC, r.id DESC LIMIT $3"
 );
 
 /// What the occurrence's latest state means to a reader: the routine's own decision, or once it
 /// fired, where its run stands in admission and execution.
-pub(super) fn disposition(
+pub(in crate::resources::routines) fn disposition(
     occurrence: &str,
     run: Option<&str>,
     admission: Option<&str>,
@@ -186,7 +190,12 @@ async fn rows(
 }
 
 /// Who may cancel: the sponsor, or an owner or admin, while the routine is enabled.
-fn may_cancel(role: &str, user: &str, sponsor: &str, authority: &str) -> bool {
+pub(in crate::resources::routines) fn may_cancel(
+    role: &str,
+    user: &str,
+    sponsor: &str,
+    authority: &str,
+) -> bool {
     authority == "enabled"
         && (matches!(role, "owner" | "admin") || (role == "member" && user == sponsor))
 }
@@ -309,7 +318,10 @@ pub(super) async fn view(
 }
 
 /// The company must be one this tenant holds (404 otherwise, for every caller).
-async fn company(tx: &mut Tx, raw: &str) -> Result<String, Problem> {
+pub(in crate::resources::routines) async fn company(
+    tx: &mut Tx,
+    raw: &str,
+) -> Result<String, Problem> {
     let company = uuid_param("companyId", raw)?;
     sqlx::query("SELECT 1 FROM companies WHERE id=$1::text::uuid")
         .bind(&company)

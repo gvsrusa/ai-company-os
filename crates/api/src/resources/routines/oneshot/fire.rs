@@ -158,6 +158,18 @@ async fn one(
     let company: String = o.try_get("company_id")?;
     let attempt: i32 = o.try_get("claim_count")?;
     let late: bool = o.try_get("late")?;
+    // ADR-0231 addendum (19b): a recurring routine's occurrence is decided with its revision's
+    // terms and the schedule cursor (same lease, same lock order).
+    let kind: String = sqlx::query_scalar("SELECT kind FROM routines WHERE id=$1::text::uuid")
+        .bind(&routine)
+        .fetch_one(&mut *ctx.tx)
+        .await?;
+    if kind == "recurring" {
+        return crate::resources::routines::recurrence::decide(
+            app, ctx, &id, occurrence, &routine, &company, attempt, late,
+        )
+        .await;
+    }
     let r = sqlx::query(
         "SELECT r.state, r.project_id::text, r.agent_id::text, r.title, r.instruction, r.sponsor_id::text,
                 r.spend_limit_micros, r.missed_trigger, r.expires_at <= clock_timestamp() AS expired,
@@ -206,7 +218,15 @@ async fn one(
         sqlx::query("SAVEPOINT routine_fire")
             .execute(&mut *ctx.tx)
             .await?;
-        let attempt_start = start(app, &mut ctx, &id, occurrence, &company, &sponsor, &r).await;
+        let work = Work {
+            project: r.try_get("project_id")?,
+            agent: r.try_get("agent_id")?,
+            title: r.try_get("title")?,
+            instruction: r.try_get("instruction")?,
+            sponsor: sponsor.clone(),
+            ready: "ready: a one-shot routine approved in advance fired",
+        };
+        let attempt_start = start(app, &mut ctx, &id, occurrence, &company, &work).await;
         match attempt_start {
             Ok(pair) => fired = Some(pair),
             Err(e) => {
@@ -349,15 +369,25 @@ async fn one(
 /// The task and its run: the approved instruction as a new task of the routine's project (no
 /// prior session or history: a fresh context), ready on the sponsor's authority, then the
 /// ordinary start (policy, employee, company pause and route rechecked there).
-async fn start(
+pub(in crate::resources::routines) struct Work {
+    pub project: String,
+    pub agent: String,
+    pub title: String,
+    pub instruction: String,
+    pub sponsor: String,
+    /// The task transition's reason (why it became ready without a person present).
+    pub ready: &'static str,
+}
+
+pub(in crate::resources::routines) async fn start(
     app: &App,
     ctx: &mut TenantScope,
     id: &RequestId,
     occurrence: &str,
     company: &str,
-    sponsor: &str,
-    r: &sqlx::postgres::PgRow,
+    w: &Work,
 ) -> Result<(String, String), Problem> {
+    let sponsor = w.sponsor.as_str();
     let task: String = sqlx::query_scalar(
         "INSERT INTO tasks (tenant_id, company_id, project_id, title, description, source, source_ref, created_by)
          VALUES ($1::text::uuid, $2::text::uuid, $3::text::uuid, $4, $5, 'routine', 'routine-occurrence:'||$6, $7::text::uuid)
@@ -365,9 +395,9 @@ async fn start(
     )
     .bind(&ctx.tenant)
     .bind(company)
-    .bind(r.try_get::<&str, _>("project_id")?)
-    .bind(r.try_get::<&str, _>("title")?)
-    .bind(r.try_get::<&str, _>("instruction")?)
+    .bind(&w.project)
+    .bind(&w.title)
+    .bind(&w.instruction)
     .bind(occurrence)
     .bind(&ctx.user)
     .fetch_one(&mut *ctx.tx)
@@ -385,14 +415,14 @@ async fn start(
         "service",
         "task.created",
         "TaskCreated",
-        json!({"projectId":r.try_get::<&str,_>("project_id")?,"title":r.try_get::<&str,_>("title")?,
+        json!({"projectId":w.project,"title":w.title,
                "source":"routine","routineOccurrenceId":occurrence}),
-        json!({"taskId":task,"projectId":r.try_get::<&str,_>("project_id")?}),
+        json!({"taskId":task,"projectId":w.project}),
     )
     .await?;
     // Ready on the sponsor's advance authority (as an authorized-in-advance run is), recorded by
     // the service principal that acted on it.
-    let reason = "ready: a one-shot routine approved in advance fired";
+    let reason = w.ready;
     sqlx::query("UPDATE tasks SET state='ready' WHERE id=$1::text::uuid AND state='proposed'")
         .bind(&task)
         .execute(&mut *ctx.tx)
@@ -428,13 +458,13 @@ async fn start(
     )
     .await?;
     readiness::task_row(&mut ctx.tx, &task, true).await?;
-    let agent: String = r.try_get("agent_id")?;
+    let agent = &w.agent;
     let dto = tasks::start_plan_task(app, ctx, id, &task, &json!({"agentId": agent}), None).await?;
     let run = dto["id"].as_str().ok_or(Problem::Internal)?.to_owned();
     Ok((task, run))
 }
 
-async fn event(
+pub(in crate::resources::routines) async fn event(
     ctx: &mut TenantScope,
     company: &str,
     routine: &str,
