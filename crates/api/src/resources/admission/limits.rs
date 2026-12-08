@@ -104,7 +104,7 @@ pub(crate) fn parse(
     }
 }
 
-fn disposition(state: &str) -> &'static str {
+pub(super) fn disposition(state: &str) -> &'static str {
     match state {
         "queued" => "queued",
         "held" => "held",
@@ -232,7 +232,7 @@ async fn view(tx: &mut Tx, company: &str, reader: &str, role: &str) -> Result<Va
 }
 
 /// Contract reason names (camelCase) for the stored snake_case reasons.
-fn reason(stored: &str) -> &'static str {
+pub(super) fn reason(stored: &str) -> &'static str {
     match stored {
         "capacity" => "capacity",
         "paused" => "paused",

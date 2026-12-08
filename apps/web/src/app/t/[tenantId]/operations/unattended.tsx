@@ -96,6 +96,12 @@ export function Unattended({ tenantId, name, l }: { tenantId: string; name: stri
                     {waiting ? ` · since ${when(r.queuedAt)}, expires ${when(r.deadlineAt)}` : ''}
                     {r.outstandingMicros ? ` · ${usd(r.outstandingMicros)} unresolved` : ''}
                   </span>
+                  <Link
+                    href={`/t/${tenantId}/operations/admission/${l.companyId}/${r.requestId}`}
+                    className="text-sm"
+                  >
+                    Request details<span className="sr-only">{`: ${r.taskTitle}`}</span>
+                  </Link>
                 </li>
               );
             })}

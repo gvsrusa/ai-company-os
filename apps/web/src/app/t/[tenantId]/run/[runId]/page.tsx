@@ -25,6 +25,7 @@ import {
 } from '@aicos/contracts';
 import { RunReviews } from './run-reviews';
 import { RunMandatePanel } from './run-mandate';
+import { RunAdmissionSection } from './run-admission';
 import { ProposeReflection } from '@/components/knowledge-quarantine';
 import type { z } from 'zod';
 import { personLabel } from '@/components/person';
@@ -526,6 +527,7 @@ export default async function RunInspector({
                   { label: 'Queued', value: when(run.createdAt) },
                 ]}
               />
+              <RunAdmissionSection tenantId={tenantId} runId={runId} />
               <Section id="usage-h" title="Limits">
                 <div className="grid gap-3 px-4 py-3">
                   <Budget name="Model steps" used={run.usage.steps} limit={run.limits.maxSteps} />
