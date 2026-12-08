@@ -119,3 +119,38 @@ Source: `docs/design/cowork/BATCH4.md` §06b; migration 0209.
    and TypeScript `generatePlanDraft`) read `auth.plan_skill_instructions()` and close the system
    message with it, which feeds the hosted and private-pool planner paths alike. Plan preview does
    not yet list the skills a draft would pin.
+
+## Addendum — drafting from selected conversation history (Cowork 06c, 2026-12-08)
+
+Source: `docs/design/cowork/BATCH6.md` §06c; migration 0234.
+
+1. **Selection is resolved server-side.** `POST /v1/cowork-sessions/{id}/skill-drafts/preview`
+   (members who direct work) takes a mode (`new` | `revise`), a skill key and 1–20 message IDs,
+   each with sorted, non-overlapping redaction ranges in UTF-16 code units. Messages are read
+   under the caller's own row security (0208/0214); another session's, another tenant's or an
+   unreadable message is the same validation issue, and an unreadable session is 404. A
+   redaction that splits a character or overruns the message is refused.
+2. **Only selected, redacted text is used.** The draft's instructions file is seeded by a
+   deterministic template with the redacted passages in conversation order (a revision appends
+   them to the installed instructions file). No model, registry or other outbound call receives
+   history. The preview returns each passage before and after redaction, the seeded files, the
+   per-file diff against the installed version and a selection digest over session, mode, key,
+   base version/digest and every message's content digest and redactions.
+3. **Author-private drafts.** `POST /v1/cowork-sessions/{id}/skill-drafts` (Idempotency-Key)
+   stores the draft only when the recomputed selection digest equals the previewed one (412
+   otherwise). `skill_chat_drafts`, `skill_chat_draft_sources` and `skill_chat_draft_revisions`
+   are visible to their author only. Sources store message references, content digests and
+   ranges, never text; excerpts are re-resolved on every read and cleared once the author can
+   no longer read the message. `GET/PATCH /v1/companies/{id}/skill-drafts/{draftId}` read and
+   edit name, description, version, required tools and the file set against the draft revision
+   (412 when stale); paths are normalized (`./` stripped) and anything the 0204 verifier refuses
+   (absolute, `..`, `\`, empty segments, case-folded duplicates) is a 400.
+4. **Submit freezes one digest; approval stays separate.** `POST …/{draftId}/submit`
+   (Idempotency-Key) binds the draft revision and candidate digest, rechecks that every source
+   message is still readable (409 otherwise) and that the installed version is still the base
+   (412: a concurrent base change requires a fresh diff), then inserts an unapproved company
+   `skill_versions` row — never pinned, even for an owner/admin — and an immutable, content-free
+   `skill_chat_draft_submissions` row (message IDs, sequences, content digests, ranges, base). The
+   submission survives the session's purge; the draft, its sources and revisions go with it.
+   Approval is the existing `…/skills/{key}/approvals` (`agent.manage`, exact digest and
+   installation revision); activation and assignment are unchanged and nothing is assigned.

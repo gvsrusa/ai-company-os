@@ -96,4 +96,5 @@ export * from './web-retrieval.js';
 export * from './mcp-intake.js';
 export * from './skill-versions.js';
 export * from './skill-intake.js';
+export * from './skill-chat-drafts.js';
 export * from './skill-registry.js';
