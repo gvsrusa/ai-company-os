@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DeckProduction } from './deck-production.js';
 import { Timestamp, Uuid } from './common.js';
 import {
   ARTIFACT_PRODUCTION_LOCATIONS,
@@ -455,5 +456,10 @@ export const ImageReaderReceiptCreate = z
   .strict();
 
 /** A production job of any format (the shared list and job routes return either). */
-export const ProductionJob = z.union([ArtifactProduction, ImageProduction, WordProduction]);
+export const ProductionJob = z.union([
+  ArtifactProduction,
+  ImageProduction,
+  WordProduction,
+  DeckProduction,
+]);
 export const ProductionJobList = z.object({ items: z.array(ProductionJob) }).strict();
