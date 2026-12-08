@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import { Timestamp, Uuid } from './common.js';
-import { ChannelBinding, ChannelCommand } from './channel-bindings.js';
+import {
+  AnyChannelBinding,
+  ChannelBindingConfirm,
+  ChannelCommand,
+  ChannelProviderPairing,
+} from './channel-bindings.js';
 
 /**
  * Cowork 20b (docs/design/cowork/BATCH5.md §20b, ADR-0232 addendum): review pairing requests,
@@ -116,22 +121,23 @@ export const ChannelPairingRequest = z
   .strict();
 export type ChannelPairingRequest = z.infer<typeof ChannelPairingRequest>;
 
-/** `POST /v1/channel-pairings/{challengeId}/approve`: the identity the person reviewed. */
-export const ChannelPairingApprove = z
-  .object({ externalUserId: TelegramId, chatId: TelegramId })
-  .strict();
+/**
+ * `POST /v1/channel-pairings/{challengeId}/approve`: the identity the person reviewed (Telegram's
+ * numeric IDs, or another provider's reviewed tuple).
+ */
+export const ChannelPairingApprove = ChannelBindingConfirm;
 export type ChannelPairingApprove = z.infer<typeof ChannelPairingApprove>;
 
 /** `POST /v1/channel-pairings/{challengeId}/reject`. */
 export const ChannelPairingReject = z.object({}).strict();
 
 export const ChannelPairingRejected = z
-  .object({ pairing: ChannelPairingRequest, replayed: z.boolean() })
+  .object({ pairing: z.union([ChannelPairingRequest, ChannelProviderPairing]), replayed: z.boolean() })
   .strict();
 export type ChannelPairingRejected = z.infer<typeof ChannelPairingRejected>;
 
 /** Approving answers the binding (201 when made, 200 when an approval is repeated). */
-export const ChannelPairingApproved = ChannelBinding;
+export const ChannelPairingApproved = AnyChannelBinding;
 
 export const ChannelReturnFileKind = z.enum(['document', 'image']);
 export const ChannelReturnMime = z.enum([

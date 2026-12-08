@@ -471,10 +471,11 @@ import {
   RunBrowserSessions,
 } from './browser-sessions.js';
 import {
+  AnyChannelBinding,
+  ChannelBindingConfirm,
   ChannelBindingDisconnect,
   ChannelBindingDisconnected,
-  ChannelChallenge,
-  ChannelChallengeConfirm,
+  ChannelChallengeView,
   ChannelChallengeCreate,
   ChannelChallengeCreated,
   ChannelDeliveryList,
@@ -484,7 +485,6 @@ import {
   ChannelHandoffCreate,
   ChannelHandoffRedeem,
   ChannelHandoffRedeemed,
-  ChannelBinding,
   TelegramBotConfigure,
   TelegramChannelSetup,
   TelegramWebhookAck,
@@ -2336,7 +2336,10 @@ function channelBindingPaths() {
       get: op({
         requestParams: { path: challenge, header: tenantHeader },
         responses: {
-          '200': { description: 'Your challenge', ...json(ChannelChallenge) },
+          '200': {
+            description: 'Your challenge (Telegram) or your pairing review (other providers)',
+            ...json(ChannelChallengeView),
+          },
           ...errors,
         },
       }),
@@ -2344,9 +2347,9 @@ function channelBindingPaths() {
     '/v1/channel-challenges/{challengeId}/confirm': {
       post: op({
         requestParams: { path: challenge, header: tenantHeader },
-        requestBody: json(ChannelChallengeConfirm),
+        requestBody: json(ChannelBindingConfirm),
         responses: {
-          '201': { description: 'Bound', ...json(ChannelBinding) },
+          '201': { description: 'Bound', ...json(AnyChannelBinding) },
           ...errors,
           '409': problem(
             'Not claimed, expired or used (`channel_challenge_closed`), another chat (`channel_identity_mismatch`) or already bound (`channel_binding_exists`)',

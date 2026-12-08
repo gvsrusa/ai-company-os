@@ -159,7 +159,10 @@ async fn membership_version(tx: &mut Tx) -> Result<Option<i32>, Problem> {
 const BINDINGS: &str = concat!(
     r#"SELECT b.id::text, b.company_id::text, b.project_id::text, p.name AS project_name,
        b.user_id::text, (SELECT d.display_name FROM auth.tenant_members() d WHERE d.user_id=b.user_id) AS person_name,
-       b.external_user_id, b.chat_id, b.external_display, b.commands, b.status, b.revision, "#,
+       b.external_user_id, b.chat_id, b.external_display, b.commands, b.status, b.revision,
+       b.provider, b.account_id::text AS account_id, b.actor_ref_id::text AS actor_ref,
+       b.conversation_ref_id::text AS conversation_ref, xa.external_id AS actor_external,
+       xc.external_id AS conversation_external, "#,
     iso!("b.created_at"),
     " AS created_at, ",
     iso!("b.disconnected_at"),
@@ -170,6 +173,8 @@ const BINDINGS: &str = concat!(
        coalesce(n.fenced,0) AS fenced, coalesce(n.in_flight,0) AS in_flight
   FROM channel_bindings b
   LEFT JOIN projects p ON p.tenant_id=b.tenant_id AND p.id=b.project_id
+  LEFT JOIN channel_external_ids xa ON xa.tenant_id=b.tenant_id AND xa.id=b.actor_ref_id
+  LEFT JOIN channel_external_ids xc ON xc.tenant_id=b.tenant_id AND xc.id=b.conversation_ref_id
   LEFT JOIN LATERAL (
     SELECT count(*) FILTER (WHERE a.state='delivered') AS delivered,
            count(*) FILTER (WHERE a.state IN ('queued','sending')) AS pending,
@@ -179,20 +184,50 @@ const BINDINGS: &str = concat!(
            count(*) FILTER (WHERE a.in_flight_at_disconnect) AS in_flight
       FROM channel_outbound_attempts a WHERE a.tenant_id=b.tenant_id AND a.binding_id=b.id) n ON true
  WHERE ($1::text IS NULL OR b.company_id=$1::text::uuid) AND ($2::text IS NULL OR b.id=$2::text::uuid)
+   AND ($3::text IS NULL OR b.provider=$3) AND ($4::text IS NULL OR b.account_id=$4::text::uuid)
  ORDER BY (b.status='active') DESC, b.created_at DESC, b.id
  LIMIT 100"#
 );
 
-/// Bindings the caller may see (their own; owners and admins: the company's), as DTOs.
+/// Which bindings a listing reads.
+#[derive(Default, Clone, Copy)]
+pub(in crate::resources::channels) struct Filter<'a> {
+    pub company: Option<&'a str>,
+    pub id: Option<&'a str>,
+    pub provider: Option<&'a str>,
+    pub account: Option<&'a str>,
+}
+
+/// Bindings the caller may see (their own; owners and admins: the company's), as DTOs: a Telegram
+/// binding keeps its numeric shape, any other provider's names its account and opaque identity.
 pub(in crate::resources::channels) async fn bindings(
     tx: &mut Tx,
     role: &str,
     company: Option<&str>,
     id: Option<&str>,
 ) -> Result<Vec<Value>, Problem> {
+    bindings_where(
+        tx,
+        role,
+        Filter {
+            company,
+            id,
+            ..Filter::default()
+        },
+    )
+    .await
+}
+
+pub(in crate::resources::channels) async fn bindings_where(
+    tx: &mut Tx,
+    role: &str,
+    f: Filter<'_>,
+) -> Result<Vec<Value>, Problem> {
     let rows = sqlx::query(BINDINGS)
-        .bind(company)
-        .bind(id)
+        .bind(f.company)
+        .bind(f.id)
+        .bind(f.provider)
+        .bind(f.account)
         .fetch_all(&mut **tx)
         .await?;
     rows.iter()
@@ -200,18 +235,14 @@ pub(in crate::resources::channels) async fn bindings(
             let mine: bool = r.try_get("mine")?;
             let active = r.try_get::<&str, _>("status")? == "active";
             let n = |k: &str| -> Result<i64, Problem> { Ok(r.try_get::<i64, _>(k)?) };
-            Ok(json!({
+            let provider: &str = r.try_get("provider")?;
+            let mut dto = json!({
                 "id": r.try_get::<&str,_>("id")?,
-                "provider": "telegram",
+                "provider": provider,
                 "companyId": r.try_get::<&str,_>("company_id")?,
                 "projectId": r.try_get::<&str,_>("project_id")?,
                 "projectName": r.try_get::<Option<&str>,_>("project_name")?,
                 "person": {"id": r.try_get::<&str,_>("user_id")?, "displayName": r.try_get::<Option<&str>,_>("person_name")?},
-                "external": {
-                    "userId": r.try_get::<i64,_>("external_user_id")?,
-                    "chatId": r.try_get::<i64,_>("chat_id")?,
-                    "display": r.try_get::<Option<&str>,_>("external_display")?,
-                },
                 "commands": r.try_get::<Vec<String>,_>("commands")?,
                 "status": r.try_get::<&str,_>("status")?,
                 "revision": r.try_get::<i32,_>("revision")?,
@@ -225,7 +256,24 @@ pub(in crate::resources::channels) async fn bindings(
                     "isPerson": mine,
                     "canDisconnect": active && (mine || manager(role)) && aicos_authz::can(role, "task.write"),
                 },
-            }))
+            });
+            dto["external"] = if provider == "telegram" {
+                json!({
+                    "userId": r.try_get::<i64,_>("external_user_id")?,
+                    "chatId": r.try_get::<i64,_>("chat_id")?,
+                    "display": r.try_get::<Option<&str>,_>("external_display")?,
+                })
+            } else {
+                dto["accountId"] = json!(r.try_get::<&str, _>("account_id")?);
+                json!({
+                    "actorRef": r.try_get::<&str,_>("actor_ref")?,
+                    "conversationRef": r.try_get::<&str,_>("conversation_ref")?,
+                    "actorId": r.try_get::<Option<&str>,_>("actor_external")?,
+                    "conversationId": r.try_get::<Option<&str>,_>("conversation_external")?,
+                    "display": r.try_get::<Option<&str>,_>("external_display")?,
+                })
+            };
+            Ok(dto)
         })
         .collect()
 }

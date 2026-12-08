@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ChannelAdapterChallengeCreated } from '@aicos/contracts';
 import {
-  PROPOSED_RESOLVER,
   REFS,
   adapterWorld,
   slackHeaders,
@@ -110,19 +109,39 @@ describe('Cowork 21 tenant and role isolation', () => {
     expect(ingress.body.code).toBe('channel_provider_not_permitted');
   });
 
-  it('refuses ingress while the endpoint resolver is not installed', async () => {
-    const path = (await w.overview(w.alice, 'slack')).account!.ingressPath!;
-    const raw = JSON.stringify({ type: 'url_verification', challenge: 'c' });
-    const r = await w.api.anon.post(path, raw, slackHeaders(raw)).expect(409);
-    expect(r.body.code).toBe('channel_adapter_unavailable');
-    expect((await w.overview(w.alice, 'slack')).adapter.ingressAvailable).toBe(false);
+  it('resolves ingress through the migrated resolver only (no test-time installation)', async () => {
+    const [fn] = await w.q<{
+      owner: string;
+      secdef: boolean;
+      volatile: string;
+      config: string[];
+      public_exec: boolean;
+      runtime_exec: boolean;
+      worker_exec: boolean;
+    }>(
+      `SELECT pg_get_userbyid(p.proowner) AS owner, p.prosecdef AS secdef, p.provolatile AS volatile,
+              p.proconfig AS config,
+              has_function_privilege('public', p.oid, 'EXECUTE') AS public_exec,
+              has_function_privilege('app_runtime', p.oid, 'EXECUTE') AS runtime_exec,
+              has_function_privilege('aicos_worker', p.oid, 'EXECUTE') AS worker_exec
+         FROM pg_proc p WHERE p.oid = 'auth.channel_account_endpoint_target(text,uuid)'::regprocedure`,
+    );
+    expect(fn).toEqual({
+      owner: 'aicos_owner',
+      secdef: true,
+      volatile: 's',
+      config: ['search_path=pg_catalog, pg_temp'],
+      public_exec: false,
+      runtime_exec: true,
+      worker_exec: false,
+    });
+    expect((await w.overview(w.alice, 'slack')).adapter.ingressAvailable).toBe(true);
   });
 });
 
-describe('Cowork 21 inbound authentication (proposed resolver installed)', () => {
+describe('Cowork 21 inbound authentication (0244 endpoint resolver)', () => {
   let path = '';
   beforeAll(async () => {
-    await w.db.su.query(PROPOSED_RESOLVER);
     path = (await w.overview(w.alice, 'slack')).account!.ingressPath!;
   });
 

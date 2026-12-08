@@ -6,7 +6,7 @@
 //! and verify its identity with `getMe` through the adapter. While the adapter is not qualified
 //! the bot is saved `unverified` (`adapter_not_qualified`) and nothing reaches Telegram.
 use super::{
-    bindings, challenge_dto, input, manager, scope, telegram, uuid_param,
+    Filter, bindings_where, challenge_dto, input, manager, scope, telegram, uuid_param,
 };
 use crate::{
     App,
@@ -84,7 +84,7 @@ pub(super) async fn view(
     let challenge = sqlx::query(concat!(
         challenge_sql!(),
         " WHERE c.company_id=$1::text::uuid AND c.user_id=auth.current_user_id()
-            AND c.state IN ('pending','claimed') AND c.expires_at > now()
+            AND c.provider='telegram' AND c.state IN ('pending','claimed') AND c.expires_at > now()
           ORDER BY c.created_at DESC LIMIT 1"
     ))
     .bind(company)
@@ -93,7 +93,17 @@ pub(super) async fn view(
     .as_ref()
     .map(challenge_dto)
     .transpose()?;
-    let list = bindings(&mut ctx.tx, &ctx.role, Some(company), None).await?;
+    // Telegram's page lists Telegram bindings; other providers list theirs on their own page.
+    let list = bindings_where(
+        &mut ctx.tx,
+        &ctx.role,
+        Filter {
+            company: Some(company),
+            provider: Some("telegram"),
+            ..Filter::default()
+        },
+    )
+    .await?;
     let can_bind = aicos_authz::can(&ctx.role, "task.write");
     Ok(json!({
         "companyId": company,

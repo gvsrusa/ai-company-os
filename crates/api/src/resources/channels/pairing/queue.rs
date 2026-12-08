@@ -4,15 +4,24 @@
 //! operation, pairing requests (pending, awaiting approval, expired, rejected, approved) and file
 //! requests, as the caller may see them: a person sees their own; owners and admins the company's.
 //!
+//! The queue lists Telegram requests; other providers' requests are reviewed on their adapter page
+//! (`adapters::pairing`).
+//!
 //! `POST /v1/channel-pairings/{challenge}/approve`: the person who started the pairing confirms the
-//! exact Telegram user and chat that claimed it (Cowork 20's same-person confirmation). Repeating
-//! an approval that already bound that identity answers the binding again (a lost response), and
-//! nothing is sent twice. `POST …/reject`: its person or an owner/admin closes an open request.
+//! exact identity that claimed it (Cowork 20's same-person confirmation): Telegram's user and
+//! chat, or another provider's reviewed account, version, opaque actor and conversation, project,
+//! commands and expiry. It shares `bindings::challenge::bind_reviewed` with the confirm route.
+//! Repeating an approval that already bound that identity answers the binding again (a lost
+//! response): no second binding, receipt, message or reactivation. `POST …/reject`: its person or
+//! an owner/admin closes an open request of any provider.
 use super::{TenantScope, coded, input, manager, probe, returns, scope, uuid_param};
 use crate::{
     App,
     http::{Entity, Problem, RequestId},
-    resources::{channels::bindings, ensure_company},
+    resources::{
+        channels::{adapters::pairing as provider_pairing, bindings},
+        ensure_company,
+    },
 };
 use axum::{
     extract::{Extension, Path, Request, State},
@@ -72,7 +81,7 @@ async fn view(app: &App, ctx: &mut TenantScope, company: &str) -> Result<Value, 
     let returns = returns::list(ctx, company).await?;
     let own: Option<String> = sqlx::query_scalar(
         "SELECT b.id::text FROM channel_bindings b WHERE b.company_id=$1::text::uuid
-            AND b.user_id=auth.current_user_id() AND b.status='active'",
+            AND b.provider='telegram' AND b.user_id=auth.current_user_id() AND b.status='active'",
     )
     .bind(company)
     .fetch_optional(&mut *ctx.tx)
@@ -121,7 +130,8 @@ const PAIRINGS: &str = concat!(
            d.binding_revision
       FROM channel_pairing_decisions d WHERE d.tenant_id=c.tenant_id AND d.challenge_id=c.id
      ORDER BY d.decided_at DESC, d.id DESC LIMIT 1) dec ON true
- WHERE c.company_id=$1::text::uuid AND ($2::text IS NULL OR c.id=$2::text::uuid)
+ WHERE c.company_id=$1::text::uuid AND c.provider='telegram'
+   AND ($2::text IS NULL OR c.id=$2::text::uuid)
    AND c.state <> 'superseded' AND c.created_at > now() - interval '30 days'
  ORDER BY (c.state IN ('pending','claimed') AND c.expires_at > now()) DESC, c.created_at DESC, c.id
  LIMIT 50"#
@@ -207,45 +217,8 @@ pub(super) async fn approve(
 }
 
 async fn approve_inner(app: &App, challenge: String, req: Request) -> Result<Response, Problem> {
-    let mut ctx = scope(app, req.headers(), None, "task.write").await?;
-    let key = uuid_param("challengeId", &challenge)?;
-    let (user, chat, exact) = {
-        let body = input::object(&req)?;
-        (
-            body.get("externalUserId").and_then(Value::as_i64),
-            body.get("chatId").and_then(Value::as_i64),
-            body.len() == 2,
-        )
-    };
     // A repeated approval of the identity this person already bound answers that binding again.
-    let replay: Option<String> = match (user, chat) {
-        (Some(user), Some(chat)) => {
-            sqlx::query_scalar(
-                "SELECT b.id::text FROM channel_binding_challenges c
-               JOIN channel_bindings b ON b.tenant_id=c.tenant_id AND b.challenge_id=c.id
-              WHERE c.id=$1::text::uuid AND c.user_id=auth.current_user_id() AND c.state='confirmed'
-                AND b.external_user_id=$2 AND b.chat_id=$3",
-            )
-            .bind(&key)
-            .bind(user)
-            .bind(chat)
-            .fetch_optional(&mut *ctx.tx)
-            .await?
-        }
-        _ => None,
-    };
-    if let Some(binding) = replay
-        && exact
-    {
-        let dto = bindings::bindings(&mut ctx.tx, &ctx.role, None, Some(&binding))
-            .await?
-            .pop()
-            .ok_or(Problem::Internal)?;
-        ctx.tx.commit().await?;
-        return Ok(Entity(dto).into_response());
-    }
-    drop(ctx);
-    bindings::challenge::confirm_inner(app, challenge, req).await
+    bindings::challenge::bind_reviewed(app, challenge, req, true).await
 }
 
 pub(super) async fn reject(
@@ -264,8 +237,8 @@ pub(super) async fn reject(
             return Err(input::invalid(errors));
         }
         // RLS: the person's own request, or any of the company's for an owner or admin.
-        let (company, state): (String, String) = sqlx::query_as(
-            "SELECT company_id::text, state FROM channel_binding_challenges
+        let (company, state, provider): (String, String, String) = sqlx::query_as(
+            "SELECT company_id::text, state, provider FROM channel_binding_challenges
               WHERE id=$1::text::uuid FOR UPDATE",
         )
         .bind(&challenge)
@@ -291,10 +264,14 @@ pub(super) async fn reject(
                 ));
             }
         };
-        let pairing = pairings(&mut ctx, &company, Some(&challenge))
-            .await?
-            .pop()
-            .ok_or(Problem::Missing)?;
+        let pairing = if provider == "telegram" {
+            pairings(&mut ctx, &company, Some(&challenge)).await?
+        } else {
+            provider_pairing::pairings(&mut ctx.tx, &ctx.role, &company, None, Some(&challenge))
+                .await?
+        }
+        .pop()
+        .ok_or(Problem::Missing)?;
         ctx.tx.commit().await?;
         Ok::<_, Problem>(Entity(json!({"pairing": pairing, "replayed": replayed})).into_response())
     }

@@ -282,6 +282,12 @@ export default async function Channels({
       <Section id="handoff" title="Continue on another device">
         <HandoffPanel tenantId={tenantId} companyId={companyId} />
       </Section>
+
+      <p className="text-muted-foreground text-sm">
+        <Link href={`${here}/adapters`}>
+          Other channel providers: Slack, Discord, WeCom, Lark and DingTalk
+        </Link>
+      </p>
     </>
   );
 }

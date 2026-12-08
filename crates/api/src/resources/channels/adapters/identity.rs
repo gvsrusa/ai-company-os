@@ -4,10 +4,13 @@
 //! Every query runs inside a tenant-scoped transaction (`scope` or `service_scope`); RLS decides
 //! what is visible.
 //!
-//! One piece is not in 0235: resolving an ingress endpoint to its tenant before any tenant
-//! context exists (Telegram has `auth.telegram_endpoint_target`). [`endpoint_target`] calls
-//! `auth.channel_account_endpoint_target(text, uuid)` only when that function is installed, and
-//! otherwise resolves nothing, so the ingress refuses.
+//! Resolving an ingress endpoint to its tenant before any tenant context exists uses
+//! `auth.channel_account_endpoint_target(text, uuid)` (migration 0244, ADR-0241 amendment): the
+//! exact non-Telegram provider and account, credential references only.
+//!
+//! Changes to an account's credentials or verified identity and the approval of a claim on that
+//! account are serialized by [`lock_account`], so an approval always compares the reviewed
+//! account version with the one it commits under.
 use super::Provider;
 use crate::http::Problem;
 use crate::resources::Tx;
@@ -71,6 +74,18 @@ pub(in crate::resources::channels) async fn account(
         .transpose()
 }
 
+/// Serialize credential and identity changes of one account with approvals of its claims.
+pub(in crate::resources::channels) async fn lock_account(
+    tx: &mut Tx,
+    account: &str,
+) -> Result<(), Problem> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('channel_account:' || $1, 0))")
+        .bind(account)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 /// Create the account (`None` current version) or replace its references. New references
 /// always leave the account unverified until a credential check passes again.
 pub(in crate::resources::channels) async fn save_refs(
@@ -96,6 +111,7 @@ pub(in crate::resources::channels) async fn save_refs(
             .execute(&mut **tx)
             .await,
             Some(a) => {
+                lock_account(tx, &a.id).await?;
                 sqlx::query(
                     "UPDATE channel_accounts SET credential_refs=$2::jsonb, status='unverified',
                     version=version+1, updated_at=now()
@@ -123,6 +139,7 @@ pub(in crate::resources::channels) async fn mark_verified(
     external: &str,
     display: Option<&str>,
 ) -> Result<(), Problem> {
+    lock_account(tx, account).await?;
     sqlx::query(
         "UPDATE channel_accounts SET status='verified', external_account_id=$2, display_name=$3,
             version=version+1, updated_at=now()
@@ -141,6 +158,7 @@ pub(in crate::resources::channels) async fn mark_unverified(
     tx: &mut Tx,
     account: &str,
 ) -> Result<(), Problem> {
+    lock_account(tx, account).await?;
     sqlx::query(
         "UPDATE channel_accounts SET status='unverified', version=version+1, updated_at=now()
           WHERE id=$1::text::uuid AND status='verified'",
@@ -190,25 +208,11 @@ pub(in crate::resources::channels) struct Target {
     pub verified: bool,
 }
 
-/// Whether the endpoint resolver this slice needs is installed (see the module note).
-pub(in crate::resources::channels) async fn resolver_installed(
-    tx: &mut Tx,
-) -> Result<bool, Problem> {
-    Ok(sqlx::query_scalar(
-        "SELECT to_regprocedure('auth.channel_account_endpoint_target(text,uuid)') IS NOT NULL",
-    )
-    .fetch_one(&mut **tx)
-    .await?)
-}
-
 pub(in crate::resources::channels) async fn endpoint_target(
     tx: &mut Tx,
     provider: Provider,
     endpoint: &str,
 ) -> Result<Option<Target>, Problem> {
-    if !resolver_installed(tx).await? {
-        return Ok(None);
-    }
     let row = sqlx::query(
         "SELECT tenant_id::text, company_id::text, account_id::text, external_account_id,
                 credential_refs::text AS refs, status

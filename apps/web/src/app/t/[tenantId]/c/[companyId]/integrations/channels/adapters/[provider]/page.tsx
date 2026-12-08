@@ -6,6 +6,7 @@ import {
   ChannelAdapterOverview,
   ChannelAdapterProvider,
   Company,
+  ProjectPage,
 } from '@aicos/contracts';
 import { when } from '@/components/chrome';
 import { Mono, Section, StatusBadge } from '@/components/bits';
@@ -14,6 +15,7 @@ import { ActionForm } from '@/components/action-form';
 import { api } from '@/server/api';
 import { must } from '@/server/data';
 import { credentialCheckAction, saveAccountAction } from '../actions';
+import { PairingSection } from './pairing';
 import {
   OPERATION_LABEL,
   PROVIDER_LABEL,
@@ -30,8 +32,9 @@ const REF = '^(vault|env):[A-Za-z0-9_.\\-]{1,128}$';
 
 /**
  * Cowork 21: one provider's account (credential references and identity), its credential check,
- * and one qualification record per operation. A stand-in check never qualifies anything, and no
- * operation is enabled for live use.
+ * pairing requests and connected conversations (slice 21 follow-up), and one qualification record
+ * per operation. A stand-in check never qualifies anything, and no operation is enabled for live
+ * use.
  */
 export default async function ChannelAdapter({
   params,
@@ -44,9 +47,10 @@ export default async function ChannelAdapter({
   const p = parsed.data;
   const t = { tenantId };
   const c = encodeURIComponent(companyId);
-  const [company, overview] = await Promise.all([
+  const [company, overview, projects] = await Promise.all([
     api(Company, `/v1/companies/${c}`, t).then(must),
     api(ChannelAdapterOverview, `/v1/companies/${c}/channels/${p}`, t),
+    api(ProjectPage, `/v1/companies/${c}/projects?limit=100`, t),
   ]);
   const head = (
     <SectionTitle
@@ -182,6 +186,16 @@ export default async function ChannelAdapter({
           </>
         )}
       </Section>
+
+      {p !== 'wechat' && (
+        <PairingSection
+          ids={{ tenantId, companyId, provider: p }}
+          o={o}
+          projects={(projects.ok ? projects.data.items : [])
+            .filter((x) => x.status !== 'archived')
+            .map((x) => ({ value: x.id, label: x.name }))}
+        />
+      )}
 
       <Section id="qualification" title="Qualification" count={o.qualification.length}>
         <p className="text-muted-foreground m-0 py-1 text-sm">
