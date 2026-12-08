@@ -14,6 +14,7 @@ import { ArtifactWorkbenchPanel } from '@/components/artifact-workbench';
 import { ArtifactProductionPanel } from '@/components/artifact-production';
 import { ImageProductionPanel } from '@/components/production/image/image-production-panel';
 import { ConversionPanel } from '@/components/production/conversion/conversion-panel';
+import { WordProductionPanel } from '@/components/production/word/word-production';
 import { api } from '@/server/api';
 
 type Projection = z.infer<typeof CriterionEvidence>;
@@ -303,11 +304,27 @@ export async function CriterionEvidenceReader({
                   choices={choices.map((e) => ({ id: e.id, label: choiceLabel(e) }))}
                 />
               )}
+            {/* Cowork 23c: a Word document or form produced from text (Markdown) evidence. */}
+            {p.evidence &&
+              address.kind === 'live' &&
+              (p.source.kind === 'artifact' || p.source.kind === 'run_file') &&
+              p.preview.disposition === 'text' && (
+                <WordProductionPanel
+                  tenantId={tenantId}
+                  taskId={taskId}
+                  position={position}
+                  criterion={criterion}
+                  taskVersion={address.taskVersion}
+                  evidenceId={p.evidence.evidenceId}
+                  text={p.preview.text ?? ''}
+                />
+              )}
             {/* Cowork 23e: Markdown (text) or PDF evidence converted by a qualified profile. */}
             {p.evidence &&
               address.kind === 'live' &&
               (p.source.kind === 'artifact' || p.source.kind === 'run_file') &&
-              (p.preview.disposition === 'text' || p.preview.observedMime === 'application/pdf') && (
+              (p.preview.disposition === 'text' ||
+                p.preview.observedMime === 'application/pdf') && (
                 <ConversionPanel
                   tenantId={tenantId}
                   taskId={taskId}
@@ -315,7 +332,9 @@ export async function CriterionEvidenceReader({
                   criterion={criterion}
                   taskVersion={address.taskVersion}
                   evidenceId={p.evidence.evidenceId}
-                  sourceMime={p.preview.disposition === 'text' ? 'text/markdown' : 'application/pdf'}
+                  sourceMime={
+                    p.preview.disposition === 'text' ? 'text/markdown' : 'application/pdf'
+                  }
                 />
               )}
           </>
