@@ -12,6 +12,7 @@ import { ArtifactDerivativePanel } from '@/components/artifact-derivative';
 import { ArtifactEditor } from '@/components/artifact-editor';
 import { ArtifactWorkbenchPanel } from '@/components/artifact-workbench';
 import { ArtifactProductionPanel } from '@/components/artifact-production';
+import { WordProductionPanel } from '@/components/production/word/word-production';
 import { api } from '@/server/api';
 
 type Projection = z.infer<typeof CriterionEvidence>;
@@ -284,6 +285,21 @@ export async function CriterionEvidenceReader({
                     .map((h) => h.trim())
                     .filter(Boolean)
                     .slice(0, 30)}
+                />
+              )}
+            {/* Cowork 23c: a Word document or form produced from text (Markdown) evidence. */}
+            {p.evidence &&
+              address.kind === 'live' &&
+              (p.source.kind === 'artifact' || p.source.kind === 'run_file') &&
+              p.preview.disposition === 'text' && (
+                <WordProductionPanel
+                  tenantId={tenantId}
+                  taskId={taskId}
+                  position={position}
+                  criterion={criterion}
+                  taskVersion={address.taskVersion}
+                  evidenceId={p.evidence.evidenceId}
+                  text={p.preview.text ?? ''}
                 />
               )}
           </>

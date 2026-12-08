@@ -1,0 +1,10 @@
+Notes before the first heading are not addressable.
+
+# Background
+Northwind supplies   office furniture
+  to three regional sites.
+
+Deliveries are monthly; invoices are due in 30 days.
+
+## Risks #
+Single supplier for chairs.

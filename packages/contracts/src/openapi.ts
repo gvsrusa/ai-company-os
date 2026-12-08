@@ -99,6 +99,13 @@ import {
   ArtifactProductionRequest,
 } from './artifact-production.js';
 import {
+  WordProduction,
+  WordProductionConfirm,
+  WordProductionPreview,
+  WordProductionRequest,
+  WordReaderReceiptCreate,
+} from './word-production.js';
+import {
   ArtifactEditCompareQuery,
   ArtifactEditComparison,
   ArtifactEditContent,
@@ -7045,7 +7052,11 @@ export function buildOpenApi(): OpenApiDocument {
         }),
       },
       '/v1/tasks/{taskId}/artifact-productions/preview': {
-        post: tenantPost({ taskId: Uuid }, ArtifactProductionRequest, ArtifactProductionPreview),
+        post: tenantPost(
+          { taskId: Uuid },
+          z.union([ArtifactProductionRequest, WordProductionRequest]),
+          z.union([ArtifactProductionPreview, WordProductionPreview]),
+        ),
       },
       '/v1/tasks/{taskId}/artifact-productions': {
         get: tenantGet({ taskId: Uuid }, ArtifactProductionList),
@@ -7054,12 +7065,21 @@ export function buildOpenApi(): OpenApiDocument {
             path: z.object({ taskId: Uuid }),
             header: tenantHeader.extend({ 'idempotency-key': z.string().min(8).max(128) }),
           },
-          requestBody: { content: { 'application/json': { schema: ArtifactProductionConfirm } } },
+          requestBody: {
+            content: {
+              'application/json': {
+                schema: z.union([ArtifactProductionConfirm, WordProductionConfirm]),
+              },
+            },
+          },
           responses: {
-            '200': { description: 'Replayed (no-store)', ...json(ArtifactProduction) },
+            '200': {
+              description: 'Replayed (no-store)',
+              ...json(z.union([ArtifactProduction, WordProduction])),
+            },
             '201': {
               description: 'Confirmed; first attempt run (no-store)',
-              ...json(ArtifactProduction),
+              ...json(z.union([ArtifactProduction, WordProduction])),
             },
             ...errors,
             '409': problem('Unavailable, unqualified route or closed task'),
@@ -7069,15 +7089,26 @@ export function buildOpenApi(): OpenApiDocument {
         }),
       },
       '/v1/tasks/{taskId}/artifact-productions/{jobId}': {
-        get: tenantGet({ taskId: Uuid, jobId: Uuid }, ArtifactProduction),
+        get: tenantGet(
+          { taskId: Uuid, jobId: Uuid },
+          z.union([ArtifactProduction, WordProduction]),
+        ),
       },
       '/v1/tasks/{taskId}/artifact-productions/{jobId}/attempts': {
-        post: tenantPost({ taskId: Uuid, jobId: Uuid }, null, ArtifactProduction),
+        post: tenantPost(
+          { taskId: Uuid, jobId: Uuid },
+          null,
+          z.union([ArtifactProduction, WordProduction]),
+        ),
       },
       '/v1/tasks/{taskId}/artifact-productions/{jobId}/outputs/{role}': {
         get: op({
           requestParams: {
-            path: z.object({ taskId: Uuid, jobId: Uuid, role: z.enum(['workbook', 'csv']) }),
+            path: z.object({
+              taskId: Uuid,
+              jobId: Uuid,
+              role: z.enum(['workbook', 'csv', 'document', 'form']),
+            }),
             header: tenantHeader,
           },
           responses: {
@@ -7088,6 +7119,9 @@ export function buildOpenApi(): OpenApiDocument {
                   schema: { type: 'string', format: 'binary' },
                 },
                 'text/csv': { schema: { type: 'string' } },
+                'application/vnd.openxmlformats-officedocument.wordprocessingml.document': {
+                  schema: { type: 'string', format: 'binary' },
+                },
               },
             },
             ...errors,
@@ -7097,8 +7131,8 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/tasks/{taskId}/artifact-productions/{jobId}/reader-receipts': {
         post: tenantPost(
           { taskId: Uuid, jobId: Uuid },
-          ArtifactProductionReaderReceiptCreate,
-          ArtifactProduction,
+          z.union([ArtifactProductionReaderReceiptCreate, WordReaderReceiptCreate]),
+          z.union([ArtifactProduction, WordProduction]),
           '201',
         ),
       },

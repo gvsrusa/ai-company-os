@@ -147,7 +147,11 @@ export async function ArtifactProductionPanel({
         .filter((a) => a.status === 'active' && !a.workerPoolId)
         .map((a) => ({ id: a.id, name: a.name }))
     : [];
-  const jobs = list.ok ? list.data.items.filter((j) => j.criterion.position === position) : [];
+  const jobs = list.ok
+    ? list.data.items.filter(
+        (j): j is Job => j.format === 'xlsx' && j.criterion.position === position,
+      )
+    : [];
   return (
     <section aria-labelledby="produce-spreadsheet-h" className="mt-4">
       <h4 id="produce-spreadsheet-h" className="m-0 text-sm font-medium">

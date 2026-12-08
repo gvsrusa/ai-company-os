@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { Timestamp, Uuid } from './common.js';
 import { ArtifactSourceRevision } from './artifact-derivatives.js';
+import { WordProduction } from './word-production.js';
 
 /**
  * Cowork 23a (ADR-0238): the shared, format-neutral artifact-production job, and its spreadsheet
@@ -145,7 +146,10 @@ export const ArtifactProductionRequest = z
       .min(1)
       .max(4),
     agentId: Uuid,
-    skillKey: z.string().regex(/^[a-z][a-z0-9-]{1,62}$/).nullable(),
+    skillKey: z
+      .string()
+      .regex(/^[a-z][a-z0-9-]{1,62}$/)
+      .nullable(),
     location: z.enum(ARTIFACT_PRODUCTION_LOCATIONS),
     limits: ArtifactProductionLimits.partial().strict().nullable(),
     spreadsheet: SpreadsheetSpec,
@@ -348,7 +352,10 @@ export const ArtifactProduction = z
   })
   .strict();
 
-export const ArtifactProductionList = z.object({ items: z.array(ArtifactProduction) }).strict();
+/** Jobs of every lane; `format` tells them apart (23c adds `docx`). */
+export const ArtifactProductionList = z
+  .object({ items: z.array(z.union([ArtifactProduction, WordProduction])) })
+  .strict();
 
 /** Body of POST …/reader-receipts: what an independent reader showed. */
 export const ArtifactProductionReaderReceiptCreate = z
