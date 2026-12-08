@@ -13,6 +13,7 @@ import { ArtifactEditor } from '@/components/artifact-editor';
 import { ArtifactWorkbenchPanel } from '@/components/artifact-workbench';
 import { ArtifactProductionPanel } from '@/components/artifact-production';
 import { ImageProductionPanel } from '@/components/production/image/image-production-panel';
+import { ConversionPanel } from '@/components/production/conversion/conversion-panel';
 import { WordProductionPanel } from '@/components/production/word/word-production';
 import { DeckProductionPanel } from '@/components/production/decks/deck-production-panel';
 import { api } from '@/server/api';
@@ -332,6 +333,24 @@ export async function CriterionEvidenceReader({
                   taskVersion={address.taskVersion}
                   evidenceId={p.evidence.evidenceId}
                   image={p.preview.disposition === 'png'}
+                />
+              )}
+            {/* Cowork 23e: Markdown (text) or PDF evidence converted by a qualified profile. */}
+            {p.evidence &&
+              address.kind === 'live' &&
+              (p.source.kind === 'artifact' || p.source.kind === 'run_file') &&
+              (p.preview.disposition === 'text' ||
+                p.preview.observedMime === 'application/pdf') && (
+                <ConversionPanel
+                  tenantId={tenantId}
+                  taskId={taskId}
+                  position={position}
+                  criterion={criterion}
+                  taskVersion={address.taskVersion}
+                  evidenceId={p.evidence.evidenceId}
+                  sourceMime={
+                    p.preview.disposition === 'text' ? 'text/markdown' : 'application/pdf'
+                  }
                 />
               )}
           </>

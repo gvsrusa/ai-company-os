@@ -21,7 +21,7 @@ pub(super) struct Leased {
     pub(super) owner: String,
     pub(super) spec_json: String,
     pub(super) limits: String,
-    source: Vec<u8>,
+    pub(super) source: Vec<u8>,
 }
 
 /// Run the next attempt of `job` if it is waiting for a worker; false when it is not.
@@ -33,6 +33,9 @@ pub(super) async fn attempt(app: &App, headers: &HeaderMap, task: &str, job: &st
     let Some(l) = lease(app, headers, task, job).await? else {
         return Ok(false);
     };
+    if let Some(spec) = super::conversion::stored_spec(&l.spec_json) {
+        return super::conversion::attempt(app, headers, task, job, l, spec).await;
+    }
     let si: SpreadsheetIn = serde_json::from_str(&l.spec_json).map_err(|_| Problem::Internal)?;
     let spec = spec_of(&si).map_err(|_| Problem::Internal)?;
     let limits_in: super::request::LimitsIn = serde_json::from_str(&l.limits).map_err(|_| Problem::Internal)?;

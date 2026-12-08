@@ -24,6 +24,8 @@ zip = { version = "=9.8.2", default-features = false, features = ["deflate"] }
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
 zune-png = { version = "=0.5.2", default-features = false, features = ["std"] }
 zune-jpeg = { version = "=0.5.15", default-features = false, features = ["std"] }
+pulldown-cmark = { version = "=0.13.6", default-features = false }
+lopdf = { version = "=0.47.0", default-features = false }
 aicos-temporal = { path = "../temporal" }
 aicos-js-json = { path = "../js-json", features = ["collation"] }
 aicos-render = { path = "../render" }

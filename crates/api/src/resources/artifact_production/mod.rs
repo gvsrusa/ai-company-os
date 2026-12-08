@@ -8,6 +8,7 @@
 //! Inputs are re-read and re-hashed by the attempt; output bytes and their validation are recorded
 //! separately; a validated workbook is offered through the existing evidence review as task
 //! evidence. Reads of a job and its bytes go through the task, never the raw artifact route.
+pub(in crate::resources) mod conversion;
 pub(in crate::resources) mod decks;
 pub(in crate::resources) mod image;
 pub(in crate::resources) mod request;
@@ -74,6 +75,9 @@ fn parse_json(s: &str) -> Result<Value, Problem> {
 pub(super) async fn job_dto(ctx: &mut TenantScope, task: &str, job: &str) -> Result<Value, Problem> {
     if image::is_image_job(ctx, task, job).await? {
         return image::job_dto(ctx, task, job).await;
+    }
+    if let Some(dto) = conversion::job_dto(ctx, task, job).await? {
+        return Ok(dto);
     }
     if let Some(deck) = decks::flow::dto(ctx, task, job).await? {
         return Ok(deck);
@@ -265,6 +269,9 @@ async fn preview(
     }
     if word::handlers::claims(&obj) { return word::handlers::preview(app, &id, key, headers, obj).await; }
     let result = async {
+        if let Some(o) = obj.as_ref().ok().filter(|o| conversion::claims(o)) {
+            return conversion::preview(&app, &headers, &key, o.clone()).await;
+        }
         let mut ctx = scope(&app, &headers, None, "task.write").await?;
         let task = uuid_param("taskId", &key)?;
         let obj = obj?;
@@ -316,6 +323,9 @@ async fn confirm(
     }
     if word::handlers::claims(&obj) { return word::handlers::confirm(app, &id, key, headers, obj).await; }
     let result = async {
+        if let Some(o) = obj.as_ref().ok().filter(|o| conversion::claims(o)) {
+            return conversion::confirm(&app, &headers, &key, o.clone()).await;
+        }
         let mut ctx = scope(&app, &headers, None, "task.write").await?;
         let task = uuid_param("taskId", &key)?;
         let obj = obj?;
@@ -515,6 +525,9 @@ async fn download(
 ) -> Response {
     if matches!(role.as_str(), "document" | "form") { return word::handlers::download(app, &id, key, job, role, headers).await; }
     let result = async {
+        if matches!(role.as_str(), "pdf" | "markdown") {
+            return conversion::download(&app, &headers, &key, &job, &role).await;
+        }
         let mut ctx = scope(&app, &headers, None, "project.read").await?;
         let task = uuid_param("taskId", &key)?;
         let job = uuid_param("jobId", &job)?;
@@ -615,6 +628,13 @@ async fn receipt(
     req: Request,
 ) -> Response {
     let (headers, obj) = split(req);
+    if let Some(o) = obj.as_ref().ok().filter(|o| conversion::claims_receipt(o)) {
+        match conversion::receipt(&app, &headers, &key, &job, o.clone()).await {
+            Ok(Some(r)) => return r,
+            Ok(None) => {}
+            Err(e) => return e.response(&id),
+        }
+    }
     // A deck receipt (23d) shares Word's body shape; its observation names slides or presentation mode.
     let deck_body = decks::flow::claims_receipt(&obj);
     if !deck_body && word::handlers::claims_receipt(&obj) { return word::handlers::receipt(app, &id, key, job, headers, obj).await; }

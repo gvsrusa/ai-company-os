@@ -121,6 +121,12 @@ import {
   ProductionJobList,
 } from './image-production.js';
 import {
+  ConversionProductionConfirm,
+  ConversionProductionPreview,
+  ConversionProductionRequest,
+  ConversionReaderReceiptCreate,
+} from './conversion-production.js';
+import {
   WordProductionConfirm,
   WordProductionPreview,
   WordProductionRequest,
@@ -7391,12 +7397,14 @@ export function buildOpenApi(): OpenApiDocument {
             ImageProductionRequest,
             WordProductionRequest,
             DeckProductionRequest,
+            ConversionProductionRequest,
           ]),
           z.union([
             ArtifactProductionPreview,
             ImageProductionPreview,
             WordProductionPreview,
             DeckProductionPreview,
+            ConversionProductionPreview,
           ]),
         ),
       },
@@ -7418,6 +7426,7 @@ export function buildOpenApi(): OpenApiDocument {
                   ImageProductionConfirm,
                   WordProductionConfirm,
                   DeckProductionConfirm,
+                  ConversionProductionConfirm,
                 ]),
               },
             },
@@ -7466,7 +7475,7 @@ export function buildOpenApi(): OpenApiDocument {
             path: z.object({
               taskId: Uuid,
               jobId: Uuid,
-              role: z.enum(['workbook', 'csv', 'document', 'form', 'deck']),
+              role: z.enum(['workbook', 'csv', 'document', 'form', 'deck', 'pdf', 'markdown']),
             }),
             header: tenantHeader,
           },
@@ -7484,6 +7493,8 @@ export function buildOpenApi(): OpenApiDocument {
                 'application/vnd.openxmlformats-officedocument.presentationml.presentation': {
                   schema: { type: 'string', format: 'binary' },
                 },
+                'application/pdf': { schema: { type: 'string', format: 'binary' } },
+                'text/markdown': { schema: { type: 'string' } },
               },
             },
             ...errors,
@@ -7498,6 +7509,7 @@ export function buildOpenApi(): OpenApiDocument {
             ImageReaderReceiptCreate,
             WordReaderReceiptCreate,
             DeckReaderReceiptCreate,
+            ConversionReaderReceiptCreate,
           ]),
           ProductionJob,
           '201',
