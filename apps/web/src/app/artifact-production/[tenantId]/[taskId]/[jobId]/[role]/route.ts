@@ -8,6 +8,14 @@ const MAX_BYTES = 5_242_880;
 const TYPES = {
   workbook: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   csv: 'text/csv; charset=utf-8',
+  pdf: 'application/pdf',
+  markdown: 'text/markdown; charset=utf-8',
+} as const;
+const FILENAMES = {
+  workbook: 'workbook.xlsx',
+  csv: 'summary.csv',
+  pdf: 'converted.pdf',
+  markdown: 'converted.md',
 } as const;
 const HEADERS = {
   'Content-Security-Policy': "default-src 'none'; sandbox",
@@ -30,7 +38,7 @@ export async function GET(
   const { tenantId, taskId, jobId, role } = await params;
   if (
     ![tenantId, taskId, jobId].every((v) => UUID.test(v)) ||
-    (role !== 'workbook' && role !== 'csv')
+    !Object.hasOwn(TYPES, role)
   )
     return new NextResponse('Not found', { status: 404, headers: HEADERS });
   const session = await requireSession(false);
@@ -46,18 +54,20 @@ export async function GET(
   );
   const notFound = () =>
     new NextResponse('Not found', { status: res.status === 401 ? 401 : 404, headers: HEADERS });
-  if (!res.ok || res.headers.get('content-type') !== TYPES[role]) return notFound();
+  if (!res.ok || res.headers.get('content-type') !== TYPES[role as keyof typeof TYPES]) return notFound();
   const body = new Uint8Array(await res.arrayBuffer());
   const stated = res.headers.get('etag')?.replace(/^"|"$/g, '');
   const actual = `sha256:${createHash('sha256').update(body).digest('hex')}`;
   if (body.length === 0 || body.length > MAX_BYTES || (stated && stated !== actual))
     return notFound();
   if (role === 'workbook' && !(body[0] === 0x50 && body[1] === 0x4b)) return notFound();
+  if (role === 'pdf' && Buffer.from(body.subarray(0, 5)).toString('latin1') !== '%PDF-')
+    return notFound();
   return new NextResponse(body, {
     headers: {
       ...HEADERS,
-      'Content-Type': TYPES[role],
-      'Content-Disposition': `attachment; filename="${role === 'workbook' ? 'workbook.xlsx' : 'summary.csv'}"`,
+      'Content-Type': TYPES[role as keyof typeof TYPES],
+      'Content-Disposition': `attachment; filename="${FILENAMES[role as keyof typeof TYPES]}"`,
     },
   });
 }
