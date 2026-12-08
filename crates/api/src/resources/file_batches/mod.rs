@@ -5,6 +5,7 @@
 //! confirmed operations, with a per-path receipt for each. Customer bytes and host paths never
 //! reach the platform.
 mod batches;
+mod duplicates;
 mod jobs;
 mod write;
 use super::{Tx, input, scope, uuid_param};
@@ -76,6 +77,7 @@ pub fn router() -> Router<App> {
             "/v1/file-batches/{batch_id}/discard",
             post(batches::discard),
         )
+        .merge(duplicates::router())
 }
 
 /// ISO-8601 UTC text of a timestamp column, as a static SQL fragment.

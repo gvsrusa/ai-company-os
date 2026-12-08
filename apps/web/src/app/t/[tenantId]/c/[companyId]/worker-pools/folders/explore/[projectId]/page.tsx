@@ -33,6 +33,7 @@ import {
 } from '@/components/ui/table';
 import { api } from '@/server/api';
 import { must } from '@/server/data';
+import { FindDuplicates } from '../../duplicates';
 import { copyFileAction } from '../../intake-actions';
 import { IntakePicker } from '../../intake-picker';
 
@@ -56,10 +57,10 @@ export default async function ProjectFolders({
   searchParams,
 }: {
   params: Promise<{ tenantId: string; companyId: string; projectId: string }>;
-  searchParams: Promise<{ q?: string; cursor?: string }>;
+  searchParams: Promise<{ q?: string; cursor?: string; scan?: string }>;
 }) {
   const { tenantId, companyId, projectId } = await params;
-  const { q, cursor } = await searchParams;
+  const { q, cursor, scan } = await searchParams;
   const t = { tenantId };
   const query = new URLSearchParams();
   if (q) query.set('q', q);
@@ -252,6 +253,15 @@ export default async function ProjectFolders({
             </div>
           ))}
       </Section>
+
+      <FindDuplicates
+        tenantId={tenantId}
+        companyId={companyId}
+        projectId={projectId}
+        roots={x.roots}
+        scanId={scan}
+        here={here}
+      />
 
       {x.writePermitted && (
         <Section id="send-h" title="Send files">

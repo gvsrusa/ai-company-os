@@ -2,6 +2,7 @@
 //! resolving credentials or accessing a working copy.
 pub mod actions;
 mod contract;
+pub mod file_duplicates;
 pub mod filesystem;
 pub mod folder_batches;
 pub mod folder_intake;

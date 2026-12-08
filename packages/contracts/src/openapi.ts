@@ -252,6 +252,19 @@ import {
   FolderWriteSettings,
 } from './file-batches.js';
 import {
+  FileDuplicateCleanup,
+  FileDuplicateCleanupConfirm,
+  FileDuplicateCleanupPreview,
+  FileDuplicateCleanupRequest,
+  FileDuplicateScan,
+  FileDuplicateScanCreate,
+  FileDuplicateScanFailure,
+  FileDuplicateScanLease,
+  FileDuplicateScanRenew,
+  FileDuplicateScanRenewed,
+  FileDuplicateScanResult,
+} from './file-duplicates.js';
+import {
   FolderBatchStaged,
   FolderCapabilitiesRecorded,
   FolderCapabilitiesReport,
@@ -1064,6 +1077,15 @@ export const API_ROUTES = [
   ['post', '/v1/file-batches/:batchId/publish'],
   ['post', '/v1/file-batches/:batchId/reconcile'],
   ['post', '/v1/file-batches/:batchId/discard'],
+  // ADR-0226 addendum (10b): duplicate scans and guarded cleanups.
+  ['post', '/v1/worker-pools/installations/:installationId/file-duplicate-jobs/lease'],
+  ['post', '/v1/worker-pools/installations/:installationId/file-duplicate-jobs/:scanId/renew'],
+  ['post', '/v1/worker-pools/installations/:installationId/file-duplicate-jobs/:scanId/result'],
+  ['post', '/v1/worker-pools/installations/:installationId/file-duplicate-jobs/:scanId/fail'],
+  ['post', '/v1/projects/:projectId/file-duplicate-scans'],
+  ['get', '/v1/file-duplicate-scans/:scanId'],
+  ['post', '/v1/file-duplicate-scans/:scanId/cleanup-preview'],
+  ['post', '/v1/file-duplicate-scans/:scanId/cleanups'],
   // ADR-0219 addendum (09b): file intake, multi-root explorer, save and copy.
   ['put', '/v1/worker-pools/installations/:installationId/folder-capabilities'],
   ['post', '/v1/worker-pools/installations/:installationId/folder-intake-jobs/lease'],
@@ -2486,6 +2508,100 @@ function teamAssignmentPaths() {
         'Aggregate decision recorded',
         'Unresolved conflict (`team_assignment_conflict_unresolved`), unopened (`team_assignment_result_unopened`) or ineligible result',
       ),
+    },
+  };
+}
+
+/** Cowork 10b: duplicate scans, cleanup review and confirmation, and the scan transport. */
+function fileDuplicatePaths() {
+  const base = '/v1/worker-pools/installations/{installationId}/file-duplicate-jobs';
+  const scan = z.object({ installationId: Uuid, scanId: Uuid });
+  const transport = (params: z.ZodObject, body: z.ZodType, ok: Record<string, unknown>) => ({
+    post: {
+      security: [{ bearer: [] }],
+      requestParams: { path: params },
+      requestBody: json(body),
+      responses: {
+        ...ok,
+        '400': errors['400'],
+        '401': errors['401'],
+        '403': problem('The shared pool token cannot answer scans (`installation_required`)'),
+        '404': errors['404'],
+        '409': problem(
+          'Ended, expired, lease lost, the grant changed (`folder_grant_changed`) or another installation (`installation_mismatch`)',
+        ),
+        '429': problem('Rate limited'),
+      },
+    },
+  });
+  const cleanupConflicts = problem(
+    'Not identical, an alias or another installation (`file_duplicate_selection_invalid`), review changed (`file_duplicate_review_changed`), guard unavailable (`file_duplicate_guard_unavailable`), unconfirmed (`file_batch_confirmation_required`), folder changed (`folder_grant_changed`) or write-back unavailable (`folder_write_unavailable`)',
+  );
+  const grants = problem(
+    'Wrong role, or no stage and publish grant (`folder_write_grant_required`)',
+  );
+  return {
+    [`${base}/lease`]: transport(z.object({ installationId: Uuid }), FileBatchLeaseRequest, {
+      '200': { description: 'A scan leased for 60 seconds', ...json(FileDuplicateScanLease) },
+      '204': { description: 'No scan for this installation within the wait' },
+    }),
+    [`${base}/{scanId}/renew`]: transport(scan, FileDuplicateScanRenew, {
+      '200': { description: 'Renewed', ...json(FileDuplicateScanRenewed) },
+    }),
+    [`${base}/{scanId}/result`]: transport(scan, FileDuplicateScanResult, {
+      '204': { description: 'Scan recorded' },
+    }),
+    [`${base}/{scanId}/fail`]: transport(scan, FileDuplicateScanFailure, {
+      '204': { description: 'Refusal recorded; nothing was read' },
+    }),
+    '/v1/projects/{projectId}/file-duplicate-scans': {
+      post: op({
+        requestParams: { path: z.object({ projectId: Uuid }), header: tenantHeader },
+        requestBody: json(FileDuplicateScanCreate),
+        responses: {
+          '202': { description: 'Queued on each installation', ...json(FileDuplicateScan) },
+          ...errors,
+          '409': problem('An installation cannot scan (`file_duplicate_scan_unsupported`)'),
+        },
+      }),
+    },
+    '/v1/file-duplicate-scans/{scanId}': {
+      get: tenantGet({ scanId: Uuid }, FileDuplicateScan),
+    },
+    '/v1/file-duplicate-scans/{scanId}/cleanup-preview': {
+      post: op({
+        requestParams: { path: z.object({ scanId: Uuid }), header: tenantHeader },
+        requestBody: json(FileDuplicateCleanupRequest),
+        responses: {
+          '200': {
+            description: 'The reviewed removals per folder',
+            ...json(FileDuplicateCleanupPreview),
+          },
+          ...errors,
+          '403': grants,
+          '409': cleanupConflicts,
+        },
+      }),
+    },
+    '/v1/file-duplicate-scans/{scanId}/cleanups': {
+      post: op({
+        requestParams: {
+          path: z.object({ scanId: Uuid }),
+          header: tenantHeader.extend({ 'idempotency-key': z.string().min(8).max(128) }),
+        },
+        requestBody: json(FileDuplicateCleanupConfirm),
+        responses: {
+          '200': { description: 'Replay of the same confirmation', ...json(FileDuplicateCleanup) },
+          '202': {
+            description: 'One guarded batch staging per folder',
+            ...json(FileDuplicateCleanup),
+          },
+          ...errors,
+          '403': grants,
+          '409': cleanupConflicts,
+          '422': problem('Idempotency key reused with a different cleanup'),
+        },
+      }),
     },
   };
 }
@@ -4694,6 +4810,7 @@ export function buildOpenApi(): OpenApiDocument {
         get: tenantGet({ taskId: Uuid }, TaskFolderPinList),
       },
       ...fileBatchPaths(),
+      ...fileDuplicatePaths(),
       ...teamMailPaths(),
       ...teamAssignmentPaths(),
       ...folderIntakePaths(),

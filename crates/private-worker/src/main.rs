@@ -1,6 +1,7 @@
 mod cli_inventory;
 mod client;
 mod config;
+mod file_duplicates;
 mod folder_batches;
 mod folder_intake;
 mod folder_reads;
@@ -123,6 +124,10 @@ async fn main() -> Result<()> {
             folder_intake::serve(api, roots, stop).await;
         })
     });
+    // Cowork 10b: hash granted roots to find identical copies (read-only).
+    let duplicates_task = folders.clone().map(|roots| {
+        tokio::spawn(file_duplicates::serve(api.clone(), roots, leasing.clone()))
+    });
     let folder_task =
         folders.map(|roots| tokio::spawn(folder_reads::serve(api.clone(), roots, leasing.clone())));
     let heartbeat = tokio::spawn({
@@ -174,6 +179,9 @@ async fn main() -> Result<()> {
         t.abort();
     }
     if let Some(t) = intake_task {
+        t.abort();
+    }
+    if let Some(t) = duplicates_task {
         t.abort();
     }
     server.await??;

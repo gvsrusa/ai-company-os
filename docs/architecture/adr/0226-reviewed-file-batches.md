@@ -82,7 +82,7 @@ path by path, including when the worker dies halfway.
 
 ## Addendum (Cowork 10b/10c): the shared reviewed operation and per-path receipt
 
-- **Status:** Proposed (format frozen; delivery to the worker not yet wired)
+- **Status:** Accepted for 10b (migration 0230); 10c follows in ADR-0235 (migration 0231)
 - **Date:** 2026-12-08
 - **Source:** docs/design/cowork/BATCH5.md §10b, §10c and its worktree agreement ("freeze the
   private-worker reviewed operation and per-path receipt for 10b/10c first")
@@ -116,3 +116,34 @@ rows (RLS needs an active member). Carrying a survivor guard to the worker, or a
 either a replaced lease function or a new leased table, i.e. a migration. 10b and 10c were briefed
 as "no migration"; that decision is returned to the integrator before either slice's dispatch,
 API routes or UI is built.
+
+### Resolution for 10b: migration 0230 (`0230_file_batch_survivor_guard.up.sql`)
+
+The open prerequisite was resolved with a migration (DECISIONS.md "Batch 5b — schema
+follow-ups"):
+
+- **Verified hashing on the installation.** Listings carry no digests, so `file_duplicate_scans`
+  (one part per installation, leased by `auth.file_duplicate_scan_lease`, answered through
+  `auth.file_duplicate_scan_report`, renewable, 1 MiB result cap) and the immutable
+  `file_duplicate_scan_roots` bind each part to the roots, generations and grant versions it was
+  asked for. The worker hashes regular files without following links within 5,000 entries, 1 GiB,
+  64 MiB per file and 30 seconds and reports coverage; the platform groups by `(size, sha256)`
+  across installations. A scan is read-only and open to any active member who can read the
+  project (auditors included). Its transport reuses the `file-batch-transport` definer.
+- **Immutable guard bound to the batch.** `file_batch_survivor_guards` (one per batch) records
+  the survivor's root, generation, read-grant version, path, digest and size, the reviewed digest
+  and the request key. Only the batch author can insert it while the batch is staging, on the
+  same installation, with the survivor's read grant current. The staged manifest digest is bound
+  once, by trigger, when the transport records it; nothing may update or delete a guard.
+- **Capability.** Installations report `dedup-guard-v1` (admitted by the capability CHECK and
+  `auth.folder_capabilities_report`). `public.file_batch_attempt_current` refuses a guarded batch
+  unless it holds deletes only, its installation still reports the capability, the survivor's
+  grant and root are current, and (publish/reconcile) the guard's manifest equals the attempt's.
+  The API refuses a direct publish with `file_duplicate_guard_unavailable` on the same terms.
+- **Every guarded lease carries the guard.** `auth.file_batch_lease` emits `survivorGuard` on
+  every lease of a guarded batch, retries included, and the selection digest is v2. Ordinary
+  batches keep v1 and carry no guard (`FileBatchLease.input.survivorGuard` is optional).
+- **Two keys.** Staging a cleanup requires the exact base name of each removal; publishing the
+  batch requires it again, from the batch page, with per-path receipts.
+- **Cross-installation groups** are shown for inspection only: a guard cannot be checked on
+  another machine.
