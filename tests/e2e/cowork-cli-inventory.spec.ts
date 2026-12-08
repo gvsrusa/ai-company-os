@@ -2,7 +2,7 @@ import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import pg from 'pg';
-import { PRIVATE_WORKER_REQUIRED } from '@aicos/domain';
+import { PRIVATE_WORKER_REQUIRED } from '../../packages/domain/src/pools.js';
 import { tokenFor } from '../support/api.js';
 import { OIDC, pgUrl } from '../support/env.js';
 import { apiOrigin, atApp, serverEnv } from './origins.js';

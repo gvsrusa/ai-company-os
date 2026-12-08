@@ -7,7 +7,7 @@ import {
   WorkerInstallationCredential,
   WorkerInstallationEnrolled,
 } from '@aicos/contracts';
-import { PRIVATE_WORKER_REQUIRED } from '@aicos/domain';
+import { PRIVATE_WORKER_REQUIRED } from '../../packages/domain/src/pools.js';
 import type { RustTestApi } from './native-api.js';
 
 /**

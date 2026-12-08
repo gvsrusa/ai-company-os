@@ -8,7 +8,7 @@ import {
   WorkerInstallationEnrolled,
   WorkerPoolIssued,
 } from '@aicos/contracts';
-import { PRIVATE_WORKER_REQUIRED } from '@aicos/domain';
+import { PRIVATE_WORKER_REQUIRED } from '../../packages/domain/src/pools.js';
 import type { RustTestApi } from './native-api.js';
 import { createTenant, type ApiClient } from './api.js';
 import { seedPortfolio, type Portfolio } from './catalog.js';
