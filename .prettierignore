@@ -7,3 +7,5 @@ infrastructure/compose/keycloak/*.json
 .next/
 dist/
 .superpowers
+.claude/worktrees/
+.impeccable/
