@@ -72,8 +72,65 @@ export const ChannelCredentialRole = z.enum([
 ]);
 export type ChannelCredentialRole = z.infer<typeof ChannelCredentialRole>;
 
-/** Where one operation stands. `qualified` needs live evidence no build has recorded yet. */
-export const ChannelQualificationState = z.enum(['not_run', 'unsupported', 'blocked']);
+/**
+ * Where one operation stands. `qualified` only while the reviewed manifest holds live evidence
+ * that is current for this account and adapter build (Cowork 21b); a stand-in run never is.
+ */
+export const ChannelQualificationState = z.enum(['not_run', 'unsupported', 'blocked', 'qualified']);
+
+const EvidenceDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const Build = z.string().min(1).max(200);
+const Receipt = z.string().min(1).max(300);
+
+/** What drift invalidates recorded evidence. */
+export const ChannelEvidenceInvalidation = z.enum(['identity', 'credential', 'scope', 'build']);
+export type ChannelEvidenceInvalidation = z.infer<typeof ChannelEvidenceInvalidation>;
+
+/**
+ * Cowork 21b (BATCH7 §21b): one operation's reviewed evidence from the versioned manifest.
+ * Stand-in and live evidence are kept apart; receipts are opaque references, never content.
+ */
+export const ChannelQualificationEvidence = z
+  .object({
+    manifestVersion: z.literal(1),
+    /** The provider's qualification suite against the loopback stand-in. Never qualifies. */
+    standIn: z
+      .object({
+        suite: z.string().min(1).max(100),
+        result: z.enum(['passed', 'failed']),
+        recordedOn: EvidenceDate,
+        adapterBuild: Build,
+        transport: z.literal('loopback_stand_in'),
+        owner: z.string().min(1).max(100),
+        receipts: z.array(Receipt).max(20),
+        /** Recorded with this adapter build. */
+        current: z.boolean(),
+        qualifies: z.literal(false),
+      })
+      .strict()
+      .nullable(),
+    /** A run against an authorized real workspace, server or corporate application. */
+    live: z
+      .object({
+        result: z.enum(['passed', 'not_run', 'blocked']),
+        /** What a live run still needs (an authorized account, a schema, …). */
+        missingPrerequisite: z.string().min(1).max(200).nullable(),
+        recordedOn: EvidenceDate.nullable(),
+        adapterBuild: Build.nullable(),
+        transport: z.literal('provider_api').nullable(),
+        owner: z.string().min(1).max(100).nullable(),
+        scope: z.string().min(1).max(300).nullable(),
+        receipts: z.array(Receipt).max(20),
+        /** A live pass that still matches the account's identity, credentials and the build. */
+        current: z.boolean(),
+        invalidation: ChannelEvidenceInvalidation.nullable(),
+      })
+      .strict(),
+    limits: z.array(z.string().min(1).max(500)).max(10),
+    invalidatedBy: z.array(ChannelEvidenceInvalidation).max(4),
+  })
+  .strict();
+export type ChannelQualificationEvidence = z.infer<typeof ChannelQualificationEvidence>;
 
 export const ChannelQualification = z
   .object({
@@ -85,12 +142,24 @@ export const ChannelQualification = z
       'file_upload_not_implemented',
       'payload_decryption_not_implemented',
       'no_permitted_integration',
+      'return_custody_unrepresentable',
+      'evidence_invalidated',
+      'live_evidence_current',
     ]),
     liveEnabled: z.literal(false),
     adapterBuild: z.string().min(1).max(200),
-    evidence: z.null(),
+    /** Slack, Discord and WeCom carry manifest evidence; other providers have none yet. */
+    evidence: ChannelQualificationEvidence.nullable(),
   })
-  .strict();
+  .strict()
+  .refine((q) => (q.state === 'qualified') === (q.reason === 'live_evidence_current'), {
+    path: ['reason'],
+    message: 'Only current live evidence qualifies an operation',
+  })
+  .refine((q) => q.state !== 'qualified' || q.evidence?.live.current === true, {
+    path: ['evidence'],
+    message: 'A qualified operation needs current live evidence',
+  });
 export type ChannelQualification = z.infer<typeof ChannelQualification>;
 
 /** An opaque provider-scoped ID. */
@@ -188,11 +257,19 @@ export const ChannelAdapterTestRun = z
     operation: z.enum(['credential_check', 'text_delivery']),
     /** Text delivery only: an active binding of this provider account. */
     bindingId: Uuid.optional(),
+    /** Cowork 21b, text delivery only: the binding revision the caller reviewed (412 if stale). */
+    expectedRevision: z.number().int().min(1).optional(),
+    /** Cowork 21b: the account version the caller reviewed (412 if stale). */
+    expectedAccountVersion: z.number().int().min(1).optional(),
   })
   .strict()
   .refine((v) => (v.operation === 'text_delivery') === (v.bindingId !== undefined), {
     path: ['bindingId'],
     message: 'A text delivery test names exactly one binding; a credential check names none',
+  })
+  .refine((v) => v.operation === 'text_delivery' || v.expectedRevision === undefined, {
+    path: ['expectedRevision'],
+    message: 'Only a text delivery test names a binding revision',
   });
 export type ChannelAdapterTestRun = z.infer<typeof ChannelAdapterTestRun>;
 
@@ -212,6 +289,15 @@ export const ChannelAdapterTest = z
       'not_run',
     ]),
     reason: z.string().nullable(),
+    /**
+     * Cowork 21b, text delivery only: confirmed, accepted but pending, definitive refusal,
+     * bounded retry (nothing accepted) or unknown (reconciled, never resent automatically).
+     */
+    delivery: z
+      .enum(['confirmed', 'accepted_pending', 'definitive_refusal', 'bounded_retry', 'unknown'])
+      .nullable(),
+    /** For a bounded retry the provider asked for: seconds to wait. */
+    retryAfterSeconds: z.number().int().min(1).nullable(),
     observed: z
       .object({
         externalAccountId: ProviderId,

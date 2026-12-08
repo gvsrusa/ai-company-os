@@ -13,7 +13,7 @@ import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { startRustApi, type RustTestApi } from '../support/native-api.js';
 import { createTenant, type ApiClient } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
-import { CREDS, PROPOSED_RESOLVER, REFS, adapterEnv } from '../support/channel-adapters.js';
+import { CREDS, REFS, adapterEnv } from '../support/channel-adapters.js';
 
 /**
  * Batch 7 provider delivery dispatch (ADR-0232; Cowork 21 DingTalk leaves). The delivery drain
@@ -181,7 +181,6 @@ beforeAll(async () => {
     .put(base('dingtalk'), { credentials: REFS.dingtalk, expectedVersion: 0 }, h)
     .expect(200);
   await alice.post(`${base('dingtalk')}/tests`, { operation: 'credential_check' }, h).expect(200);
-  await db.su.query(PROPOSED_RESOLVER);
   const overview = ChannelAdapterOverview.parse(
     (await alice.get(base('dingtalk'), h).expect(200)).body,
   );

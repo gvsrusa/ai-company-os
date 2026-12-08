@@ -26,12 +26,16 @@ export const CREDS = {
   SLACK_OTHER_BOT: 'xoxb-standin-0002-other-workspace',
   SLACK_SIGNING: 'standin-slack-signing-secret-0123',
   DISCORD_BOT: 'MTAstandin.Gtest.tokenForTestsOnly',
-  DISCORD_PUBLIC: 'aa'.repeat(32),
+  // Cowork 21b: a real Ed25519 public key (seed 0x09 × 32, see `discordSign`) and a real
+  // 43-character EncodingAESKey, so signed interactions and encrypted callbacks can be exercised.
+  DISCORD_PUBLIC: 'fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618',
   WECOM_CORP: 'wwstandin01',
   WECOM_AGENT: '1000002',
+  /** Cowork 21b: another application of the same corporation. */
+  WECOM_OTHER_AGENT: '1000009',
   WECOM_SECRET: 'standinwecomsecret',
   WECOM_CALLBACK: 'standincallbacktoken',
-  WECOM_AES: 'standinaeskey',
+  WECOM_AES: 'jWmYm7qr5nMoAUwZRjGtBxmz3KA1tkAj3ykkR6q2B2C',
   LARK_APP: 'cli_standin01',
   LARK_SECRET: 'standin-lark-secret',
   LARK_VERIFY: 'standin-lark-verify',
@@ -69,19 +73,33 @@ export interface AdapterSend {
   body: Record<string, unknown>;
 }
 
+/**
+ * Cowork 21b: how the stand-in answers the next send of a provider. `ambiguous` records the
+ * send and drops the connection before answering, so its outcome is unknown.
+ */
+export type StandInBehavior = 'rate_limited' | 'ambiguous' | 'refused';
+
 export interface AdapterStandIn {
   url: string;
   sends: AdapterSend[];
+  /** Queue one behavior for the next send of a provider. */
+  script(provider: 'slack' | 'discord' | 'wecom', behavior: StandInBehavior): void;
+  /** Providers whose installed credentials the provider has revoked. */
+  revoked: Set<string>;
   close(): Promise<void>;
 }
 
 export async function startAdapterStandIn(): Promise<AdapterStandIn> {
   const sends: AdapterSend[] = [];
+  const queued = new Map<string, StandInBehavior[]>();
+  const revoked = new Set<string>();
+  const next = (provider: string) => queued.get(provider)?.shift();
   let n = 100;
-  const reply = (res: ServerResponse, status: number, body: unknown) => {
-    res.writeHead(status, { 'content-type': 'application/json' });
+  const reply = (res: ServerResponse, status: number, body: unknown, headers = {}) => {
+    res.writeHead(status, { 'content-type': 'application/json', ...headers });
     res.end(JSON.stringify(body));
   };
+  const drop = (res: ServerResponse) => res.socket?.destroy();
   const read = async (req: IncomingMessage) => {
     const chunks: Buffer[] = [];
     for await (const c of req) chunks.push(c as Buffer);
@@ -93,8 +111,26 @@ export async function startAdapterStandIn(): Promise<AdapterStandIn> {
       const url = new URL(req.url ?? '/', 'http://stand-in');
       const auth = String(req.headers.authorization ?? '');
       const body = req.method === 'POST' ? await read(req) : {};
+      // Cowork 21b: Discord channel sends (snowflake channel IDs only).
+      const discordSend = /^\/api\/v10\/channels\/(\d{1,20})\/messages$/.exec(url.pathname);
+      if (discordSend) {
+        if (auth !== `Bot ${CREDS.DISCORD_BOT}` || revoked.has('discord'))
+          return reply(res, 401, { message: '401: Unauthorized', code: 0 });
+        sends.push({ provider: 'discord', path: url.pathname, body });
+        switch (next('discord')) {
+          case 'rate_limited':
+            return reply(res, 429, { message: 'You are being rate limited.', retry_after: 1.5 });
+          case 'ambiguous':
+            return drop(res);
+          case 'refused':
+            return reply(res, 403, { message: 'Cannot send messages to this user', code: 50007 });
+          default:
+            return reply(res, 200, { id: String(++n), channel_id: discordSend[1] });
+        }
+      }
       switch (url.pathname) {
         case '/api/auth.test':
+          if (revoked.has('slack')) return reply(res, 200, { ok: false, error: 'token_revoked' });
           if (auth === `Bearer ${CREDS.SLACK_BOT}`)
             return reply(res, 200, {
               ok: true,
@@ -111,21 +147,65 @@ export async function startAdapterStandIn(): Promise<AdapterStandIn> {
             });
           return reply(res, 200, { ok: false, error: 'invalid_auth' });
         case '/api/chat.postMessage':
-          if (auth !== `Bearer ${CREDS.SLACK_BOT}`)
+          if (auth !== `Bearer ${CREDS.SLACK_BOT}` || revoked.has('slack'))
             return reply(res, 200, { ok: false, error: 'invalid_auth' });
           sends.push({ provider: 'slack', path: url.pathname, body });
-          return reply(res, 200, { ok: true, channel: body.channel, ts: `${++n}.0001` });
+          switch (next('slack')) {
+            case 'rate_limited':
+              return reply(res, 429, { ok: false, error: 'ratelimited' }, { 'retry-after': '7' });
+            case 'ambiguous':
+              return drop(res);
+            case 'refused':
+              return reply(res, 200, { ok: false, error: 'channel_not_found' });
+            default:
+              return reply(res, 200, { ok: true, channel: body.channel, ts: `${++n}.0001` });
+          }
         case '/api/v10/users/@me':
-          if (auth === `Bot ${CREDS.DISCORD_BOT}`)
+          if (auth === `Bot ${CREDS.DISCORD_BOT}` && !revoked.has('discord'))
             return reply(res, 200, { id: '424242', username: 'standin', bot: true });
           return reply(res, 401, { message: '401: Unauthorized' });
         case '/cgi-bin/gettoken':
+          if (revoked.has('wecom'))
+            return reply(res, 200, { errcode: 40001, errmsg: 'invalid credential' });
           return url.searchParams.get('corpid') === CREDS.WECOM_CORP &&
             url.searchParams.get('corpsecret') === CREDS.WECOM_SECRET
             ? reply(res, 200, { errcode: 0, access_token: 'wecomtoken', expires_in: 7200 })
             : reply(res, 200, { errcode: 40013, errmsg: 'invalid corpid' });
         case '/cgi-bin/agent/get':
-          return reply(res, 200, { errcode: 0, agentid: 1000002, name: 'Stand-in app' });
+          // The stand-in corporation has one application, 1000002.
+          return url.searchParams.get('access_token') === 'wecomtoken' &&
+            url.searchParams.get('agentid') === '1000002'
+            ? reply(res, 200, { errcode: 0, agentid: 1000002, name: 'Stand-in app' })
+            : reply(res, 200, {
+                errcode: 60011,
+                errmsg: 'no privilege to access/modify contact/party/agent',
+              });
+        case '/cgi-bin/message/send': {
+          if (url.searchParams.get('access_token') !== 'wecomtoken')
+            return reply(res, 200, { errcode: 40014, errmsg: 'invalid access_token' });
+          sends.push({ provider: 'wecom', path: url.pathname, body });
+          switch (next('wecom')) {
+            case 'rate_limited':
+              return reply(res, 200, { errcode: 45009, errmsg: 'api freq out of limit' });
+            case 'ambiguous':
+              return drop(res);
+            case 'refused':
+              // The member left the corporation: WeCom names them as an invalid user.
+              return reply(res, 200, {
+                errcode: 0,
+                errmsg: 'ok',
+                invaliduser: String(body.touser ?? ''),
+                msgid: `m${++n}`,
+              });
+            default:
+              return reply(res, 200, {
+                errcode: 0,
+                errmsg: 'ok',
+                invaliduser: '',
+                msgid: `m${++n}`,
+              });
+          }
+        }
         case '/open-apis/auth/v3/tenant_access_token/internal':
           return body.app_id === CREDS.LARK_APP && body.app_secret === CREDS.LARK_SECRET
             ? reply(res, 200, { code: 0, tenant_access_token: 't-standin', expire: 7200 })
@@ -147,6 +227,9 @@ export async function startAdapterStandIn(): Promise<AdapterStandIn> {
   return {
     url: `http://127.0.0.1:${port}`,
     sends,
+    script: (provider, behavior) =>
+      queued.set(provider, [...(queued.get(provider) ?? []), behavior]),
+    revoked,
     close: async () => {
       server.closeAllConnections();
       server.close();

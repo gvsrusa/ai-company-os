@@ -47,7 +47,11 @@ describe('Cowork 21 qualification records', () => {
       ]);
       for (const q of o.qualification) {
         expect(q.liveEnabled).toBe(false);
-        expect(q.evidence).toBeNull();
+        expect(q.state).not.toBe('qualified');
+        // Cowork 21b: Slack, Discord and WeCom carry manifest evidence; the others none yet.
+        if (['slack', 'discord', 'wecom'].includes(provider))
+          expect(q.evidence?.live.current).toBe(false);
+        else expect(q.evidence).toBeNull();
       }
       if (provider === 'wechat') {
         expect(o.qualification.every((q) => q.state === 'blocked')).toBe(true);
@@ -61,9 +65,10 @@ describe('Cowork 21 qualification records', () => {
       }
     }
     const wecom = await w.overview(w.dave, 'wecom');
+    // Cowork 21b: WeCom callbacks are decrypted now; the operation still has no live evidence.
     expect(wecom.qualification.find((q) => q.operation === 'inbound_event')).toMatchObject({
-      state: 'unsupported',
-      reason: 'payload_decryption_not_implemented',
+      state: 'not_run',
+      reason: 'no_live_evidence',
     });
   });
 
@@ -100,7 +105,10 @@ describe('Cowork 21 accounts and credential checks', () => {
     });
     expect(slack.account?.ingressPath).toBe(`/v1/channel-ingress/slack/${slack.account?.id}`);
     expect((await w.overview(w.alice, 'discord')).account?.externalAccountId).toBe('424242');
-    expect((await w.overview(w.alice, 'wecom')).account?.externalAccountId).toBe('wwstandin01');
+    // ADR-0248: the corporation and its application.
+    expect((await w.overview(w.alice, 'wecom')).account?.externalAccountId).toBe(
+      'wwstandin01/1000002',
+    );
     expect((await w.overview(w.alice, 'lark')).account?.externalAccountId).toBe('cli_standin01');
     expect((await w.overview(w.alice, 'dingtalk')).account?.externalAccountId).toBe(
       'dingstandin01',

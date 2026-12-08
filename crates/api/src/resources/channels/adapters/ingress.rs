@@ -210,6 +210,83 @@ async fn accept(
     Ok(Entity(acknowledgement(provider, notice)).into_response())
 }
 
+/// `GET /v1/channel-ingress/wecom/{endpoint_id}` (Cowork 21b, ADR-0248): WeCom's URL
+/// verification handshake. The signed, fresh `echostr` is decrypted with the account's own
+/// `EncodingAESKey`, must be encrypted for its corporation, and is answered as plain text.
+/// Nothing is recorded. Other providers verify by `POST` and have no `GET` here.
+pub(super) async fn verify(
+    State(app): State<App>,
+    Extension(id): Extension<RequestId>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path((provider, endpoint)): Path<(String, String)>,
+    req: Request,
+) -> Response {
+    verify_inner(&app, peer, &provider, &endpoint, req)
+        .await
+        .unwrap_or_else(|e| e.response(&id))
+}
+
+async fn verify_inner(
+    app: &App,
+    peer: SocketAddr,
+    provider: &str,
+    endpoint: &str,
+    req: Request,
+) -> Result<Response, Problem> {
+    if Provider::parse(provider) != Some(Provider::Wecom) {
+        return Err(Problem::Missing);
+    }
+    if !app.loopback_integrations {
+        return Err(unavailable());
+    }
+    pool::consume(
+        &app.signal_webhook_limit,
+        &format!("channel:wecom:{}", peer.ip()),
+    )?;
+    let endpoint = parsed_uuid(endpoint)
+        .map(|u| u.to_string())
+        .ok_or(Problem::WebhookUnauthorized)?;
+    let mut tx = app.db.begin().await?;
+    let target = identity::endpoint_target(&mut tx, Provider::Wecom, &endpoint)
+        .await?
+        .ok_or(Problem::WebhookUnauthorized)?;
+    let mut ctx = service_scope(tx, target.tenant.clone()).await?;
+    let creds = resolve(
+        app,
+        &mut ctx,
+        &target.company,
+        Provider::Wecom,
+        &target.refs,
+    )
+    .await?
+    .ok_or(Problem::WebhookUnauthorized)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| Problem::Internal)?
+        .as_secs() as i64;
+    let echo = super::wecom::verify_url(req.uri().query(), &creds, now);
+    drop(creds);
+    let echo = match echo {
+        Err(Refusal::Unauthenticated) => return Err(Problem::WebhookUnauthorized),
+        _ if !target.verified => return Err(Problem::WebhookUnauthorized),
+        Err(_) => {
+            return Err(Problem::InvalidDetail(
+                "The verification request is not one this adapter reads.",
+            ));
+        }
+        Ok(e) => e,
+    };
+    ctx.tx.commit().await?;
+    Ok((
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "text/plain; charset=utf-8",
+        )],
+        echo,
+    )
+        .into_response())
+}
+
 /// The disposition of one authenticated message, before any effect.
 fn judge(
     provider: Provider,
@@ -218,10 +295,12 @@ fn judge(
     now: i64,
 ) -> (&'static str, &'static str) {
     // Lark states its tenant key and DingTalk its corp ID, neither of which is the stored app
-    // ID; only Slack's workspace is compared here. Discord's server ID is the conversation's
-    // scope, not the account's.
-    if provider == Provider::Slack
-        && let (Some(stated), Some(stored)) = (&m.account, &target.external)
+    // ID. Slack's workspace, Discord's application and WeCom's `{corp}/{agent}` (ADR-0248) are
+    // compared with the verified account (Cowork 21b).
+    if matches!(
+        provider,
+        Provider::Slack | Provider::Discord | Provider::Wecom
+    ) && let (Some(stated), Some(stored)) = (&m.account, &target.external)
         && stated != stored
     {
         return ("wrong_account", "");

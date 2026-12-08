@@ -91,8 +91,15 @@ pub async fn json(req: Request, next: Next) -> Response {
         .and_then(|s| s.parse::<mime::Mime>().ok());
     let has_body = parts.headers.contains_key(header::TRANSFER_ENCODING)
         || parts.headers.contains_key(header::CONTENT_LENGTH);
+    // Cowork 21b: WeCom callbacks are XML; only channel ingress keeps such a body (raw).
+    let xml_ingress = |m: &mime::Mime| {
+        parts.uri.path().starts_with("/v1/channel-ingress/")
+            && ["text/xml", "application/xml"]
+                .iter()
+                .any(|e| m.essence_str().eq_ignore_ascii_case(e))
+    };
     if let Some(mime) = content_type
-        && mime.essence_str().eq_ignore_ascii_case("application/json")
+        && (mime.essence_str().eq_ignore_ascii_case("application/json") || xml_ingress(&mime))
         && has_body
     {
         let charset = mime

@@ -3,6 +3,7 @@ import type {
   ChannelAdapterProvider,
   ChannelAdapterTest,
   ChannelCredentialRole,
+  ChannelEvidenceInvalidation,
   ChannelOperation,
   ChannelProviderPairing,
   ChannelQualification,
@@ -62,7 +63,65 @@ const REASON_TEXT: Record<ChannelQualification['reason'], string> = {
   payload_decryption_not_implemented:
     'This build verifies the provider’s signature but cannot decrypt its messages.',
   no_permitted_integration: 'There is no permitted integration for personal accounts.',
+  return_custody_unrepresentable:
+    'Returned files can’t yet be tied to a reviewed source, the exact bound recipient and a provider receipt for this provider.',
+  evidence_invalidated:
+    'A live run was recorded, but the account, its credentials or the adapter build changed since.',
+  live_evidence_current: 'Passed with a real account, for this account and adapter build.',
 };
+
+const INVALIDATION_TEXT: Record<ChannelEvidenceInvalidation, string> = {
+  identity: 'the provider account changes',
+  credential: 'its credentials change',
+  scope: 'the tested destination changes',
+  build: 'the adapter build changes',
+};
+
+const PREREQUISITE_TEXT: Record<string, string> = {
+  authorized_slack_workspace_and_installed_app:
+    'an authorized Slack workspace with the app installed',
+  authorized_discord_application_and_test_server:
+    'an authorized Discord application and test server',
+  authorized_wecom_corporate_application: 'an authorized WeCom corporate application',
+  provider_return_custody_schema: 'return custody that can represent this provider',
+};
+
+/**
+ * Cowork 21b: one operation's evidence in plain words — the stand-in suite (never qualifying),
+ * the live result or what it still needs, and what would invalidate it. Content-free.
+ */
+export function evidenceText(q: ChannelQualification): {
+  standIn: string;
+  live: string;
+  invalidates: string;
+} | null {
+  const e = q.evidence;
+  if (!e) return null;
+  const standIn = e.standIn
+    ? `Stand-in suite ${e.standIn.result} on ${e.standIn.recordedOn}${
+        e.standIn.current ? '' : ' (earlier build)'
+      }; does not qualify.`
+    : 'No stand-in suite for this operation.';
+  let live: string;
+  if (e.live.result === 'passed')
+    live = e.live.current
+      ? `Live run passed on ${e.live.recordedOn ?? 'an unrecorded date'}.`
+      : `Live run on ${e.live.recordedOn ?? 'an unrecorded date'} no longer applies: ${
+          INVALIDATION_TEXT[e.live.invalidation ?? 'build']
+        }.`;
+  else {
+    const need = e.live.missingPrerequisite
+      ? (PREREQUISITE_TEXT[e.live.missingPrerequisite] ?? e.live.missingPrerequisite)
+      : null;
+    live = `Live run ${e.live.result === 'blocked' ? 'blocked' : 'not run'}${
+      need ? `: needs ${need}` : ''
+    }.`;
+  }
+  const invalidates = e.invalidatedBy.length
+    ? `Invalidated when ${e.invalidatedBy.map((k) => INVALIDATION_TEXT[k]).join(', ')}.`
+    : '';
+  return { standIn, live, invalidates };
+}
 
 /** The badge and explanation for one qualification record. */
 export function qualificationLabel(q: ChannelQualification): {
@@ -78,6 +137,8 @@ export function qualificationLabel(q: ChannelQualification): {
       return { status: 'offline', text: 'Not supported', detail };
     case 'blocked':
       return { status: 'blocked', text: 'Blocked', detail };
+    case 'qualified':
+      return { status: 'verified', text: 'Qualified', detail };
   }
 }
 
