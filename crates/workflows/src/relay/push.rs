@@ -1,4 +1,5 @@
 mod corrections;
+mod cowork;
 mod deployments;
 mod people;
 mod task;
@@ -47,7 +48,8 @@ pub(super) async fn plan(db: &PgPool, tenant: &str, claim: &str, event_id: &str)
             "INSERT INTO push_deliveries
                 (tenant_id,subscription_id,company_id,kind,record_type,record_id,episode,event_id)
              SELECT s.tenant_id,s.id,$2::text::uuid,$3,$4,$5::text::uuid,$6,$7::text::uuid
-               FROM push_subscriptions s WHERE s.tenant_id=$1::text::uuid AND $3=ANY(s.kinds)
+               FROM push_subscriptions s WHERE s.tenant_id=$1::text::uuid
+                AND push_kind_enabled($3,s.kinds,s.tenant_id,s.id)
                 AND ($8::text[] IS NULL OR s.user_id=ANY($8::text[]::uuid[]))
              ON CONFLICT (subscription_id,episode) DO NOTHING",
         )
@@ -92,6 +94,8 @@ async fn candidates(tx: &mut Tx, ev: Event) -> Result<Vec<Candidate>> {
         "DeploymentVerificationLinked" | "DeploymentVerificationLinkWithdrawn" |
         "DeploymentVerificationRecorded" => return deployments::candidates(tx, &ev).await,
         "MemberSuspended" => return people::suspended(tx, &ev).await,
+        "CoworkTurnEnded" | "CoworkDecisionRequested" | "RoutineOccurrenceDecided"
+            if ev.record_type == "cowork_push_signal" => return cowork::candidates(tx, &ev).await,
         "RunOutcomeUnknownPersisted" if ev.record_type=="agent_run" => {
             let Some(episode) = payload_id(&ev, "episode") else { return Ok(vec![]); };
             sqlx::query_as(

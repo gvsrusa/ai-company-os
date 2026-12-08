@@ -3,6 +3,7 @@ use crate::resources::{member_scope, work_queue::action};
 
 /// Evaluate every attempt as the subscriber, including retries. Hold checks run as
 /// the service only after the subscriber's current work and episode have been established.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn eligible(
     app: &App,
     tenant: &str,
@@ -11,6 +12,7 @@ pub(super) async fn eligible(
     episode: &str,
     record: &str,
     subscription: &str,
+    delivery: &str,
 ) -> Result<Result<Value, &'static str>, Problem> {
     let mut ctx = match member_scope(app, user.to_owned(), tenant.to_owned(), "tenant.read").await {
         Ok(ctx) => ctx,
@@ -24,19 +26,21 @@ pub(super) async fn eligible(
         Ok(alert) => alert,
         Err(reason) => return Ok(Err(reason)),
     };
+    let cowork = preferences::source::body(kind);
     if !matches!(
         kind,
         "review_answer" | "review_returned" | "knowledge_reopened"
-    ) && let Some(reason) = holds::check(
-        app,
-        tenant,
-        subscription,
-        kind,
-        episode,
-        record,
-        &alert.item,
-    )
-    .await?
+    ) && cowork.is_none()
+        && let Some(reason) = holds::check(
+            app,
+            tenant,
+            subscription,
+            kind,
+            episode,
+            record,
+            &alert.item,
+        )
+        .await?
     {
         return Ok(Err(reason));
     }
@@ -49,6 +53,8 @@ pub(super) async fn eligible(
         "A failed run needs someone to act in"
     } else if queue_kind == "rework_requested" && !alert.item["routedFrom"].is_null() {
         "Requested rework needs someone to start it in"
+    } else if let Some(prefix) = cowork {
+        prefix
     } else {
         match kind {
             "review_answer" => "A teammate answered your review question in",
@@ -92,7 +98,17 @@ pub(super) async fn eligible(
     } else {
         queue_kind
     };
+    // ADR-0247: a Cowork alert opens its authenticated delivery link (rechecked on click) and
+    // carries an opaque tag; the content path stays server-side.
+    let (url, tag) = if cowork.is_some() {
+        (
+            format!("/t/{tenant}/notifications/{subscription}/open/{delivery}"),
+            preferences::source::tag(subscription, episode),
+        )
+    } else {
+        (alert.path, format!("{tag_kind}:{record}"))
+    };
     Ok(Ok(
-        json!({"title":"AI Company OS","body":format!("{prefix} {name}."),"url":alert.path,"tag":format!("{tag_kind}:{record}")}),
+        json!({"title":"AI Company OS","body":format!("{prefix} {name}."),"url":url,"tag":tag}),
     ))
 }

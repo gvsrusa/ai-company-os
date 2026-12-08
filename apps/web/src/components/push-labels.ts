@@ -1,5 +1,5 @@
 import type { z } from 'zod';
-import type { PushLastDelivery } from '@aicos/contracts';
+import type { DeviceTestResult, PushLastDelivery } from '@aicos/contracts';
 
 /**
  * Notification kinds and delivery states in plain language, shared by the opt-in control, the
@@ -63,9 +63,53 @@ export const KINDS: { value: Kind; label: string; optIn?: true }[] = [
   },
 ];
 
-export const KIND_LABELS: Record<string, string> = Object.fromEntries(
-  KINDS.map((k) => [k.value, k.label]),
-);
+/**
+ * ADR-0247: the four Cowork classes, each chosen per browser on that browser's page (off until
+ * chosen). `field` is the class's name in the preferences contract.
+ */
+export const COWORK_CLASSES = [
+  {
+    value: 'turn_complete',
+    field: 'turnComplete',
+    label: 'Turn complete',
+    help: 'A Cowork turn you started finishes, fails or is stopped.',
+  },
+  {
+    value: 'needs_input',
+    field: 'needsInput',
+    label: 'Needs your input',
+    help: 'An AI employee asked a question on a turn you may decide.',
+  },
+  {
+    value: 'tool_permission',
+    field: 'toolPermission',
+    label: 'Tool permission',
+    help: 'A tool waits for your allow or deny on a turn you may decide.',
+  },
+  {
+    value: 'routine_event',
+    field: 'routineEvent',
+    label: 'Routine occurrence',
+    help: 'A routine you sponsor or ran now fires, is skipped, is denied or expires.',
+  },
+] as const;
+
+export const KIND_LABELS: Record<string, string> = Object.fromEntries([
+  ...KINDS.map((k) => [k.value, k.label]),
+  ...COWORK_CLASSES.map((c) => [c.value, `Cowork: ${c.label.toLowerCase()}`]),
+]);
+
+/** ADR-0247: the last device test's outcome in plain language. */
+export const DEVICE_TEST_TEXT: Record<z.infer<typeof DeviceTestResult>['outcome'], string> = {
+  accepted:
+    'Test accepted by the push service. Whether the browser showed it depends on the browser and device.',
+  rejected: 'Test refused by the push service.',
+  rate_limited: 'The push service asked to try later; the test was not delivered.',
+  network_uncertain:
+    'The connection to the push service failed; the test may or may not have arrived.',
+  not_configured: 'Not sent: browser notifications are not set up on this deployment.',
+  device_paused: 'Not sent: this browser is paused.',
+};
 
 type Last = z.infer<typeof PushLastDelivery>;
 /** ADR-0142: a short word for each state, and the badge tone it takes (outcomes only coloured). */

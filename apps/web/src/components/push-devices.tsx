@@ -173,6 +173,13 @@ export function PushDevices({
                         <Link className="text-[13px]" href={`/t/${tenantId}/notifications/${d.id}`}>
                           Recent deliveries<span className="sr-only"> for {name}</span>
                         </Link>
+                        {/* ADR-0247: this browser's Cowork alerts are chosen on its own page. */}
+                        <Link
+                          className="text-[13px]"
+                          href={`/t/${tenantId}/notifications/${d.id}#cowork-h`}
+                        >
+                          Cowork alerts<span className="sr-only"> for {name}</span>
+                        </Link>
                         <FormOverlay
                           size="sm"
                           title={d.pausedUntil ? 'Change the pause' : 'Pause this browser'}

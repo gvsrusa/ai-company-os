@@ -576,6 +576,12 @@ import {
   ComparisonStop,
 } from './comparison-groups.js';
 import {
+  CoworkNotificationPreferences,
+  CoworkNotificationPreferencesUpdate,
+  DeviceTestRequest,
+  DeviceTestResult,
+} from './notification-preferences.js';
+import {
   OneShotRoutine,
   OneShotRoutineApproval,
   OneShotRoutineList,
@@ -1129,6 +1135,10 @@ export const API_ROUTES = [
   // ADR-0193: pause one of the caller's browsers until a chosen time, or resume it now.
   ['put', '/v1/me/push-subscriptions/:subscriptionId/pause'],
   ['delete', '/v1/me/push-subscriptions/:subscriptionId/pause'],
+  // ADR-0247 (Cowork 19d): per-device Cowork event choices and an owner-triggered device test.
+  ['get', '/v1/me/push-subscriptions/:subscriptionId/cowork-preferences'],
+  ['put', '/v1/me/push-subscriptions/:subscriptionId/cowork-preferences'],
+  ['post', '/v1/me/push-subscriptions/:subscriptionId/cowork-preferences/test'],
   ['post', '/v1/tenants'],
   ['get', '/v1/tenants/:tenantId'],
   ['post', '/v1/tenants/:tenantId/companies'],
@@ -3976,6 +3986,30 @@ export function buildOpenApi(): OpenApiDocument {
           responses: {
             '200': { description: 'Resumed now', ...json(PushSubscription) },
             ...errors,
+          },
+        }),
+      },
+      // ADR-0247: four Cowork classes per browser, at an expected revision; one test a minute.
+      '/v1/me/push-subscriptions/{subscriptionId}/cowork-preferences': {
+        get: tenantGet({ subscriptionId: Uuid }, CoworkNotificationPreferences),
+        put: op({
+          requestParams: { header: tenantHeader, path: z.object({ subscriptionId: Uuid }) },
+          requestBody: json(CoworkNotificationPreferencesUpdate),
+          responses: {
+            '200': { description: 'Saved (or unchanged)', ...json(CoworkNotificationPreferences) },
+            ...errors,
+            '412': problem('The choices changed since they were read (precondition_failed)'),
+          },
+        }),
+      },
+      '/v1/me/push-subscriptions/{subscriptionId}/cowork-preferences/test': {
+        post: op({
+          requestParams: { header: tenantHeader, path: z.object({ subscriptionId: Uuid }) },
+          requestBody: json(DeviceTestRequest),
+          responses: {
+            '200': { description: 'The test outcome', ...json(DeviceTestResult) },
+            ...errors,
+            '429': problem('A test was sent to this browser less than a minute ago (rate_limited)'),
           },
         }),
       },
