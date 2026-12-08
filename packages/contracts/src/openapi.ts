@@ -532,6 +532,16 @@ import {
   TeamUpdate,
 } from './team-seats.js';
 import {
+  ComparisonAttemptEvidence,
+  ComparisonGroup,
+  ComparisonGroupCreate,
+  ComparisonGroupList,
+  ComparisonGroupPreview,
+  ComparisonGroupPreviewRequest,
+  ComparisonSelect,
+  ComparisonStop,
+} from './comparison-groups.js';
+import {
   OneShotRoutine,
   OneShotRoutineApproval,
   OneShotRoutineList,
@@ -1822,6 +1832,14 @@ export const API_ROUTES = [
   ['post', '/v1/teams/:teamId/seats'],
   ['patch', '/v1/teams/:teamId/seats/:seatId'],
   ['post', '/v1/teams/:teamId/seats/:seatId/controls'],
+  // ADR-0246 (Cowork 18): comparison groups, single-result selection and stop.
+  ['get', '/v1/tasks/:taskId/comparison-groups'],
+  ['post', '/v1/tasks/:taskId/comparison-groups'],
+  ['post', '/v1/tasks/:taskId/comparison-groups/preview'],
+  ['get', '/v1/comparison-groups/:groupId'],
+  ['get', '/v1/comparison-groups/:groupId/attempts/:attemptId/evidence'],
+  ['post', '/v1/comparison-groups/:groupId/selection'],
+  ['post', '/v1/comparison-groups/:groupId/stop'],
   // ADR-0231 (Cowork 19a): one-shot routines.
   ['post', '/v1/companies/:companyId/routines/preview'],
   ['get', '/v1/companies/:companyId/routines'],
@@ -3054,6 +3072,105 @@ function teamSeatPaths() {
             'Not offered in the seat state (`team_seat_control_unavailable`), key reused (`team_key_reused`) or the start path refused',
           ),
           '412': problem('Stale seat version'),
+          '428': problem('If-Match required'),
+        },
+      }),
+    },
+  };
+}
+
+/** ADR-0246 (Cowork 18): comparison groups, single-result selection and stop. */
+function comparisonGroupPaths() {
+  const task = z.object({ taskId: Uuid });
+  const group = z.object({ groupId: Uuid });
+  const attempt = z.object({ groupId: Uuid, attemptId: Uuid });
+  const ifMatch = tenantHeader.extend({ 'if-match': z.string() });
+  return {
+    '/v1/tasks/{taskId}/comparison-groups': {
+      get: op({
+        requestParams: { path: task, header: tenantHeader },
+        responses: {
+          '200': { description: "The task's comparison groups", ...json(ComparisonGroupList) },
+          ...errors,
+        },
+      }),
+      post: op({
+        requestParams: { path: task, header: tenantHeader },
+        requestBody: json(ComparisonGroupCreate),
+        responses: {
+          '200': { description: 'Replay', ...json(ComparisonGroup) },
+          '201': { description: 'Both attempts reserved and started', ...json(ComparisonGroup) },
+          ...errors,
+          '409': problem(
+            'Insufficient joint headroom (`comparison_headroom_insufficient`), a running group (`comparison_group_running`), key reused (`comparison_key_reused`), not comparable (`comparison_unavailable`) or the start path refused',
+          ),
+          '412': problem('The brief changed since the preview'),
+        },
+      }),
+    },
+    '/v1/tasks/{taskId}/comparison-groups/preview': {
+      post: op({
+        requestParams: { path: task, header: tenantHeader },
+        requestBody: json(ComparisonGroupPreviewRequest),
+        responses: {
+          '200': {
+            description: 'Pinned brief, reservations and headroom',
+            ...json(ComparisonGroupPreview),
+          },
+          ...errors,
+        },
+      }),
+    },
+    '/v1/comparison-groups/{groupId}': {
+      get: op({
+        requestParams: { path: group, header: tenantHeader },
+        responses: {
+          '200': { description: 'Both attempts side by side', ...json(ComparisonGroup) },
+          ...errors,
+        },
+      }),
+    },
+    '/v1/comparison-groups/{groupId}/attempts/{attemptId}/evidence': {
+      get: op({
+        requestParams: { path: attempt, header: tenantHeader },
+        responses: {
+          '200': {
+            description: "The attempt's final files (the open is recorded)",
+            ...json(ComparisonAttemptEvidence),
+          },
+          ...errors,
+        },
+      }),
+    },
+    '/v1/comparison-groups/{groupId}/selection': {
+      post: op({
+        requestParams: { path: group, header: ifMatch },
+        requestBody: json(ComparisonSelect),
+        responses: {
+          '200': { description: 'Replay', ...json(ComparisonGroup) },
+          '201': { description: 'Result selected', ...json(ComparisonGroup) },
+          ...errors,
+          '403': problem(
+            'Not an owner, admin or the task reviewer (`comparison_selector_required`)',
+          ),
+          '409': problem(
+            'Already selected (`comparison_already_selected`), stopped (`comparison_group_stopped`), unopened evidence (`comparison_evidence_unopened`), not selectable (`comparison_output_ineligible`) or key reused (`comparison_key_reused`)',
+          ),
+          '412': problem('Stale group revision or output digest'),
+          '428': problem('If-Match required'),
+        },
+      }),
+    },
+    '/v1/comparison-groups/{groupId}/stop': {
+      post: op({
+        requestParams: { path: group, header: ifMatch },
+        requestBody: json(ComparisonStop),
+        responses: {
+          '200': { description: 'Group stopped', ...json(ComparisonGroup) },
+          ...errors,
+          '403': problem('Not allowed to stop this group (`comparison_stop_forbidden`)'),
+          '409': problem('Already stopped (`comparison_group_stopped`)'),
+          '412': problem('Stale group revision'),
           '428': problem('If-Match required'),
         },
       }),
@@ -6217,6 +6334,7 @@ export function buildOpenApi(): OpenApiDocument {
       ...teamMailPaths(),
       ...teamAssignmentPaths(),
       ...teamSeatPaths(),
+      ...comparisonGroupPaths(),
       ...folderIntakePaths(),
       ...oneShotRoutinePaths(),
       ...recurringRoutinePaths(),

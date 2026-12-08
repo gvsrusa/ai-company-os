@@ -1048,6 +1048,11 @@ export default async function TaskRecord({
           {write && d.task.state === 'ready' && !live && (
             <MandateStart tenantId={tenantId} taskId={taskId} agents={agents} />
           )}
+          {d.task.repositoryId && (
+            <p className="m-0 mb-3 text-[13px]">
+              <Link href={`/t/${tenantId}/task/${taskId}/comparisons`}>Compare two attempts</Link>
+            </p>
+          )}
 
           {write && moves.length > 0 && (
             <section
