@@ -100,7 +100,10 @@ pub async fn json(req: Request, next: Next) -> Response {
             .map_or("utf-8", |v| v.as_str());
         let path = parts.uri.path();
         let signal = path == "/webhooks/signals" || path.starts_with("/webhooks/signals/");
-        let webhook = signal || path == "/webhooks/github" || path.starts_with("/webhooks/github/");
+        let webhook = signal
+            || path == "/webhooks/github"
+            || path.starts_with("/webhooks/github/")
+            || path.starts_with("/v1/channel-ingress/");
         let limit = if signal { 256 * 1024 } else { LIMIT };
         let result = read_bytes(&parts.headers, body, limit)
             .await

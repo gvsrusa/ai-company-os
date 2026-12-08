@@ -444,6 +444,16 @@ import {
   ChannelReturnSourceList,
 } from './channel-pairing.js';
 import {
+  ChannelAccountConfigure,
+  ChannelAdapterChallengeCreate,
+  ChannelAdapterChallengeCreated,
+  ChannelAdapterOverview,
+  ChannelAdapterProvider,
+  ChannelAdapterTest,
+  ChannelAdapterTestRun,
+  ChannelIngressAck,
+} from './channel-adapters.js';
+import {
   FeedbackOverview,
   FeedbackPreview,
   FeedbackReconcile,
@@ -1806,6 +1816,12 @@ export const API_ROUTES = [
   ['get', '/v1/channel-return-requests/:requestId/preview'],
   ['post', '/v1/channel-return-requests/:requestId/confirm'],
   ['post', '/v1/channel-return-requests/:requestId/reject'],
+  // Cowork 21 (ADR-0232, shared identity of 0235): six further adapters, qualified per operation.
+  ['get', '/v1/companies/:companyId/channels/:provider'],
+  ['put', '/v1/companies/:companyId/channels/:provider'],
+  ['post', '/v1/companies/:companyId/channels/:provider/challenges'],
+  ['post', '/v1/companies/:companyId/channels/:provider/tests'],
+  ['post', '/v1/channel-ingress/:provider/:endpointId'],
   // ADR-0239 (Cowork 27): reviewed support reports and confirmed delivery.
   ['get', '/v1/companies/:companyId/feedback'],
   ['put', '/v1/companies/:companyId/feedback/destination'],
@@ -2268,6 +2284,87 @@ function channelBindingPaths() {
           '400': problem('Not a Telegram update'),
           '401': problem('Unknown endpoint, unverified bot or wrong secret'),
           '429': problem('Too many deliveries from this client IP'),
+        },
+      },
+    },
+  };
+}
+
+/** Cowork 21: Slack, Discord, WeCom, Lark, DingTalk and personal WeChat adapters. */
+function channelAdapterPaths() {
+  const path = z.object({ companyId: Uuid, provider: ChannelAdapterProvider });
+  const notPermitted = 'Personal WeChat (`channel_provider_not_permitted`)';
+  return {
+    '/v1/companies/{companyId}/channels/{provider}': {
+      get: op({
+        requestParams: { path, header: tenantHeader },
+        responses: {
+          '200': {
+            description: 'Account, one qualification record per operation, and open challenge',
+            ...json(ChannelAdapterOverview),
+          },
+          ...errors,
+        },
+      }),
+      put: op({
+        requestParams: { path, header: tenantHeader },
+        requestBody: json(ChannelAccountConfigure),
+        responses: {
+          '200': {
+            description: 'Saved; unverified until a credential check passes',
+            ...json(ChannelAdapterOverview),
+          },
+          ...errors,
+          '409': problem(notPermitted),
+          '412': problem('The account changed since it was read'),
+        },
+      }),
+    },
+    '/v1/companies/{companyId}/channels/{provider}/challenges': {
+      post: op({
+        requestParams: { path, header: tenantHeader },
+        requestBody: json(ChannelAdapterChallengeCreate),
+        responses: {
+          '201': { description: 'One-use pairing code', ...json(ChannelAdapterChallengeCreated) },
+          ...errors,
+          '409': problem(
+            `Unverified account (\`channel_account_unverified\`), already bound (\`channel_binding_exists\`) or ${notPermitted}`,
+          ),
+        },
+      }),
+    },
+    '/v1/companies/{companyId}/channels/{provider}/tests': {
+      post: op({
+        requestParams: { path, header: tenantHeader },
+        requestBody: json(ChannelAdapterTestRun),
+        responses: {
+          '200': {
+            description: 'The observation; a stand-in observation never qualifies',
+            ...json(ChannelAdapterTest),
+          },
+          ...errors,
+          '409': problem(
+            `No account (\`channel_account_unverified\`), another provider account while bound (\`channel_account_in_use\`), unsupported operation (\`channel_operation_unsupported\`) or ${notPermitted}`,
+          ),
+        },
+      }),
+    },
+    '/v1/channel-ingress/{provider}/{endpointId}': {
+      post: {
+        // Authenticated by the provider's own signature or token, not a bearer token.
+        security: [],
+        requestParams: {
+          path: z.object({ provider: ChannelAdapterProvider, endpointId: Uuid }),
+        },
+        responses: {
+          '200': { description: 'Handshake answer or acknowledgement', ...json(ChannelIngressAck) },
+          '400': errors['400'],
+          '401': errors['401'],
+          '404': errors['404'],
+          '409': problem(
+            'Live ingress disabled (`channel_adapter_unavailable`), unreadable callback (`channel_operation_unsupported`) or personal WeChat (`channel_provider_not_permitted`)',
+          ),
+          '429': problem('Rate limited'),
         },
       },
     },
@@ -5820,6 +5917,7 @@ export function buildOpenApi(): OpenApiDocument {
       ...recurringRoutinePaths(),
       ...channelBindingPaths(),
       ...channelPairingPaths(),
+      ...channelAdapterPaths(),
       ...feedbackPaths(),
       ...browserSessionPaths(),
       '/v1/companies/{companyId}/execution-policy': {
