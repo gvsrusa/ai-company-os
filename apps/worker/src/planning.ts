@@ -16,6 +16,7 @@ import {
 import { parsePlanOutput, PLAN_MAX_TASKS } from '@aicos/contracts';
 import { withRunTx, type DB, type PlanDraftsTable } from '@aicos/database';
 import { SecretRevoked, SecretStoreNotConfigured, SecretUnavailable } from '@aicos/integrations';
+import { keyRotation, loadKeyGroup, type KeyRotation } from './key-rotation.js';
 import { sql, type Selectable } from 'kysely';
 import type { Deps } from './activities.js';
 import { resolveInTx } from './vault.js';
@@ -176,6 +177,8 @@ async function adapterFor(
   adapter: ModelAdapter;
   pricing: ModelAdapter['pricing'];
   endpointVersion: number | null;
+  /** ADR-0225 item 7: the endpoint's key group, rotated instead of its single credential. */
+  keys?: KeyRotation;
 }> {
   const compatible = parseOpenAICompatibleRoute(route);
   const e = compatible
@@ -198,8 +201,9 @@ async function adapterFor(
         storeCompletions: e.store_completions,
       }
     : null;
+  const group = endpoint ? await loadKeyGroup(trx, d.company_id, route) : null;
   let credential: string | null = null;
-  if (e?.credential_ref)
+  if (e?.credential_ref && !group)
     try {
       credential = await resolveInTx(
         trx,
@@ -218,6 +222,7 @@ async function adapterFor(
     adapter,
     pricing: endpoint?.pricing ?? adapter.pricing,
     endpointVersion: e?.version ?? null,
+    ...(group && endpoint ? { keys: keyRotation(group, deps, env, route, endpoint) } : {}),
   };
 }
 
@@ -512,23 +517,29 @@ export function createPlanningActivities(deps: Deps) {
         try {
           // ADR-0069: each route attempt is authorized against the project's monthly ledger
           // first, and settled from its usage even when the answer is then rejected.
-          const { res: r, costMicros } = await authorizedChat(db, env, deps.log, {
-            key: `plan:1:${i + 1}`,
-            step: 'plan',
-            attempt: 1,
-            route,
-            endpointVersion: chosen.endpointVersion,
-            pricing: chosen.pricing,
-            adapter: chosen.adapter,
-            request: {
-              messages,
-              tools: [],
-              timeoutMs,
-              // ADR-0119: sent to every adapter (Ollama as num_predict, OpenAI-compatible as
-              // max_tokens); a fallback route gets what the earlier routes left.
-              maxOutputTokens: stepOutputAllowance(d.limits.maxTotalTokens, usage),
+          const { res: r, costMicros } = await authorizedChat(
+            db,
+            env,
+            deps.log,
+            {
+              key: `plan:1:${i + 1}`,
+              step: 'plan',
+              attempt: 1,
+              route,
+              endpointVersion: chosen.endpointVersion,
+              pricing: chosen.pricing,
+              adapter: chosen.adapter,
+              request: {
+                messages,
+                tools: [],
+                timeoutMs,
+                // ADR-0119: sent to every adapter (Ollama as num_predict, OpenAI-compatible as
+                // max_tokens); a fallback route gets what the earlier routes left.
+                maxOutputTokens: stepOutputAllowance(d.limits.maxTotalTokens, usage),
+              },
             },
-          });
+            chosen.keys,
+          );
           return await judge(r, costMicros, route);
         } catch (e) {
           if (generationStopped(e))

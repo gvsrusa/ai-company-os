@@ -13,7 +13,8 @@
 //! `GET  /v1/companies/{company_id}/model-key-batches/{batch_id}` and
 //!   `GET  /v1/companies/{company_id}/model-key-attempts/{attempt_id}` (`run.read`).
 //!
-//! `ordered_references` is the selection hook worker callers use (integrator-owned wiring).
+//! `ordered_references` selects for a rotating batch; run and planning calls select the same way in
+//! the worker (`crates/workflows` `key_rotation`, ADR-0225 item 7). Backoffs count run attempts too.
 use super::*;
 use crate::tenants::{issue, type_name};
 use aicos_models::key_group;
@@ -298,6 +299,22 @@ async fn latest_attempts(
         .collect()
 }
 
+/// The rate-limit backoff (Unix seconds) each reference of a group is in now, decided by its
+/// latest attempt of a reviewed batch or of a run's call (0232 `auth.model_key_backoffs`).
+pub(crate) async fn backoffs(tx: &mut Tx, group: &str) -> Result<HashMap<String, i64>, Problem> {
+    let rows: Vec<(String, Option<i64>)> = sqlx::query_as(
+        "SELECT credential_ref,extract(epoch FROM backoff_until)::bigint
+           FROM auth.model_key_backoffs($1::text::uuid)",
+    )
+    .bind(group)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(r, b)| b.map(|b| (r, b)))
+        .collect())
+}
+
 async fn now_epoch(tx: &mut Tx) -> Result<i64, Problem> {
     Ok(
         sqlx::query_scalar("SELECT extract(epoch FROM now())::bigint")
@@ -326,7 +343,7 @@ pub(crate) async fn ordered_references(
     let Some(g) = group(tx, company, endpoint).await? else {
         return Ok(None);
     };
-    let latest = latest_attempts(tx, &g.id).await?;
+    let backoff = backoffs(tx, &g.id).await?;
     let now = now_epoch(tx).await?;
     let members: Vec<key_group::Member> = g
         .members
@@ -334,7 +351,7 @@ pub(crate) async fn ordered_references(
         .map(|m| key_group::Member {
             position: m.position as u8,
             enabled: m.enabled,
-            backoff_until: latest.get(&m.credential_ref).and_then(|(_, b)| *b),
+            backoff_until: backoff.get(&m.credential_ref).copied(),
         })
         .collect();
     Ok(Some(
@@ -393,6 +410,7 @@ async fn item(
         let refs: Vec<String> = g.members.iter().map(|m| m.credential_ref.clone()).collect();
         let state = references(tx, company, &refs).await?;
         let latest = latest_attempts(tx, &g.id).await?;
+        let backoff = backoffs(tx, &g.id).await?;
         let now = now_epoch(tx).await?;
         for m in &g.members {
             let r = state.get(&m.credential_ref);
@@ -400,7 +418,7 @@ async fn item(
             let member = key_group::Member {
                 position: m.position as u8,
                 enabled: m.enabled,
-                backoff_until: last.and_then(|(_, b)| *b),
+                backoff_until: backoff.get(&m.credential_ref).copied(),
             };
             let stale = last.and_then(|(a, _)| stale_reason(a, e, r));
             members.push(json!({

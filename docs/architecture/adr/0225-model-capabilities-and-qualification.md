@@ -162,9 +162,56 @@ Source: `docs/design/cowork/BATCH4.md` §08b, decided under the founder's delega
    amendment of this addendum; an endpoint with a key group is used by run calls through its
    single `credential_ref` until then.
 
+   **Amendment (2026-12-08, Cowork 08b follow-up, migration `0232_model_key_run_attempts`):
+   wired for hosted run and planning calls in both workers.** This supersedes the status above.
+   - _Worker reads._ `aicos_worker` may SELECT `model_key_groups` (id, scope, revision) and
+     `model_key_group_members` only where the group's endpoint is readable to the worker, i.e. one
+     its current run or planning run names in a recorded route (the 0015/0046 `model_endpoints`
+     worker policies), and the selection columns of `model_key_attempts` (reference, disposition,
+     backoff, time) for those groups. It has no write grant on any 0210 table and cannot see
+     another endpoint's group. `auth.model_key_backoffs(group)` (SECURITY INVOKER, caller's RLS)
+     returns each reference's backoff from its latest attempt, batch or run, so a 429 seen by a
+     run also takes the key out of batch selection and the key-group page, and vice versa. A
+     planning run, which 0054 lets read only the secret its endpoint's `credential_ref` names, may
+     also read the secrets the current members of that endpoint's group name, while its draft is
+     generating (an agent run already reads its company's secrets, 0031).
+   - _Transport._ `ModelFailure` (Rust) and `ModelError` (TypeScript) carry the provider's HTTP
+     status and a 429's `Retry-After`; the native model transport (`aicos_models::http`, the Node
+     addon) now returns that header so both workers compute the same backoff.
+   - _Run attempts._ `model_key_run_attempts` records each reference a run's call tries: run id
+     (`app.run_id`), group revision, endpoint version, route, the call's ledger key, sequence,
+     position, reference, the secret's version and `spend_key`, the reference's own
+     `model_spend_reservations.attempt_key` (composite FK). Inside the existing claim
+     (`authorized_chat` in `crates/workflows` `spend.rs`; `authorizedChat` in `apps/worker`
+     `spend.ts`), the reference's reservation `<call key>:r<n>` (same request body, same bound) and
+     its `claimed` row are written in one transaction and committed before transmission; a
+     reservation dated in a UTC month that has already ended is rolled back and authorized again.
+     The row is finished once (guard trigger): 401/403 `invalidCredential`, 404 `notEntitled`, 429
+     `rateLimited` (backoff from `Retry-After`, 1 s–1 h, default 60 s) release only that
+     reservation and the call tries the next reference; a 5xx, deadline, transport failure after
+     sending or an unmetered priced answer is `ambiguous`, keeps its hold and stops the rotation
+     (the existing route fallback and Temporal retry then apply unchanged); another 4xx (`failed`)
+     or a connection that never opened (`unreachable`) releases and stops (same destination: the
+     next key cannot fare better). A reference that cannot be resolved (missing, revoked, no
+     keyring) is recorded `refused` with no reservation and the call advances. At most one hold
+     of a call exists at a time, so rotation never exceeds the call's original bound; a replayed
+     attempt finds its ledger key `existing` and sends nothing. Disabled or backed-off members are
+     not tried; when none is left the call is not sent (transient when only backoff excludes them).
+   - _Unchanged._ An endpoint without a group keeps its single `credential_ref` (no attempt rows,
+     unsuffixed ledger key). Private worker pools keep the single-credential path: pool jobs
+     resolve only `env:` references on the pool's host, and a group holds only company `vault:`
+     references, which pools refuse (ADR-0047); the pool path therefore cannot use groups.
+   - _Tests._ `crates/workflows` `key_rotation` unit tests;
+     `tests/integration/cowork-model-key-run-rotation.api.test.ts` (two keys with one refused,
+     429 backoff across runs, 503 stop with the hold kept, revoked/disabled references, no-group
+     path, a planning call, no second claim or finish of one reservation; run with
+     `AICOS_TEST_NATIVE_WORKFLOWS=true` for the Rust worker) and
+     `tests/security/cowork-model-key-run-rotation.api.test.ts` (worker least privilege). The
+     evidence is a local stand-in; no real provider's rotation is qualified.
+
 RLS: ENABLE + FORCE on all four tables, tenant + active member for reads, owner/admin as
 themselves for inserts, the claimer for finishing an attempt; composite tenant/company FKs; the
-worker role has no grant. No secret value is stored in any row, event, receipt or log.
+worker role has no grant in 0210 (0232 adds the scoped reads described in item 7's amendment). No secret value is stored in any row, event, receipt or log.
 
 Not yet qualified: no real provider's discovery or key rotation has been exercised; evidence comes
 from a controlled local responder. Private Ollama has no endpoint row and therefore no key group.

@@ -885,12 +885,12 @@ async fn run(
     } else {
         Vec::new()
     };
-    let latest = latest_attempts(&mut ctx.tx, &g.id).await?;
+    let backoff = backoffs(&mut ctx.tx, &g.id).await?;
     let now = now_epoch(&mut ctx.tx).await?;
     let member = |m: &MemberRow| key_group::Member {
         position: m.position as u8,
         enabled: m.enabled,
-        backoff_until: latest.get(&m.credential_ref).and_then(|(_, b)| *b),
+        backoff_until: backoff.get(&m.credential_ref).copied(),
     };
     let mut steps: Vec<Step> = Vec::new();
     let mut push = |m: &MemberRow, skip: Option<(&'static str, String)>| {

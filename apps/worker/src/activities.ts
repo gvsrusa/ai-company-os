@@ -80,6 +80,7 @@ import {
 import { vaultSecretName, type MasterKeyring, type RepositoryService } from '@aicos/integrations';
 import type { ModelRegistry } from './models.js';
 import { resolveInTx } from './vault.js';
+import { keyRotation, loadKeyGroup, type KeyRotation } from './key-rotation.js';
 import {
   artifactText,
   assertContinuationRepository,
@@ -748,6 +749,8 @@ async function adapterFor(
   adapter: ModelAdapter;
   pricing: ModelAdapter['pricing'];
   endpointVersion: number | null;
+  /** ADR-0225 item 7: the endpoint's key group, rotated instead of its single credential. */
+  keys?: KeyRotation;
 }> {
   try {
     const compatible = parseOpenAICompatibleRoute(route);
@@ -771,21 +774,26 @@ async function adapterFor(
           storeCompletions: e.store_completions,
         }
       : null;
-    // Resolved per use in the run's scope, never cached (ADR-0028, ADR-0047).
-    const credential = e?.credential_ref
-      ? await resolveInTx(
-          trx,
-          { db: deps.db, keyring: deps.secretKeyring ?? null, log: deps.log },
-          e.credential_ref,
-          env.tenantId,
-          companyId,
-        )
-      : null;
+    const group = endpoint ? await loadKeyGroup(trx, companyId, route) : null;
+    // Resolved per use in the run's scope, never cached (ADR-0028, ADR-0047). An endpoint with a
+    // key group resolves each reference per attempt instead.
+    const credential = group
+      ? null
+      : e?.credential_ref
+        ? await resolveInTx(
+            trx,
+            { db: deps.db, keyring: deps.secretKeyring ?? null, log: deps.log },
+            e.credential_ref,
+            env.tenantId,
+            companyId,
+          )
+        : null;
     const adapter = deps.modelFor(route, { tenantId: env.tenantId, endpoint, credential });
     return {
       adapter,
       pricing: endpoint?.pricing ?? adapter.pricing,
       endpointVersion: e?.version ?? null,
+      ...(group && endpoint ? { keys: keyRotation(group, deps, env, route, endpoint) } : {}),
     };
   } catch (e) {
     throw ApplicationFailure.nonRetryable(
@@ -1138,7 +1146,7 @@ export function createActivities(deps: Deps) {
           throw deadlinePassed(run.deadline_at);
         const routes = routesOf(run);
         const route = routes[input.routeIndex] ?? routes[0] ?? '';
-        const { adapter, pricing, endpointVersion } = await adapterFor(
+        const { adapter, pricing, endpointVersion, keys } = await adapterFor(
           trx,
           deps,
           env,
@@ -1160,6 +1168,7 @@ export function createActivities(deps: Deps) {
           adapter,
           pricing,
           endpointVersion,
+          ...(keys ? { keys } : {}),
           maxTotalTokens: run.limits.maxTotalTokens,
           recordedUsage: run.usage,
           deadline: run.deadline_at,
@@ -1195,6 +1204,7 @@ export function createActivities(deps: Deps) {
           adapter: ModelAdapter;
           pricing: ModelAdapter['pricing'];
           endpointVersion: number | null;
+          keys?: KeyRotation;
         },
         routeAttempt: 1 | 2,
       ) => {
@@ -1204,16 +1214,22 @@ export function createActivities(deps: Deps) {
         // aborts the in-flight model request.
         const beat = setInterval(() => activity.heartbeat(), 5000);
         try {
-          const { res, costMicros } = await authorizedChat(db, env, deps.log, {
-            key: `${input.seq}:${activity.info.attempt}:${routeAttempt}`,
-            step: String(input.seq),
-            attempt: activity.info.attempt,
-            route: a.route,
-            endpointVersion: a.endpointVersion,
-            pricing: a.pricing,
-            adapter: a.adapter,
-            request: { ...request, timeoutMs: boundedTimeout(timeoutMs, deadline, started) },
-          });
+          const { res, costMicros } = await authorizedChat(
+            db,
+            env,
+            deps.log,
+            {
+              key: `${input.seq}:${activity.info.attempt}:${routeAttempt}`,
+              step: String(input.seq),
+              attempt: activity.info.attempt,
+              route: a.route,
+              endpointVersion: a.endpointVersion,
+              pricing: a.pricing,
+              adapter: a.adapter,
+              request: { ...request, timeoutMs: boundedTimeout(timeoutMs, deadline, started) },
+            },
+            a.keys,
+          );
           await recordCall(env, companyId, a.route, {
             ok: true,
             latencyMs: Date.now() - started,

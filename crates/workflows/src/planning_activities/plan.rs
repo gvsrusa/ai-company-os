@@ -3,7 +3,7 @@ use super::{
     rejected, text,
 };
 use crate::hosted::{
-    credentials,
+    credentials, key_rotation,
     spend::{self, Call, ChatError, ChatRequest, Pricing, clipped, integer},
 };
 use aicos_worker_execution::model;
@@ -205,7 +205,15 @@ pub(super) async fn run(
     {
         let mut tx = app.host.transaction(scope).await?;
         let endpoint = credentials::endpoint(&mut tx, text(&d, "company_id"), route).await?;
+        // ADR-0225 item 7: a hosted call through an endpoint with a key group rotates its
+        // references; a private pool keeps the single credential (pools never hold vault keys).
+        let keys = if pool {
+            None
+        } else {
+            key_rotation::load(&mut tx, text(&d, "company_id"), route).await?
+        };
         let secret = if !pool
+            && keys.is_none()
             && let Some(reference) = endpoint["credentialRef"].as_str().filter(|s| !s.is_empty())
         {
             match credentials::resolve(&app.host, &mut tx, scope, text(&d, "company_id"), reference)
@@ -286,6 +294,7 @@ pub(super) async fn run(
                 tools: &tools,
                 allowance,
                 timeout,
+                keys: keys.as_ref(),
             };
             let pending =
                 spend::authorized_chat(&app.host, scope, &app.http, call, request, &cancel);

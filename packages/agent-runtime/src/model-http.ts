@@ -43,7 +43,10 @@ export async function modelHttp(url: URL, init: RequestInit): Promise<Response> 
       );
     }
     const empty = [204, 205, 304].includes(reply.status);
-    return new Response(empty ? null : new Uint8Array(reply.body), { status: reply.status });
+    return new Response(empty ? null : new Uint8Array(reply.body), {
+      status: reply.status,
+      ...(reply.retryAfter ? { headers: { 'retry-after': reply.retryAfter } } : {}),
+    });
   } finally {
     signal?.removeEventListener('abort', stop);
   }

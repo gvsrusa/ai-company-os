@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { ApplicationFailure } from '@temporalio/common';
-import { sql, type Kysely } from 'kysely';
+import { sql, type Kysely, type Transaction } from 'kysely';
 import type { Logger } from 'pino';
 import {
   callCostMicros,
@@ -17,6 +17,7 @@ import {
 import { withRunTx, type DB } from '@aicos/database';
 import { usdFromMicros } from '@aicos/domain';
 import { fenced, FENCE_FAILURES } from './run-fence.js';
+import { rotatingChat, type KeyRotation } from './key-rotation.js';
 
 /**
  * Model-spend ledger calls of the run-bound worker (ADR-0069). Every provider call is authorized
@@ -144,6 +145,12 @@ export async function reserveCall(
     request: ModelRequest | null;
     pool?: boolean;
   },
+  /**
+   * Runs in the reserving transaction when the call was reserved, before it commits (ADR-0225
+   * item 7: a key-group attempt is claimed together with its reservation). Throwing rolls both
+   * back.
+   */
+  claim?: (trx: Transaction<DB>, reserved: Record<string, unknown>) => Promise<void>,
 ): Promise<Authorization> {
   const bound = a.adapter && a.request ? callBound(a.adapter, a.request) : null;
   const priced = isPriced(a.pricing);
@@ -158,7 +165,9 @@ export async function reserveCall(
         ${priced && bound ? bound.promptTokens : null}::bigint,
         ${priced && bound ? bound.outputTokens : null}::bigint,
         ${digest}, ${a.pool ?? false}) AS r`.execute(trx);
-      return r.rows[0]?.r ?? { outcome: 'no_run' };
+      const out = r.rows[0]?.r ?? { outcome: 'no_run' };
+      if (claim && out.outcome === 'reserved') await claim(trx, out);
+      return out;
     }),
   );
   return {
@@ -255,21 +264,26 @@ export const utcMonthNow = (now = new Date()) =>
  * and authorized again in the new month. Refusals throw a non-retryable ApplicationFailure
  * before any network I/O.
  */
+export interface ChatCall {
+  key: string;
+  step: string;
+  attempt: number;
+  route: string;
+  endpointVersion: number | null;
+  pricing: ModelPricing;
+  adapter: ModelAdapter;
+  request: ModelRequest;
+}
+
 export async function authorizedChat(
   db: Kysely<DB>,
   env: WorkEnvelope,
   log: Logger,
-  a: {
-    key: string;
-    step: string;
-    attempt: number;
-    route: string;
-    endpointVersion: number | null;
-    pricing: ModelPricing;
-    adapter: ModelAdapter;
-    request: ModelRequest;
-  },
+  a: ChatCall,
+  /** The endpoint's key group (ADR-0225 item 7): rotate its references instead. */
+  keys?: KeyRotation,
 ): Promise<{ res: ModelResponse; costMicros: number }> {
+  if (keys) return rotatingChat(db, env, log, a, keys);
   let auth = await reserveCall(db, env, a);
   if (auth.result.outcome !== 'reserved') throw refusalFailure(auth.result, a.route);
   if (auth.result.month !== utcMonthNow()) {
@@ -277,7 +291,20 @@ export async function authorizedChat(
     auth = await reserveCall(db, env, { ...a, key: `${a.key}:m` });
     if (auth.result.outcome !== 'reserved') throw refusalFailure(auth.result, a.route);
   }
-  const key = auth.key;
+  return sendReserved(db, env, log, auth.key, a);
+}
+
+/**
+ * Sends one reserved call once, then settles from its usage, releases the hold (provably not
+ * sent or refused) or keeps it in full (ambiguous).
+ */
+export async function sendReserved(
+  db: Kysely<DB>,
+  env: WorkEnvelope,
+  log: Logger,
+  key: string,
+  a: ChatCall,
+): Promise<{ res: ModelResponse; costMicros: number }> {
   const quietly = async (what: string, f: () => Promise<unknown>) => {
     try {
       await f();

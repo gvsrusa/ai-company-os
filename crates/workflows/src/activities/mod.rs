@@ -3,6 +3,7 @@ mod brief;
 mod catalog;
 pub mod credentials;
 mod finish;
+pub mod key_rotation;
 pub mod model;
 mod pool_compat;
 mod pool_job;
