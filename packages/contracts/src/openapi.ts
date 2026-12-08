@@ -323,6 +323,17 @@ import {
   OneShotRoutineTerms,
 } from './oneshot-routines.js';
 import {
+  RecurringDraftApproval,
+  RecurringResumePreview,
+  RecurringRoutine,
+  RecurringRoutineApproval,
+  RecurringRoutineList,
+  RecurringRoutinePreview,
+  RecurringRoutineProposal,
+  RecurringRoutineResume,
+  RecurringRoutineTerms,
+} from './routine-recurrence.js';
+import {
   CliInventoryReceipt,
   CliInventoryReport,
   InstallationCliInventory,
@@ -1420,6 +1431,18 @@ export const API_ROUTES = [
   ['post', '/v1/companies/:companyId/routines'],
   ['get', '/v1/routines/:routineId'],
   ['post', '/v1/routines/:routineId/cancel'],
+  // ADR-0231 addendum (Cowork 19b): recurring routines.
+  ['post', '/v1/companies/:companyId/recurring-routines/preview'],
+  ['get', '/v1/companies/:companyId/recurring-routines'],
+  ['post', '/v1/companies/:companyId/recurring-routines'],
+  ['get', '/v1/recurring-routines/:routineId'],
+  ['post', '/v1/recurring-routines/:routineId/revisions'],
+  ['post', '/v1/recurring-routines/:routineId/approval'],
+  ['post', '/v1/recurring-routines/:routineId/pause'],
+  ['get', '/v1/recurring-routines/:routineId/resume-preview'],
+  ['post', '/v1/recurring-routines/:routineId/resume'],
+  ['post', '/v1/recurring-routines/:routineId/cancel'],
+  ['post', '/v1/agent-runs/:runId/routine-proposals'],
   // ADR-0232 (Cowork 20): Telegram chat bindings, chat drafts and the web sign-in handoff.
   ['get', '/v1/companies/:companyId/channels/telegram'],
   ['put', '/v1/companies/:companyId/channels/telegram'],
@@ -1789,6 +1812,118 @@ function oneShotRoutinePaths() {
           '409': problem('Already fired, ended or cancelled (`routine_not_cancellable`)'),
           '412': problem('Stale version'),
           '428': problem('If-Match required'),
+        },
+      }),
+    },
+  };
+}
+
+/** ADR-0231 addendum (19b): recurring routines. */
+function recurringRoutinePaths() {
+  const company = z.object({ companyId: Uuid });
+  const routine = z.object({ routineId: Uuid });
+  const ifMatch = tenantHeader.extend({ 'if-match': z.string() });
+  const changed = (description: string, body?: z.ZodTypeAny) =>
+    op({
+      requestParams: { path: routine, header: ifMatch },
+      ...(body ? { requestBody: json(body) } : {}),
+      responses: {
+        '200': { description, headers: etag, ...json(RecurringRoutine) },
+        ...errors,
+        '403': problem('Not the sponsor, an owner or an admin; paid caps need an owner'),
+        '409': problem('The authority does not allow this now (`routine_authority_conflict`)'),
+        '412': problem('Stale version or preview (`routine_preview_stale`)'),
+        '428': problem('If-Match required'),
+      },
+    });
+  return {
+    '/v1/companies/{companyId}/recurring-routines/preview': {
+      post: op({
+        requestParams: { path: company, header: tenantHeader },
+        requestBody: json(RecurringRoutineTerms),
+        responses: {
+          '200': {
+            description: 'What would run; nothing is written',
+            ...json(RecurringRoutinePreview),
+          },
+          ...errors,
+          '422': problem(
+            'The interval anchor does not occur in the zone (`routine_time_nonexistent`)',
+          ),
+        },
+      }),
+    },
+    '/v1/companies/{companyId}/recurring-routines': {
+      get: op({
+        requestParams: { path: company, header: tenantHeader },
+        responses: {
+          '200': {
+            description: 'Recurring schedules, newest first',
+            ...json(RecurringRoutineList),
+          },
+          ...errors,
+        },
+      }),
+      post: op({
+        requestParams: { path: company, header: tenantHeader.merge(idempotencyHeader) },
+        requestBody: json(RecurringRoutineApproval),
+        responses: {
+          '201': { description: 'Approved', headers: etag, ...json(RecurringRoutine) },
+          ...errors,
+          '403': problem('Positive caps without an owner (`routine_owner_required`)'),
+          '409': problem(
+            'The employee, policy or project no longer allows the run (`routine_terms_unavailable`)',
+          ),
+          '412': problem('The preview changed (`routine_preview_stale`)'),
+        },
+      }),
+    },
+    '/v1/recurring-routines/{routineId}': {
+      get: op({
+        requestParams: { path: routine, header: tenantHeader },
+        responses: {
+          '200': { description: 'The schedule record', headers: etag, ...json(RecurringRoutine) },
+          ...errors,
+        },
+      }),
+    },
+    '/v1/recurring-routines/{routineId}/revisions': {
+      post: changed('Revised', RecurringRoutineApproval),
+    },
+    '/v1/recurring-routines/{routineId}/approval': {
+      post: changed('The draft is enabled', RecurringDraftApproval),
+    },
+    '/v1/recurring-routines/{routineId}/pause': { post: changed('Paused') },
+    '/v1/recurring-routines/{routineId}/resume-preview': {
+      get: op({
+        requestParams: { path: routine, header: tenantHeader },
+        responses: {
+          '200': { description: 'What resuming now would do', ...json(RecurringResumePreview) },
+          ...errors,
+          '409': problem('Not paused (`routine_authority_conflict`)'),
+        },
+      }),
+    },
+    '/v1/recurring-routines/{routineId}/resume': {
+      post: changed('Resumed', RecurringRoutineResume),
+    },
+    '/v1/recurring-routines/{routineId}/cancel': { post: changed('Cancelled') },
+    '/v1/agent-runs/{runId}/routine-proposals': {
+      post: op({
+        requestParams: {
+          path: z.object({ runId: Uuid }),
+          header: z.object({ authorization: z.string() }).merge(idempotencyHeader),
+        },
+        requestBody: json(RecurringRoutineProposal),
+        responses: {
+          '201': {
+            description: 'A draft awaiting a person',
+            headers: etag,
+            ...json(RecurringRoutine),
+          },
+          ...errors,
+          '401': problem('Missing or invalid run envelope'),
+          '409': problem('The run ended (`run_effect_refused`)'),
         },
       }),
     },
@@ -3978,6 +4113,7 @@ export function buildOpenApi(): OpenApiDocument {
       ...teamMailPaths(),
       ...folderIntakePaths(),
       ...oneShotRoutinePaths(),
+      ...recurringRoutinePaths(),
       ...channelBindingPaths(),
       ...browserSessionPaths(),
       '/v1/companies/{companyId}/execution-policy': {

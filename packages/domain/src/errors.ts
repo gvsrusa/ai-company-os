@@ -355,6 +355,9 @@ export const ERROR_CODES = {
   routine_terms_unavailable: 409,
   /** ADR-0231: the routine already fired, ended or was cancelled. */
   routine_not_cancellable: 409,
+  /** ADR-0231 addendum (19b): the schedule's authority (draft, enabled, paused, ended) does not
+   * allow the action now. */
+  routine_authority_conflict: 409,
   /** ADR-0232: the company has no verified Telegram bot, so no chat can be bound. */
   channel_bot_unverified: 409,
   /** ADR-0232: the new token is another bot while chats are bound to the current one. */

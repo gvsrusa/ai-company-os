@@ -1,4 +1,12 @@
-import type { OneShotRoutine, RoutineDisposition } from '@aicos/contracts';
+import type {
+  OneShotRoutine,
+  RecurringAuthority,
+  RecurringHistoryEntry,
+  RecurringRoutine,
+  RecurringRoutineSummary,
+  RecurringRoutineTerms,
+  RoutineDisposition,
+} from '@aicos/contracts';
 
 /**
  * Cowork 19a (ADR-0231): the routine's authority (may it still fire?) and its occurrence's
@@ -86,3 +94,76 @@ export function micros(input: string): number | null {
  */
 export const provisionalExpiry = (localTime: string) =>
   new Date(Date.parse(`${localTime}:00Z`) + 24 * 3_600_000).toISOString();
+
+// ---------------------------------------------------------------- Cowork 19b: recurring routines
+
+/** A recurring schedule's authority, apart from what each occurrence did. */
+export const RECURRING_TEXT: Record<RecurringAuthority, string> = {
+  draft: 'Draft (awaiting approval)',
+  enabled: 'Enabled',
+  paused: 'Paused',
+  ended: 'Ended',
+  cancelled: 'Cancelled',
+};
+export const RECURRING_TONE: Record<RecurringAuthority, string> = {
+  draft: 'pending',
+  enabled: 'running',
+  paused: 'blocked',
+  ended: 'archived',
+  cancelled: 'archived',
+};
+
+export const RECURRING_HISTORY_TEXT: Record<RecurringHistoryEntry['kind'], string> = {
+  proposed: 'Proposed by an AI employee',
+  approved: 'Approved',
+  revised: 'Revised',
+  paused: 'Paused',
+  resumed: 'Resumed',
+  ended: 'Ended',
+  cancelled: 'Cancelled',
+  skipped_interval: 'Skipped instants',
+};
+
+/** Seconds as the largest whole unit: `every 15 minutes`, `every 2 hours`, `every day`. */
+export function every(seconds: number) {
+  for (const [unit, size] of [
+    ['week', 604_800],
+    ['day', 86_400],
+    ['hour', 3_600],
+    ['minute', 60],
+  ] as const)
+    if (seconds % size === 0) {
+      const n = seconds / size;
+      return n === 1 ? `every ${unit}` : `every ${n} ${unit}s`;
+    }
+  return `every ${seconds} seconds`;
+}
+
+/** The stored schedule in words. */
+export const scheduleText = (s: RecurringRoutineSummary['terms']['schedule'], zone: string) =>
+  s.kind === 'cron'
+    ? `cron ${s.expression} (${zone})`
+    : `${every(s.everySeconds)} from ${wall(s.anchorLocalTime)} ${zone}`;
+
+/** The revision in force as a preview request, to approve an AI employee's draft as shown. */
+export const draftTerms = (r: RecurringRoutine): RecurringRoutineTerms => ({
+  projectId: r.project.id,
+  agentId: r.employee.id,
+  title: r.title,
+  instruction: r.terms.instruction,
+  schedule:
+    r.terms.schedule.kind === 'cron'
+      ? { kind: 'cron', expression: r.terms.schedule.expression }
+      : {
+          kind: 'interval',
+          everySeconds: r.terms.schedule.everySeconds,
+          anchorLocalTime: r.terms.schedule.anchorLocalTime,
+        },
+  timeZone: r.terms.timeZone,
+  fold: r.terms.fold,
+  endsAt: r.terms.endsAt,
+  missedTrigger: r.terms.missedTrigger,
+  context: { kind: 'fresh' },
+  occurrenceCapMicros: r.terms.occurrenceCapMicros,
+  cumulativeCapMicros: r.terms.cumulativeCapMicros,
+});

@@ -1,5 +1,27 @@
 import { describe, expect, it } from 'vitest';
-import { dollars, micros, offset, provisionalExpiry, utc, wall } from './model';
+import {
+  dollars,
+  every,
+  micros,
+  offset,
+  provisionalExpiry,
+  scheduleText,
+  utc,
+  wall,
+} from './model';
+
+describe('recurring routines model', () => {
+  it('names intervals by their largest whole unit and describes schedules', () => {
+    expect(every(900)).toBe('every 15 minutes');
+    expect(every(3_600)).toBe('every hour');
+    expect(every(172_800)).toBe('every 2 days');
+    expect(every(604_800)).toBe('every week');
+    expect(every(901)).toBe('every 901 seconds');
+    expect(scheduleText({ kind: 'cron', expression: '30 7 * * 1-5' }, 'Europe/Berlin')).toBe(
+      'cron 30 7 * * 1-5 (Europe/Berlin)',
+    );
+  });
+});
 
 describe('routines model', () => {
   it('formats money, offsets and instants', () => {

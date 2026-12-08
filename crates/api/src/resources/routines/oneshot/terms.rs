@@ -12,12 +12,12 @@ use serde_json::{Map, Value, json};
 use sqlx::Row;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Fold {
+pub(in crate::resources::routines) enum Fold {
     Earlier,
     Later,
 }
 impl Fold {
-    pub(super) fn as_str(self) -> &'static str {
+    pub(in crate::resources::routines) fn as_str(self) -> &'static str {
         match self {
             Self::Earlier => "earlier",
             Self::Later => "later",
@@ -26,7 +26,7 @@ impl Fold {
 }
 
 #[derive(Debug)]
-pub(super) struct Terms {
+pub(in crate::resources::routines) struct Terms {
     pub project: String,
     pub agent: String,
     pub title: String,
@@ -54,7 +54,7 @@ const KEYS: [&str; 11] = [
 ];
 
 /// `YYYY-MM-DDTHH:MM`, a wall-clock minute without offset.
-pub(super) fn local_time(s: &str) -> Option<NaiveDateTime> {
+pub(in crate::resources::routines) fn local_time(s: &str) -> Option<NaiveDateTime> {
     let b = s.as_bytes();
     let shape = b.len() == 16
         && b.iter().enumerate().all(|(i, c)| match i {
@@ -69,7 +69,7 @@ pub(super) fn local_time(s: &str) -> Option<NaiveDateTime> {
 }
 
 /// An IANA zone name as written (`Area/Location…` or `UTC`); existence is checked by the database.
-pub(super) fn zone_name(s: &str) -> bool {
+pub(in crate::resources::routines) fn zone_name(s: &str) -> bool {
     (1..=64).contains(&s.len())
         && (s == "UTC"
             || (s.contains('/')
@@ -81,7 +81,7 @@ pub(super) fn zone_name(s: &str) -> bool {
                     .all(|b| b.is_ascii_alphanumeric() || b"/_+-".contains(&b))))
 }
 
-pub(super) fn basis_shape(s: &str) -> bool {
+pub(in crate::resources::routines) fn basis_shape(s: &str) -> bool {
     s.len() == 71
         && s.starts_with("sha256:")
         && s[7..]
@@ -90,7 +90,10 @@ pub(super) fn basis_shape(s: &str) -> bool {
 }
 
 /// The terms as submitted (`extra` names the further keys the caller accepts, e.g. the basis).
-pub(super) fn parse(obj: &Map<String, Value>, extra: &[&str]) -> Result<Terms, Vec<Value>> {
+pub(in crate::resources::routines) fn parse(
+    obj: &Map<String, Value>,
+    extra: &[&str],
+) -> Result<Terms, Vec<Value>> {
     let mut errors = Vec::new();
     let uuid = |k: &str, errors: &mut Vec<Value>| match obj.get(k).and_then(Value::as_str) {
         Some(s) if valid_dto_uuid(s) => s.to_ascii_lowercase(),
@@ -195,14 +198,14 @@ pub(super) fn parse(obj: &Map<String, Value>, extra: &[&str]) -> Result<Terms, V
 
 /// One UTC instant that shows `local` on the zone's clock, with the zone's offset then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Instant {
+pub(in crate::resources::routines) struct Instant {
     pub at: DateTime<Utc>,
     pub offset: i32,
 }
 
 /// How the zone's clock shows a local time: once, twice (a DST fold) or never (a DST gap).
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Resolution {
+pub(in crate::resources::routines) enum Resolution {
     Exact(Instant),
     Ambiguous(Instant, Instant),
     Nonexistent,
@@ -210,7 +213,7 @@ pub(super) enum Resolution {
 
 /// Every instant whose wall-clock time in the zone is `local`, read from the database's IANA
 /// tz data: the zone's offsets a day either side are the only candidates.
-pub(super) async fn resolve(
+pub(in crate::resources::routines) async fn resolve(
     tx: &mut Tx,
     local: NaiveDateTime,
     zone: &str,
@@ -241,7 +244,7 @@ pub(super) async fn resolve(
     Ok(classify(&found))
 }
 
-pub(super) fn classify(found: &[(DateTime<Utc>, i32)]) -> Resolution {
+pub(in crate::resources::routines) fn classify(found: &[(DateTime<Utc>, i32)]) -> Resolution {
     let i = |(at, offset): &(DateTime<Utc>, i32)| Instant {
         at: *at,
         offset: *offset,
@@ -255,7 +258,7 @@ pub(super) fn classify(found: &[(DateTime<Utc>, i32)]) -> Resolution {
 
 /// The instant the routine is due at, given the resolution and the caller's fold choice.
 /// `Ok(None)`: the time occurs twice and no fold was chosen.
-pub(super) fn pick(
+pub(in crate::resources::routines) fn pick(
     r: &Resolution,
     fold: Option<Fold>,
 ) -> Result<Option<(Instant, Option<Fold>)>, Problem> {
@@ -273,7 +276,7 @@ pub(super) fn pick(
 }
 
 /// The due instant and expiry must make a bounded, future window.
-pub(super) fn window(
+pub(in crate::resources::routines) fn window(
     due: DateTime<Utc>,
     expires: DateTime<Utc>,
     now: DateTime<Utc>,
@@ -302,19 +305,19 @@ pub(super) fn window(
     }
 }
 
-pub(super) fn iso(t: DateTime<Utc>) -> String {
+pub(in crate::resources::routines) fn iso(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 /// What would run, as the sponsor sees it before approving. `basis` digests every term and fact
 /// shown (not the caller's permission to approve); a confirm must present the same basis.
-pub(super) struct Preview {
+pub(in crate::resources::routines) struct Preview {
     pub dto: Value,
     pub due: Option<(Instant, Option<Fold>)>,
     pub blocked: bool,
 }
 
-pub(super) async fn preview(
+pub(in crate::resources::routines) async fn preview(
     tx: &mut Tx,
     company: &str,
     user: &str,
@@ -336,12 +339,84 @@ pub(super) async fn preview(
     } else if let Resolution::Ambiguous(e, _) = &resolution {
         window(e.at, t.expires, now)?;
     }
+    let f = facts(
+        tx,
+        company,
+        &t.project,
+        &t.agent,
+        t.spend,
+        due.map(|(i, _)| i.at),
+        now,
+    )
+    .await?;
+    let mut dto = json!({
+        "terms": {
+            "projectId": t.project, "agentId": t.agent, "title": t.title, "instruction": t.instruction,
+            "localTime": t.local.format("%Y-%m-%dT%H:%M").to_string(), "timeZone": t.zone,
+            "fold": due.and_then(|(_, f)| f).map(Fold::as_str),
+            "expiresAt": iso(t.expires), "spendLimitMicros": t.spend, "missedTrigger": t.missed,
+            "context": {"kind": "fresh"},
+        },
+        "schedule": {
+            "localTime": t.local.format("%Y-%m-%dT%H:%M").to_string(), "timeZone": t.zone,
+            "ambiguous": matches!(resolution, Resolution::Ambiguous(..)),
+            "candidates": candidates,
+            "fold": due.and_then(|(_, f)| f).map(Fold::as_str),
+            "dueAt": due.map(|(i, _)| iso(i.at)),
+            "utcOffsetSeconds": due.map(|(i, _)| i.offset),
+        },
+        "sponsor": {"userId": user, "role": role},
+        "project": f.project,
+        "employee": f.employee,
+        "route": f.route,
+        "reasoning": f.reasoning,
+        "context": {"kind": "fresh"},
+        "spend": {"requestedMicros": t.spend, "ownerApprovalRequired": t.spend > 0,
+                  "companyAuthorization": f.authorization, "policyMaxCostMicros": f.policy_max,
+                  "maximumMicros": f.maximum, "basis": f.spend_basis},
+        "policyVersion": f.policy_version,
+        "expiresAt": iso(t.expires),
+        "missedTrigger": t.missed,
+        "blockers": f.blockers,
+    });
+    let blocked = !dto["blockers"].as_array().is_some_and(Vec::is_empty);
+    let basis = due.map(|_| digest(&dto));
+    dto["basis"] = json!(basis);
+    dto["canApprove"] = json!(basis.is_some() && !blocked && (t.spend == 0 || role == "owner"));
+    Ok(Preview { dto, due, blocked })
+}
+
+/// The facts every routine preview shows about who and what would run: the project and its
+/// objective, the employee, its route and location, supported reasoning, the company's unattended
+/// spend authorization with the maximum a `spend` request may reach by `due_at`, and blockers.
+pub(in crate::resources::routines) struct Facts {
+    pub project: Value,
+    pub employee: Value,
+    pub route: Value,
+    pub reasoning: Value,
+    pub authorization: Value,
+    pub policy_max: i64,
+    pub maximum: i64,
+    pub spend_basis: &'static str,
+    pub policy_version: Value,
+    pub blockers: Vec<Value>,
+}
+
+pub(in crate::resources::routines) async fn facts(
+    tx: &mut Tx,
+    company: &str,
+    project: &str,
+    agent: &str,
+    spend: i64,
+    due_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Result<Facts, Problem> {
     let p = sqlx::query(
         "SELECT p.name, p.status, o.id::text AS objective_id, o.title AS objective_title
            FROM projects p LEFT JOIN objectives o ON o.tenant_id=p.tenant_id AND o.id=p.objective_id
           WHERE p.id=$1::text::uuid AND p.company_id=$2::text::uuid",
     )
-    .bind(&t.project)
+    .bind(project)
     .bind(company)
     .fetch_optional(&mut **tx)
     .await?
@@ -353,7 +428,7 @@ pub(super) async fn preview(
            FROM agents a LEFT JOIN worker_pools w ON w.tenant_id=a.tenant_id AND w.id=a.worker_pool_id
           WHERE a.id=$1::text::uuid AND a.company_id=$2::text::uuid",
     )
-    .bind(&t.agent)
+    .bind(agent)
     .bind(company)
     .fetch_optional(&mut **tx)
     .await?
@@ -400,12 +475,11 @@ pub(super) async fn preview(
     .fetch_optional(&mut **tx)
     .await?;
     let policy_max = policy["maxCostMicros"].as_i64().unwrap_or(0);
-    let due_at = due.map(|(i, _)| i.at);
     let (authorization, maximum, spend_basis) = match &limits {
         None => (
             Value::Null,
             0,
-            if t.spend == 0 {
+            if spend == 0 {
                 "none_requested"
             } else {
                 "company_authorization_missing"
@@ -417,14 +491,14 @@ pub(super) async fn preview(
             let until: DateTime<Utc> = l.try_get("expires_at")?;
             let auth = json!({"version":l.try_get::<i32,_>("version")?,"perOccurrenceMicros":per,
                 "rolling24hMicros":rolling,"expiresAt":l.try_get::<String,_>("expires")?});
-            if t.spend == 0 {
+            if spend == 0 {
                 (auth, 0, "none_requested")
             } else if due_at.is_some_and(|d| until <= d) || until <= now {
                 (auth, 0, "company_authorization_expires_before_due")
             } else {
                 (
                     auth,
-                    t.spend.min(per).min(rolling).min(policy_max).max(0),
+                    spend.min(per).min(rolling).min(policy_max).max(0),
                     "authorized",
                 )
             }
@@ -453,47 +527,24 @@ pub(super) async fn preview(
         Some(id) => json!({"id":id,"name":a.try_get::<Option<String>,_>("pool_name")?}),
         None => Value::Null,
     };
-    let mut dto = json!({
-        "terms": {
-            "projectId": t.project, "agentId": t.agent, "title": t.title, "instruction": t.instruction,
-            "localTime": t.local.format("%Y-%m-%dT%H:%M").to_string(), "timeZone": t.zone,
-            "fold": due.and_then(|(_, f)| f).map(Fold::as_str),
-            "expiresAt": iso(t.expires), "spendLimitMicros": t.spend, "missedTrigger": t.missed,
-            "context": {"kind": "fresh"},
-        },
-        "schedule": {
-            "localTime": t.local.format("%Y-%m-%dT%H:%M").to_string(), "timeZone": t.zone,
-            "ambiguous": matches!(resolution, Resolution::Ambiguous(..)),
-            "candidates": candidates,
-            "fold": due.and_then(|(_, f)| f).map(Fold::as_str),
-            "dueAt": due.map(|(i, _)| iso(i.at)),
-            "utcOffsetSeconds": due.map(|(i, _)| i.offset),
-        },
-        "sponsor": {"userId": user, "role": role},
-        "project": {"id": t.project, "name": p.try_get::<String,_>("name")?, "objective": objective},
-        "employee": {"id": t.agent, "name": agent_name, "version": a.try_get::<i32,_>("version")?,
-                     "status": a.try_get::<String,_>("status")?},
-        "route": {"routing": routing, "modelRoutes": routes,
-                  "location": if pool.is_null() { "hosted" } else { "private" }, "workerPool": pool},
-        "reasoning": {"applied": "provider_default", "supportedLevels": reasoning},
-        "context": {"kind": "fresh"},
-        "spend": {"requestedMicros": t.spend, "ownerApprovalRequired": t.spend > 0,
-                  "companyAuthorization": authorization, "policyMaxCostMicros": policy_max,
-                  "maximumMicros": maximum, "basis": spend_basis},
-        "policyVersion": policy["version"],
-        "expiresAt": iso(t.expires),
-        "missedTrigger": t.missed,
-        "blockers": blockers,
-    });
-    let blocked = !dto["blockers"].as_array().is_some_and(Vec::is_empty);
-    let basis = due.map(|_| digest(&dto));
-    dto["basis"] = json!(basis);
-    dto["canApprove"] = json!(basis.is_some() && !blocked && (t.spend == 0 || role == "owner"));
-    Ok(Preview { dto, due, blocked })
+    Ok(Facts {
+        project: json!({"id": project, "name": p.try_get::<String,_>("name")?, "objective": objective}),
+        employee: json!({"id": agent, "name": agent_name, "version": a.try_get::<i32,_>("version")?,
+                         "status": a.try_get::<String,_>("status")?}),
+        route: json!({"routing": routing, "modelRoutes": routes,
+                      "location": if pool.is_null() { "hosted" } else { "private" }, "workerPool": pool}),
+        reasoning: json!({"applied": "provider_default", "supportedLevels": reasoning}),
+        authorization,
+        policy_max,
+        maximum,
+        spend_basis,
+        policy_version: policy["version"].clone(),
+        blockers,
+    })
 }
 
 /// `sha256:` of the canonical JSON of everything the preview shows.
-pub(super) fn digest(preview: &Value) -> String {
+pub(in crate::resources::routines) fn digest(preview: &Value) -> String {
     let canonical = aicos_js_json::stringify::canonical(&json!(["oneshot-routine v1", preview]));
     format!(
         "sha256:{}",

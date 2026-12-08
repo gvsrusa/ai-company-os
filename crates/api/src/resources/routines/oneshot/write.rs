@@ -251,7 +251,7 @@ async fn cancel_inner(
     // Not locked here: a person's FOR UPDATE only sees an enabled routine (RLS), and the
     // occurrence lock above already serializes this cancellation with the firing.
     let r = sqlx::query(
-        "SELECT company_id::text, sponsor_id::text, state, version FROM routines WHERE id=$1::text::uuid",
+        "SELECT company_id::text, sponsor_id::text, state, version FROM routines WHERE id=$1::text::uuid AND kind='one_shot'",
     )
     .bind(&routine)
     .fetch_optional(&mut *ctx.tx)
