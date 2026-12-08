@@ -236,9 +236,17 @@ const cancellation = async (runId: string) =>
   )[0];
 const taskState = async (taskId: string) =>
   (await q<{ state: string }>('SELECT state FROM tasks WHERE id = $1', [taskId]))[0]!.state;
+/**
+ * Makes this run's cancellation due and every other pending one not yet due, so a reconciler
+ * pass counts only this run. Earlier tests leave interrupted requests pending (due 15 s after the
+ * request); on a slow machine they fall due mid-test and the reconciler correctly claims them too.
+ */
 const overdue = (runId: string) =>
   q(
-    `UPDATE run_cancellations SET due_at = now() - interval '1 second', claimed_until = NULL WHERE run_id = $1`,
+    `UPDATE run_cancellations
+        SET due_at = CASE WHEN run_id = $1 THEN now() - interval '1 second' ELSE now() + interval '1 hour' END,
+            claimed_until = CASE WHEN run_id = $1 THEN NULL ELSE claimed_until END
+      WHERE run_id = $1 OR state = 'pending'`,
     [runId],
   );
 const count = (rows: { type: string }[], type: string) =>
@@ -539,7 +547,8 @@ describe('cancellation after the workflow started (ADR-0092)', () => {
     } finally {
       await wdb.destroy();
     }
-  });
+    // Twelve runs, each through two disposable API processes: allow for a loaded machine.
+  }, 120_000);
 
   it('during a Temporal outage the request commits and the fence stops the run', async () => {
     const g = gate();
