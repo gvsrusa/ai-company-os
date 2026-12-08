@@ -1,7 +1,11 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import { Company, InstallationCliInventory } from '@aicos/contracts';
+import {
+  Company,
+  InstallationCliInventory,
+  InstallationHarnessCertification,
+} from '@aicos/contracts';
 import { Mono, PageHead, Section, StatusBadge, Strip } from '@/components/bits';
 import { when } from '@/components/chrome';
 import { buttonVariants } from '@/components/ui/button';
@@ -16,6 +20,7 @@ import {
 import { api } from '@/server/api';
 import { must } from '@/server/data';
 import { STATE, availability, detectedHref, explain, shortSha } from '../../states';
+import { CertificationSection } from '../../certification-section';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
 export const metadata: Metadata = { title: 'Detected agents' };
@@ -39,13 +44,12 @@ export default async function DetectedAgentsPage({
   const { tenantId, companyId, poolId, installationId } = await params;
   if (!UUID.test(poolId) || !UUID.test(installationId)) notFound();
   const t = { tenantId };
-  const [company, read] = await Promise.all([
+  const installationPath = `/v1/worker-pools/${encodeURIComponent(poolId)}/installations/${encodeURIComponent(installationId)}`;
+  const [company, read, certification] = await Promise.all([
     api(Company, `/v1/companies/${encodeURIComponent(companyId)}`, t).then(must),
-    api(
-      InstallationCliInventory,
-      `/v1/worker-pools/${encodeURIComponent(poolId)}/installations/${encodeURIComponent(installationId)}/cli-inventory`,
-      t,
-    ),
+    api(InstallationCliInventory, `${installationPath}/cli-inventory`, t),
+    // ADR-0229 (Cowork 12): the harness certification of this installation.
+    api(InstallationHarnessCertification, `${installationPath}/harness-certification`, t),
   ]);
   if (!read.ok && read.status === 404) notFound();
   const base = `/t/${encodeURIComponent(tenantId)}/c/${encodeURIComponent(companyId)}`;
@@ -236,11 +240,22 @@ export default async function DetectedAgentsPage({
         </Table>
         <p className="m-0 border-t px-4 py-3 text-[13px] text-muted-foreground">
           Running a CLI agent needs a certified harness for that version on this installation
-          (ADR-0045); none is certified today. The worker runs each probe with a fixed version
-          command, a cleared environment and a time limit, and keeps only the version and the
-          executable’s digest.
+          (ADR-0045, ADR-0229); see Harness certification below. The worker runs each probe with a
+          fixed version command, a cleared environment and a time limit, and keeps only the version
+          and the executable’s digest.
         </p>
       </Section>
+      {certification.ok ? (
+        <CertificationSection tenantId={tenantId} companyId={companyId} view={certification.data} />
+      ) : (
+        <div className="notice error" role="alert">
+          <p className="m-0">
+            <strong>Certification unavailable.</strong> The harness certification of this
+            installation could not be read, so nothing is shown as certified.{' '}
+            <Link href={detectedHref(tenantId, companyId, poolId, installationId)}>Try again</Link>
+          </p>
+        </div>
+      )}
     </>
   );
 }

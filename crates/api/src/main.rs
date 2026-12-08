@@ -512,6 +512,7 @@ async fn main() -> Result<()> {
         .merge(resources::merge_mode::router())
         .merge(resources::pool::router())
         .merge(resources::cli_inventory::router())
+        .merge(resources::harness_certification::router())
         .merge(resources::folder_grants::router())
         .merge(resources::file_batches::router())
         .merge(resources::team_mail::router())

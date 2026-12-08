@@ -6,6 +6,7 @@ pub mod filesystem;
 pub mod folder_batches;
 pub mod folder_intake;
 pub mod folder_roots;
+pub mod harness;
 pub mod model;
 pub mod pages;
 pub mod publication;

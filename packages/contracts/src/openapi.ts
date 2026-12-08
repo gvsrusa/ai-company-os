@@ -317,6 +317,13 @@ import {
   CliInventoryReport,
   InstallationCliInventory,
 } from './cli-inventory.js';
+import {
+  HarnessAttempt,
+  HarnessAttemptRequest,
+  HarnessTupleRevocation,
+  HarnessTupleRevocationRequest,
+  InstallationHarnessCertification,
+} from './harness-certification.js';
 import { RunWebRetrievalDetail, RunWebRetrievals } from './web-retrieval.js';
 import {
   RunAbandonmentReview,
@@ -910,6 +917,10 @@ export const API_ROUTES = [
   // ADR-0220: CLI inventory an installation detected (report: its credential; read: owner/admin).
   ['post', '/v1/worker-pools/installations/:installationId/cli-inventory'],
   ['get', '/v1/worker-pools/:poolId/installations/:installationId/cli-inventory'],
+  // ADR-0229: mediated harness certification (owner/admin; attempts are refused until 2a/2b).
+  ['get', '/v1/worker-pools/:poolId/installations/:installationId/harness-certification'],
+  ['post', '/v1/worker-pools/:poolId/installations/:installationId/harness-certification/attempts'],
+  ['post', '/v1/harness-tuples/:tupleId/revocation'],
   ['post', '/v1/worker-pools/heartbeat'],
   ['post', '/v1/worker-pools/jobs/lease'],
   ['post', '/v1/worker-pools/jobs/:jobId/renew'],
@@ -3592,6 +3603,31 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/worker-pools/{poolId}/installations/{installationId}/cli-inventory': {
         get: tenantGet({ poolId: Uuid, installationId: Uuid }, InstallationCliInventory),
+      },
+      // ADR-0229: mediated harness certification of one installation.
+      '/v1/worker-pools/{poolId}/installations/{installationId}/harness-certification': {
+        get: tenantGet({ poolId: Uuid, installationId: Uuid }, InstallationHarnessCertification),
+      },
+      '/v1/worker-pools/{poolId}/installations/{installationId}/harness-certification/attempts': {
+        post: op({
+          requestParams: {
+            path: z.object({ poolId: Uuid, installationId: Uuid }),
+            header: tenantHeader.extend(idempotencyHeader.shape),
+          },
+          requestBody: json(HarnessAttemptRequest),
+          responses: {
+            '201': {
+              description: 'Recorded (refused while live execution is disabled)',
+              ...json(HarnessAttempt),
+            },
+            ...errors,
+            '412': problem('The installation no longer detects the reviewed binary'),
+            '422': problem('Idempotency key reused with different body'),
+          },
+        }),
+      },
+      '/v1/harness-tuples/{tupleId}/revocation': {
+        post: tenantPost({ tupleId: Uuid }, HarnessTupleRevocationRequest, HarnessTupleRevocation),
       },
       // Cowork 07c (ADR-0224): MCP intake, connection-bound OAuth and revocation.
       '/v1/companies/{companyId}/mcp-intake/preview': {

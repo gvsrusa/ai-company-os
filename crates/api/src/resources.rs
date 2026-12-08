@@ -29,6 +29,7 @@ pub mod file_starts;
 pub mod folder_grants;
 pub mod folder_intake;
 pub mod grants;
+pub mod harness_certification;
 pub mod impact;
 pub mod incidents;
 mod input;
