@@ -12,6 +12,9 @@ export const ERROR_CODES = {
   broker_destination_denied: 403,
   /** ADR-0207: a brokered call names no authorized tool call of the run. */
   broker_call_unauthorized: 403,
+  /** ADR-0219: only an enrolled installation's own credential registers roots or answers reads;
+   * the shared pool token cannot. Listed before forbidden. */
+  installation_required: 403,
   forbidden: 403,
   not_found: 404,
   /** A gated action has no approved request yet (ADR-0033). Listed before conflict so that a
@@ -221,6 +224,27 @@ export const ERROR_CODES = {
   /** ADR-0191: the Next task names a repository of another project's application, so it is not
    * a repository-free task and no repository-free employee check applies. */
   next_task_repository_outside_project: 409,
+  /** ADR-0219: another active installation registered this folder handle. */
+  folder_root_handle_taken: 409,
+  /** ADR-0219: a registration named a lower root generation than the one recorded. */
+  folder_root_stale_generation: 409,
+  /** ADR-0219: the folder was replaced or its installation revoked; nothing was granted or read. */
+  folder_root_inactive: 409,
+  /** ADR-0219: the listing a request names is of an earlier root generation or expired. */
+  folder_manifest_stale: 409,
+  /** ADR-0219: the project's grant of the folder is already revoked. */
+  folder_grant_revoked: 409,
+  /** ADR-0219: the grant, folder or installation changed since the revision was reviewed. */
+  folder_grant_changed: 409,
+  /** ADR-0219: the read is not a finished preview of one file that can be pinned. */
+  folder_read_not_ready: 409,
+  /** ADR-0219: the reviewed read, entry or digest is not the one named, or another project's. */
+  folder_pin_mismatch: 409,
+  /** ADR-0219: this reviewed revision is already pinned to the task. */
+  folder_pin_exists: 409,
+  /** ADR-0219: the deployment has no approved private path to deliver file bytes to a browser;
+   * nothing was requested from the installation. */
+  preview_unavailable: 409,
   conflict: 409,
   /** ADR-0168: the review a form was opened in is no longer the one the task is in (it ended,
    * or a later review began, even with the same reviewer); nothing was recorded. Listed before

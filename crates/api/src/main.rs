@@ -504,6 +504,7 @@ async fn main() -> Result<()> {
         .merge(resources::reconciliation::router())
         .merge(resources::merge_mode::router())
         .merge(resources::pool::router())
+        .merge(resources::folder_grants::router())
         .merge(resources::notifications::router())
         .merge(resources::subscriptions::router())
         .merge(resources::connections::router())

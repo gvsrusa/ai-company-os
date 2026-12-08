@@ -19,6 +19,7 @@ pub mod credential_broker;
 pub mod design_systems;
 pub mod dispatch;
 pub mod file_starts;
+pub mod folder_grants;
 pub mod grants;
 pub mod impact;
 pub mod incidents;

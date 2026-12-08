@@ -1,5 +1,6 @@
 mod client;
 mod config;
+mod folder_reads;
 mod installation;
 mod logger;
 mod reports;
@@ -33,6 +34,7 @@ async fn health(State(stopping): State<CancellationToken>) -> (StatusCode, Json<
 #[tokio::main]
 async fn main() -> Result<()> {
     let config = Arc::new(Config::load()?);
+    let folders = folder_reads::configured()?;
     logger::init(&config.log);
     let http = http_client()?;
     let installation = match &config.identity {
@@ -100,6 +102,8 @@ async fn main() -> Result<()> {
     for _ in 0..config.concurrency {
         loops.spawn(worker.clone().run());
     }
+    let folder_task =
+        folders.map(|roots| tokio::spawn(folder_reads::serve(api.clone(), roots, leasing.clone())));
     let heartbeat = tokio::spawn({
         let worker = worker.clone();
         async move {
@@ -139,6 +143,9 @@ async fn main() -> Result<()> {
     stop.cancel();
     while loops.join_next().await.is_some() {}
     heartbeat.abort();
+    if let Some(t) = folder_task {
+        t.abort();
+    }
     server.await??;
     log::info!("private worker stopped");
     Ok(())

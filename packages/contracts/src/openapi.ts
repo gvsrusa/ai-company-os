@@ -77,6 +77,24 @@ import {
 } from './run-files.js';
 import { ChangeReviewCreate, ChangeReviewResult, ChangesPage, ChangesQuery } from './changes.js';
 import { CoworkRosterPage, CoworkRosterQuery } from './cowork-roster.js';
+import {
+  FolderReadAnswer,
+  FolderReadFailure,
+  FolderReadLease,
+  FolderReadLeaseRequest,
+  FolderReadRenew,
+  FolderReadRequest,
+  FolderReadResult,
+  FolderRootList,
+  FolderRootRegistered,
+  FolderRootRegistration,
+  ProjectFolderGrant,
+  ProjectFolderGrantList,
+  ProjectFolderGrantUpdate,
+  TaskFolderPin,
+  TaskFolderPinCreate,
+  TaskFolderPinList,
+} from './folder-grants.js';
 import { CoworkWorkPage, CoworkWorkQuery } from './cowork-work.js';
 import {
   RunAbandonmentReview,
@@ -611,6 +629,20 @@ export const API_ROUTES = [
   ['post', '/v1/worker-pools/jobs/:jobId/fail'],
   // ADR-0162: a worker's report that it stopped one attempt (diagnostic, append-only).
   ['post', '/v1/worker-pools/jobs/:jobId/stopped'],
+  // ADR-0219: private folder roots, project read grants, bounded reads and task pins.
+  ['put', '/v1/worker-pools/installations/:installationId/folder-roots/:rootHandle'],
+  ['post', '/v1/worker-pools/installations/:installationId/folder-reads/lease'],
+  ['post', '/v1/worker-pools/installations/:installationId/folder-reads/:readId/renew'],
+  ['post', '/v1/worker-pools/installations/:installationId/folder-reads/:readId/result'],
+  ['post', '/v1/worker-pools/installations/:installationId/folder-reads/:readId/fail'],
+  ['get', '/v1/companies/:companyId/folder-roots'],
+  ['get', '/v1/projects/:projectId/folder-grants'],
+  ['put', '/v1/projects/:projectId/folder-grants/:rootHandle'],
+  ['delete', '/v1/projects/:projectId/folder-grants/:rootHandle'],
+  ['post', '/v1/projects/:projectId/folder-grants/:rootHandle/reads'],
+  ['get', '/v1/folder-reads/:readId'],
+  ['post', '/v1/tasks/:taskId/folder-pins'],
+  ['get', '/v1/tasks/:taskId/folder-pins'],
   ['post', '/v1/projects/:projectId/tasks'],
   ['get', '/v1/projects/:projectId/tasks'],
   ['get', '/v1/tasks/:taskId'],
@@ -1962,6 +1994,186 @@ export function buildOpenApi(): OpenApiDocument {
             '429': problem('Rate limited'),
           },
         },
+      },
+      // ADR-0219: an installation's own credential registers roots and answers its reads.
+      '/v1/worker-pools/installations/{installationId}/folder-roots/{rootHandle}': {
+        put: {
+          security: [{ bearer: [] }],
+          requestParams: { path: z.object({ installationId: Uuid, rootHandle: Uuid }) },
+          requestBody: json(FolderRootRegistration),
+          responses: {
+            '200': { description: 'Updated or unchanged', ...json(FolderRootRegistered) },
+            '201': { description: 'Registered', ...json(FolderRootRegistered) },
+            '400': errors['400'],
+            '401': errors['401'],
+            '403': problem(
+              'The shared pool token cannot register folders (`installation_required`)',
+            ),
+            '409': problem(
+              'Another installation holds the handle (`folder_root_handle_taken`), a later generation is registered (`folder_root_stale_generation`) or the path names another installation (`installation_mismatch`)',
+            ),
+            '429': problem('Rate limited'),
+          },
+        },
+      },
+      '/v1/worker-pools/installations/{installationId}/folder-reads/lease': {
+        post: {
+          security: [{ bearer: [] }],
+          requestParams: { path: z.object({ installationId: Uuid }) },
+          requestBody: json(FolderReadLeaseRequest),
+          responses: {
+            '200': { description: 'A read leased for 60 seconds', ...json(FolderReadLease) },
+            '204': { description: 'No read for this installation within the wait' },
+            '400': errors['400'],
+            '401': errors['401'],
+            '403': problem(
+              'The shared pool token cannot answer folder reads (`installation_required`)',
+            ),
+            '404': errors['404'],
+            '409': problem(
+              'Answered, expired, lease lost, the grant changed, or another installation',
+            ),
+            '429': problem('Rate limited'),
+          },
+        },
+      },
+      '/v1/worker-pools/installations/{installationId}/folder-reads/{readId}/renew': {
+        post: {
+          security: [{ bearer: [] }],
+          requestParams: { path: z.object({ installationId: Uuid, readId: Uuid }) },
+          requestBody: json(FolderReadRenew),
+          responses: {
+            '200': {
+              description: 'Lease extended',
+              ...json(z.object({ leaseExpiresAt: z.string() }).strict()),
+            },
+            '400': errors['400'],
+            '401': errors['401'],
+            '403': problem(
+              'The shared pool token cannot answer folder reads (`installation_required`)',
+            ),
+            '404': errors['404'],
+            '409': problem(
+              'Answered, expired, lease lost, the grant changed, or another installation',
+            ),
+            '429': problem('Rate limited'),
+          },
+        },
+      },
+      '/v1/worker-pools/installations/{installationId}/folder-reads/{readId}/result': {
+        post: {
+          security: [{ bearer: [] }],
+          requestParams: { path: z.object({ installationId: Uuid, readId: Uuid }) },
+          requestBody: json(FolderReadAnswer),
+          responses: {
+            '204': { description: 'Answer accepted (re-validated by the platform)' },
+            '400': errors['400'],
+            '401': errors['401'],
+            '403': problem(
+              'The shared pool token cannot answer folder reads (`installation_required`)',
+            ),
+            '404': errors['404'],
+            '409': problem(
+              'Answered, expired, lease lost, the grant changed, or another installation',
+            ),
+            '429': problem('Rate limited'),
+          },
+        },
+      },
+      '/v1/worker-pools/installations/{installationId}/folder-reads/{readId}/fail': {
+        post: {
+          security: [{ bearer: [] }],
+          requestParams: { path: z.object({ installationId: Uuid, readId: Uuid }) },
+          requestBody: json(FolderReadFailure),
+          responses: {
+            '204': { description: 'Failure recorded' },
+            '400': errors['400'],
+            '401': errors['401'],
+            '403': problem(
+              'The shared pool token cannot answer folder reads (`installation_required`)',
+            ),
+            '404': errors['404'],
+            '409': problem(
+              'Answered, expired, lease lost, the grant changed, or another installation',
+            ),
+            '429': problem('Rate limited'),
+          },
+        },
+      },
+      '/v1/companies/{companyId}/folder-roots': {
+        get: tenantGet({ companyId: Uuid }, FolderRootList),
+      },
+      '/v1/projects/{projectId}/folder-grants': {
+        get: tenantGet({ projectId: Uuid }, ProjectFolderGrantList),
+      },
+      '/v1/projects/{projectId}/folder-grants/{rootHandle}': {
+        put: op({
+          requestParams: {
+            path: z.object({ projectId: Uuid, rootHandle: Uuid }),
+            header: tenantHeader.extend({
+              'if-match': z.string().meta({ description: 'Grant version; "0" before the first' }),
+            }),
+          },
+          requestBody: json(ProjectFolderGrantUpdate),
+          responses: {
+            '200': { description: 'Granted', headers: etag, ...json(ProjectFolderGrant) },
+            ...errors,
+            '409': problem("The root's installation is revoked (`folder_root_inactive`)"),
+            '412': problem('Someone changed the grant since it was read'),
+            '428': problem('If-Match required'),
+          },
+        }),
+        delete: op({
+          requestParams: {
+            path: z.object({ projectId: Uuid, rootHandle: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          responses: {
+            '200': { description: 'Revoked', headers: etag, ...json(ProjectFolderGrant) },
+            ...errors,
+            '409': problem('Already revoked (`folder_grant_revoked`)'),
+            '412': problem('Someone changed the grant since it was read'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/projects/{projectId}/folder-grants/{rootHandle}/reads': {
+        post: op({
+          requestParams: {
+            path: z.object({ projectId: Uuid, rootHandle: Uuid }),
+            header: tenantHeader,
+          },
+          requestBody: json(FolderReadRequest),
+          responses: {
+            '202': { description: 'Requested from the installation', ...json(FolderReadResult) },
+            ...errors,
+            '409': problem(
+              'No approved private path for previews (`preview_unavailable`), stale listing (`folder_manifest_stale`) or revoked installation (`folder_root_inactive`)',
+            ),
+          },
+        }),
+      },
+      '/v1/folder-reads/{readId}': {
+        get: tenantGet({ readId: Uuid }, FolderReadResult),
+      },
+      '/v1/tasks/{taskId}/folder-pins': {
+        post: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid }),
+            header: tenantHeader.extend({ 'idempotency-key': z.string().min(8).max(128) }),
+          },
+          requestBody: json(TaskFolderPinCreate),
+          responses: {
+            '200': { description: 'Replay of the same pin', ...json(TaskFolderPin) },
+            '201': { description: 'Pinned', ...json(TaskFolderPin) },
+            ...errors,
+            '409': problem(
+              'Preview not ready (`folder_read_not_ready`), mismatch (`folder_pin_mismatch`), source changed (`folder_grant_changed`) or already pinned (`folder_pin_exists`)',
+            ),
+            '422': problem('Idempotency key reused with different body'),
+          },
+        }),
+        get: tenantGet({ taskId: Uuid }, TaskFolderPinList),
       },
       '/v1/companies/{companyId}/execution-policy': {
         get: tenantGet({ companyId: Uuid }, ExecutionPolicy),

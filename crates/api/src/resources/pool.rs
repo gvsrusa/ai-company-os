@@ -89,6 +89,19 @@ impl Access {
         }
         Ok((digest(token), pool))
     }
+    /// ADR-0219: other installation transports (folder reads) share these limits and checks.
+    pub(super) fn machine(
+        &self,
+        peer: &SocketAddr,
+        h: &HeaderMap,
+        pool_key: Option<&str>,
+    ) -> Result<(String, bool), Problem> {
+        consume(&self.addresses, &peer.ip().to_string())?;
+        if let Some(key) = pool_key {
+            consume(&self.pools, key)?;
+        }
+        self.credential(h)
+    }
 }
 
 fn digest(token: &str) -> String {
