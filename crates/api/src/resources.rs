@@ -10,6 +10,7 @@ pub mod capabilities;
 pub mod catalog;
 mod change;
 pub mod changes;
+pub mod cli_inventory;
 mod collation;
 pub mod company_admission;
 pub mod connections;

@@ -142,6 +142,11 @@ export const ERROR_CODES = {
   installation_enrollment_closed: 409,
   /** ADR-0195: the key was already enrolled and is revoked or belongs to another pool. */
   installation_key_retired: 409,
+  /** ADR-0220: the installation already recorded a different CLI inventory report under this ID. */
+  cli_inventory_report_conflict: 409,
+  /** ADR-0220: the installation already recorded a CLI inventory report with this or a later
+   * sequence; nothing changed. */
+  cli_inventory_out_of_order: 409,
   /** "Repository change required" was asked for a run that cannot change a repository: its task
    * has no repository or the employee holds no workspace write tool (ADR-0179). */
   repository_change_unavailable: 409,

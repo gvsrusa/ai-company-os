@@ -29,8 +29,8 @@ use tokio::time::Instant;
 
 pub struct Access {
     pub(super) enabled: bool,
-    addresses: Mutex<RateLimiter>,
-    pools: Mutex<RateLimiter>,
+    pub(super) addresses: Mutex<RateLimiter>,
+    pub(super) pools: Mutex<RateLimiter>,
 }
 
 impl Access {
@@ -64,7 +64,7 @@ impl Access {
     /// The digest of the bearer credential, and whether it is the pool token (`aicos_pool_`)
     /// rather than an installation credential (`aicos_inst_`, ADR-0195). The database decides
     /// what either may do.
-    fn credential(&self, h: &HeaderMap) -> Result<(String, bool), Problem> {
+    pub(super) fn credential(&self, h: &HeaderMap) -> Result<(String, bool), Problem> {
         self.ensure_enabled()?;
         let token = h
             .get("authorization")

@@ -1,3 +1,4 @@
+mod cli_inventory;
 mod client;
 mod config;
 mod installation;
@@ -52,6 +53,8 @@ async fn main() -> Result<()> {
         installation,
     };
     let identity = api.heartbeat().await?;
+    // ADR-0220: an installation reports its CLI inventory at the heartbeat's scheduling point.
+    let inventory = cli_inventory::Inventory::from_env()?;
     let leasing = CancellationToken::new();
     let stop = CancellationToken::new();
     let endpoint = TcpListener::bind(("127.0.0.1", config.port)).await?;
@@ -108,6 +111,9 @@ async fn main() -> Result<()> {
                 match worker.api.heartbeat().await {
                     // ADR-0204: the latest retirements apply to every job started from now on.
                     Ok(identity) => {
+                        if let Some(inventory) = &inventory {
+                            inventory.tick(&worker.api);
+                        }
                         *worker
                             .executor
                             .retirements
