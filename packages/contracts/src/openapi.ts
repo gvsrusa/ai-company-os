@@ -467,6 +467,17 @@ import {
   TeamAssignmentRunPropose,
 } from './team-assignments.js';
 import {
+  Team,
+  TeamCreate,
+  TeamList,
+  TeamQuery,
+  TeamSeatAdd,
+  TeamSeatControl,
+  TeamSeatControlReceipt,
+  TeamSeatUpdate,
+  TeamUpdate,
+} from './team-seats.js';
+import {
   OneShotRoutine,
   OneShotRoutineApproval,
   OneShotRoutineList,
@@ -1693,6 +1704,14 @@ export const API_ROUTES = [
   ['post', '/v1/objectives/:objectiveId/team-assignments/reconciliation'],
   ['post', '/v1/objectives/:objectiveId/team-assignments/resolutions'],
   ['post', '/v1/objectives/:objectiveId/team-assignments/reviews'],
+  // ADR-0230 addendum (Cowork 17c): team seats, generations and controls.
+  ['get', '/v1/objectives/:objectiveId/teams'],
+  ['post', '/v1/objectives/:objectiveId/teams'],
+  ['get', '/v1/teams/:teamId'],
+  ['patch', '/v1/teams/:teamId'],
+  ['post', '/v1/teams/:teamId/seats'],
+  ['patch', '/v1/teams/:teamId/seats/:seatId'],
+  ['post', '/v1/teams/:teamId/seats/:seatId/controls'],
   // ADR-0231 (Cowork 19a): one-shot routines.
   ['post', '/v1/companies/:companyId/routines/preview'],
   ['get', '/v1/companies/:companyId/routines'],
@@ -2738,6 +2757,87 @@ function teamAssignmentPaths() {
         'Aggregate decision recorded',
         'Unresolved conflict (`team_assignment_conflict_unresolved`), unopened (`team_assignment_result_unopened`) or ineligible result',
       ),
+    },
+  };
+}
+
+/** ADR-0230 addendum (Cowork 17c): teams, seats, roster edits and per-seat controls. */
+function teamSeatPaths() {
+  const objective = z.object({ objectiveId: Uuid });
+  const team = z.object({ teamId: Uuid });
+  const seat = z.object({ teamId: Uuid, seatId: Uuid });
+  const ifMatch = tenantHeader.extend({ 'if-match': z.string() });
+  const roster = (path: z.ZodObject, body: z.ZodType, ok: string, created: boolean) =>
+    op({
+      requestParams: { path, header: ifMatch },
+      requestBody: json(body),
+      responses: {
+        [created ? '201' : '200']: { description: ok, ...json(Team) },
+        ...errors,
+        '403': problem(
+          'Not an owner, admin or steward of the leader (`team_roster_authority_required`)',
+        ),
+        '409': problem('Invalid seat (`team_seat_invalid`) or closed team (`team_closed`)'),
+        '412': problem('Stale roster revision'),
+        '428': problem('If-Match required'),
+      },
+    });
+  return {
+    '/v1/objectives/{objectiveId}/teams': {
+      get: op({
+        requestParams: { path: objective, header: tenantHeader, query: TeamQuery },
+        responses: {
+          '200': { description: "The applied plan's teams and seats", ...json(TeamList) },
+          ...errors,
+        },
+      }),
+      post: op({
+        requestParams: { path: objective, header: tenantHeader },
+        requestBody: json(TeamCreate),
+        responses: {
+          '200': { description: 'Replay', ...json(Team) },
+          '201': { description: 'Team set up', ...json(Team) },
+          ...errors,
+          '403': problem(
+            'Not an owner, admin or steward of the leader (`team_roster_authority_required`)',
+          ),
+          '409': problem(
+            'Key reused (`team_key_reused`), plan taken (`team_plan_taken`) or invalid seat (`team_seat_invalid`)',
+          ),
+        },
+      }),
+    },
+    '/v1/teams/{teamId}': {
+      get: op({
+        requestParams: { path: team, header: tenantHeader },
+        responses: { '200': { description: 'The team', ...json(Team) }, ...errors },
+      }),
+      patch: roster(team, TeamUpdate, 'Renamed or closed', false),
+    },
+    '/v1/teams/{teamId}/seats': {
+      post: roster(team, TeamSeatAdd, 'Seat added', true),
+    },
+    '/v1/teams/{teamId}/seats/{seatId}': {
+      patch: roster(seat, TeamSeatUpdate, 'Seat re-assigned, promoted or removed', false),
+    },
+    '/v1/teams/{teamId}/seats/{seatId}/controls': {
+      post: op({
+        requestParams: { path: seat, header: ifMatch },
+        requestBody: json(TeamSeatControl),
+        responses: {
+          '200': { description: 'Replay', ...json(TeamSeatControlReceipt) },
+          '201': { description: 'Control applied', ...json(TeamSeatControlReceipt) },
+          ...errors,
+          '403': problem(
+            'Not acting for the seat (`team_seat_control_forbidden`), or the run start path refused',
+          ),
+          '409': problem(
+            'Not offered in the seat state (`team_seat_control_unavailable`), key reused (`team_key_reused`) or the start path refused',
+          ),
+          '412': problem('Stale seat version'),
+          '428': problem('If-Match required'),
+        },
+      }),
     },
   };
 }
@@ -5457,6 +5557,7 @@ export function buildOpenApi(): OpenApiDocument {
       ...gitChangePaths(),
       ...teamMailPaths(),
       ...teamAssignmentPaths(),
+      ...teamSeatPaths(),
       ...folderIntakePaths(),
       ...oneShotRoutinePaths(),
       ...recurringRoutinePaths(),

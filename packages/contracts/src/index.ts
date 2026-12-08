@@ -77,6 +77,7 @@ export * from './model-key-groups.js';
 export * from './team-board.js';
 export * from './team-assignments.js';
 export * from './team-mail.js';
+export * from './team-seats.js';
 export * from './oneshot-routines.js';
 export * from './routine-recurrence.js';
 export * from './channel-bindings.js';

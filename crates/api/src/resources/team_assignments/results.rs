@@ -190,6 +190,10 @@ async fn stage_inner(
             "That path is outside the delegation's permitted paths. Nothing was staged.",
         ));
     }
+    // Cowork 17c: a result from a superseded seat generation or a removed seat is not staged.
+    if let Some(run) = d["run"]["id"].as_str() {
+        crate::resources::team_seats::refuse_superseded_run(&mut ctx.tx, run, "This result").await?;
+    }
     let digest = digest.unwrap_or_default();
     if base.as_deref() == Some(digest.as_str()) {
         return Err(ineligible(
@@ -649,6 +653,11 @@ async fn aggregate_inner(
                 "team_assignment_result_inaccessible",
                 "A selected result's bytes are no longer available as they were staged.",
             ));
+        }
+        // Cowork 17c: a pin from a superseded seat generation or a removed seat is refused.
+        if let Some(run) = r["runId"].as_str() {
+            crate::resources::team_seats::refuse_superseded_run(&mut ctx.tx, run, "A selected result")
+                .await?;
         }
         chosen.push(r);
     }

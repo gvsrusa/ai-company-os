@@ -181,6 +181,10 @@ export default async function ObjectiveTeam({
                   ·{' '}
                   <Link href={`${base}/delegation?${new URLSearchParams({ draft: plan.draftId })}`}>
                     Delegation
+                  </Link>{' '}
+                  ·{' '}
+                  <Link href={`${base}/seats?${new URLSearchParams({ draft: plan.draftId })}`}>
+                    Seats
                   </Link>
                 </span>
               </div>
