@@ -90,3 +90,35 @@ started.
   same transaction as the ledger change, so it cannot be lost or applied twice.
 - **Holding unauthorized unattended work.** Free work (scripted, local models) would stop for no
   reason; $0 envelopes refuse only paid calls.
+
+## Addendum (2026-12-07): run starts on their own activity queue
+
+**Context.** The R4 reruns showed that most of tenant B's tail is after admission: the Temporal
+start, the first workflow task and the `startRun` pickup. `startRun` and `modelStep` shared
+`<queue>-model-activities-v1`, so under a burst a newly admitted run's start waited behind model
+steps of runs already admitted.
+
+**Decision.**
+
+- `agentRun` schedules `startRun` on `<workflow queue>-start-activities-v1`. The choice is behind
+  the patch marker `start-run-queue-v1`: histories recorded before the change carry no marker
+  and replay with `startRun` on the model queue, exactly as recorded. The workflow ID, the
+  dispatch record and the ambiguous-start handling are unchanged (an ambiguous start is retried
+  by the reconciler with the same deterministic workflow ID).
+- The Rust hosted worker polls the start queue with `StartActivities`, which serves only
+  `startRun`; `ModelActivities` keeps `startRun` so an activity already scheduled on the model
+  queue by an older workflow still completes. Both run the same `begin_run`.
+- At fixed capacity: the TypeScript scripted-model host used by the tests and by
+  `scripts/burst-bench.ts` keeps its eight activity slots, seven on the model queue and one
+  reserved on the start queue. The Rust worker's per-queue slots are the SDK default.
+- `scripts/burst-bench.ts` reports, per run, queued → admitted → Temporal execution started →
+  start acknowledgement recorded (`run_dispatches.settled_at`) → first workflow task →
+  `startRun` scheduled → picked up → `RUN_STARTED` → `startRun` completed, from the database and
+  the workflow history, plus the start-queue backlog.
+
+**Status.** This is an experiment aimed at the measured post-admission tail. The R4 gate stays
+open until a quiet-host run passes (commands in `docs/runbooks/fair-admission-2026-12-07.md`).
+
+**Consequences.** One more poller per workflow queue. Deployments must run a worker build that
+polls the start queue before running an API whose workflows record the marker; a worker without
+it leaves new runs queued at `startRun` (visible as start-queue backlog) until it is upgraded.
