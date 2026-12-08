@@ -182,6 +182,19 @@ export const ERROR_CODES = {
   cli_inventory_out_of_order: 409,
   /** ADR-0236: the ACP registration is revoked; nothing changed. */
   acp_registration_revoked: 409,
+  /** ADR-0241: gateway pairing refusals (route, challenge, endpoint, generation); nothing changed. */
+  gateway_installation_inactive: 409,
+  gateway_route_revoked: 409,
+  gateway_route_unpaired: 409,
+  gateway_route_fenced: 409,
+  gateway_route_disconnected: 409,
+  gateway_route_unknown: 409,
+  gateway_challenge_unknown: 409,
+  gateway_challenge_replayed: 409,
+  gateway_challenge_closed: 409,
+  gateway_challenge_expired: 409,
+  gateway_endpoint_unapproved: 409,
+  gateway_generation_stale: 409,
   /** ADR-0236: the resolution names an unknown or revoked registration or a stale revision. */
   acp_resolution_stale: 409,
   /** ADR-0224: MCP intake review and detected configuration. */

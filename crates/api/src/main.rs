@@ -514,6 +514,7 @@ async fn main() -> Result<()> {
         .merge(resources::cli_inventory::router())
         .merge(resources::harness_certification::router())
         .merge(resources::acp_registration::router())
+        .merge(resources::gateway_pairing::router())
         .merge(resources::folder_grants::router())
         .merge(resources::file_batches::router())
         .merge(resources::team_mail::router())
