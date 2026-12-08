@@ -382,6 +382,22 @@ import {
   RunInterjectionAcknowledgement,
   RunInterjectionList,
 } from './session-draft-queue.js';
+import {
+  AgentSessionCreate,
+  AgentSessionCreated,
+  Disclosure,
+  DisclosureCreate,
+  DisclosureCreated,
+  DisclosurePreview,
+  DisclosurePreviewRequest,
+  ForkCreate,
+  ForkCreated,
+  ForkPreview,
+  ForkPreviewRequest,
+  SessionAllowanceCreate,
+  SessionAllowanceView,
+  SessionLineage,
+} from './session-lineage.js';
 import { TeamBoard, TeamBoardQuery } from './team-board.js';
 import {
   BrowserSession,
@@ -1530,6 +1546,17 @@ export const API_ROUTES = [
   ['post', '/v1/cowork-sessions/:sessionId/turns/:turnId/interjections'],
   ['get', '/v1/agent-runs/:runId/interjections'],
   ['post', '/v1/agent-runs/:runId/interjections/:interjectionId/acknowledgement'],
+  // Cowork 14f (ADR-0244): fork at a message, reviewed @@ disclosure, agent-created chats.
+  ['post', '/v1/cowork-sessions/:sessionId/forks/preview'],
+  ['post', '/v1/cowork-sessions/:sessionId/forks'],
+  ['get', '/v1/cowork-sessions/:sessionId/lineage'],
+  ['post', '/v1/cowork-sessions/:sessionId/disclosures/preview'],
+  ['post', '/v1/cowork-sessions/:sessionId/disclosures'],
+  ['get', '/v1/cowork-sessions/:sessionId/disclosures/:disclosureId'],
+  ['get', '/v1/cowork-sessions/:sessionId/turns/:turnId/session-allowance'],
+  ['post', '/v1/cowork-sessions/:sessionId/turns/:turnId/session-allowance'],
+  ['delete', '/v1/cowork-sessions/:sessionId/turns/:turnId/session-allowance'],
+  ['post', '/v1/agent-runs/:runId/cowork-sessions'],
   // ADR-0204: the company's runs that executed one runtime component (for an operator's retirement).
   ['get', '/v1/companies/:companyId/runtime-exposure'],
   ['post', '/v1/companies/:companyId/changes/reviews'],
@@ -4176,6 +4203,122 @@ export function buildOpenApi(): OpenApiDocument {
             '401': problem('No valid run envelope for this run'),
             '404': errors['404'],
             '409': problem('Another digest, never fetched, or already settled otherwise'),
+          },
+        },
+      },
+      // Cowork 14f (ADR-0244): fork at a message, reviewed @@ disclosure, agent-created chats.
+      '/v1/cowork-sessions/{sessionId}/forks/preview': {
+        post: op({
+          requestParams: { path: z.object({ sessionId: Uuid }), header: tenantHeader },
+          requestBody: json(ForkPreviewRequest),
+          responses: {
+            '200': { description: 'What a fork at this message copies', ...json(ForkPreview) },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/cowork-sessions/{sessionId}/forks': {
+        post: op({
+          requestParams: { path: z.object({ sessionId: Uuid }), header: tenantHeader },
+          requestBody: json(ForkCreate),
+          responses: {
+            '201': { description: 'Forked into a new private conversation', ...json(ForkCreated) },
+            '200': { description: 'The fork this request ID created', ...json(ForkCreated) },
+            ...errors,
+            '412': problem('The copied history, references or pins changed since the review'),
+            '422': problem('The request ID was used for another fork'),
+          },
+        }),
+      },
+      '/v1/cowork-sessions/{sessionId}/lineage': {
+        get: tenantGet({ sessionId: Uuid }, SessionLineage),
+      },
+      '/v1/cowork-sessions/{sessionId}/disclosures/preview': {
+        post: op({
+          requestParams: { path: z.object({ sessionId: Uuid }), header: tenantHeader },
+          requestBody: json(DisclosurePreviewRequest),
+          responses: {
+            '200': {
+              description: 'Exactly what would be shared, and with whom',
+              ...json(DisclosurePreview),
+            },
+            ...errors,
+            '409': problem('The destination is unavailable, or the message was itself shared'),
+            '422': problem('The excerpt is not in the message'),
+          },
+        }),
+      },
+      '/v1/cowork-sessions/{sessionId}/disclosures': {
+        post: op({
+          requestParams: { path: z.object({ sessionId: Uuid }), header: tenantHeader },
+          requestBody: json(DisclosureCreate),
+          responses: {
+            '201': { description: 'Delivered once', ...json(DisclosureCreated) },
+            '200': {
+              description: 'The disclosure this request ID created',
+              ...json(DisclosureCreated),
+            },
+            ...errors,
+            '409': problem('The destination is unavailable, or the message was itself shared'),
+            '412': problem(
+              'The review expired, or the excerpt or recipients changed; nothing was shared',
+            ),
+            '422': problem('The excerpt is not in the message, or the request ID was reused'),
+          },
+        }),
+      },
+      '/v1/cowork-sessions/{sessionId}/disclosures/{disclosureId}': {
+        get: tenantGet({ sessionId: Uuid, disclosureId: Uuid }, Disclosure),
+      },
+      '/v1/cowork-sessions/{sessionId}/turns/{turnId}/session-allowance': {
+        get: tenantGet({ sessionId: Uuid, turnId: Uuid }, SessionAllowanceView),
+        post: op({
+          requestParams: {
+            path: z.object({ sessionId: Uuid, turnId: Uuid }),
+            header: tenantHeader,
+          },
+          requestBody: json(SessionAllowanceCreate),
+          responses: {
+            '201': { description: "Granted to this turn's run", ...json(SessionAllowanceView) },
+            '200': { description: 'Already granted on these terms', ...json(SessionAllowanceView) },
+            ...errors,
+            '409': problem('Granted on other terms, or the turn ended'),
+          },
+        }),
+        delete: op({
+          requestParams: {
+            path: z.object({ sessionId: Uuid, turnId: Uuid }),
+            header: tenantHeader,
+          },
+          responses: {
+            '200': {
+              description: 'Revoked; created conversations stay',
+              ...json(SessionAllowanceView),
+            },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/agent-runs/{runId}/cowork-sessions': {
+        post: {
+          // The run's signed envelope; the sponsor and project come from the allowance.
+          security: [{ bearer: [] }],
+          requestParams: { path: z.object({ runId: Uuid }) },
+          requestBody: json(AgentSessionCreate),
+          responses: {
+            '201': {
+              description: 'Created for the sponsor; no run started',
+              ...json(AgentSessionCreated),
+            },
+            '200': {
+              description: 'The conversation this request ID created',
+              ...json(AgentSessionCreated),
+            },
+            '400': problem('Validation failed'),
+            '401': problem('No valid run envelope for this run'),
+            '403': problem('No active allowance or sponsor (`session_creation_not_allowed`)'),
+            '409': problem('The allowance is used up or expired, or the run cannot act'),
+            '422': problem('The request ID was used for another conversation'),
           },
         },
       },

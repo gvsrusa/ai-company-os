@@ -2,6 +2,7 @@
 //! project-scoped, person-owned session records: ordered history, record references and draft.
 mod draft_queue;
 mod history;
+mod lineage;
 pub(crate) mod mcp_selection;
 mod records;
 pub(crate) mod turns;
@@ -14,4 +15,5 @@ pub fn router() -> axum::Router<crate::App> {
         .merge(mcp_selection::router())
         .merge(usage::router())
         .merge(draft_queue::router())
+        .merge(lineage::router())
 }
