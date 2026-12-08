@@ -90,7 +90,10 @@ describe('Slice 21 follow-up: exactly the reviewed claim', () => {
     );
     const later = new Date(Date.parse(body.expiresAt) + 1000).toISOString();
     const variants: [string, Record<string, unknown>][] = [
-      ['swapped kinds', { ...body, actorRef: body.conversationRef, conversationRef: body.actorRef }],
+      [
+        'swapped kinds',
+        { ...body, actorRef: body.conversationRef, conversationRef: body.actorRef },
+      ],
       ['foreign account ref', { ...body, actorRef: foreign!.id }],
       ['other provider', { ...body, provider: 'discord' }],
       ['other account', { ...body, accountId: discord!.id }],

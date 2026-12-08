@@ -106,7 +106,11 @@ describe('Slice 21 follow-up: approving a reviewed Slack claim', () => {
 
   it('answers an identical approval again with the same binding; confirm refuses a repeat', async () => {
     const review = (await w.dave.get(`/v1/channel-challenges/${challengeId}`, w.h).expect(200))
-      .body as { claimed: { actorRef: string; conversationRef: string }; account: { id: string; version: number }; expiresAt: string };
+      .body as {
+      claimed: { actorRef: string; conversationRef: string };
+      account: { id: string; version: number };
+      expiresAt: string;
+    };
     const body = {
       provider: 'slack',
       accountId: review.account.id,
@@ -151,7 +155,11 @@ describe('Slice 21 follow-up: approving a reviewed Slack claim', () => {
       { decision: 'removed', actor: 'U0DAVE', conv: 'D0DAVE', revision: 2 },
     ]);
     const review = (await w.dave.get(`/v1/channel-challenges/${challengeId}`, w.h).expect(200))
-      .body as { claimed: { actorRef: string; conversationRef: string }; account: { id: string; version: number }; expiresAt: string };
+      .body as {
+      claimed: { actorRef: string; conversationRef: string };
+      account: { id: string; version: number };
+      expiresAt: string;
+    };
     const replay = await w.dave
       .post(
         approve(challengeId),
@@ -197,7 +205,10 @@ describe('Slice 21 follow-up: rejecting a Slack pairing request', () => {
   it('rejects a claimed request with a receipt naming the claim; approving it then is refused', async () => {
     const { code, review } = await claimSlack(w, w.dave, { user: 'U0DAVE2', channel: 'D0DAVE2' });
     const res = await w.alice.post(`/v1/channel-pairings/${code.id}/reject`, {}, w.h).expect(200);
-    expect(res.body).toMatchObject({ replayed: false, pairing: { id: code.id, state: 'rejected' } });
+    expect(res.body).toMatchObject({
+      replayed: false,
+      pairing: { id: code.id, state: 'rejected' },
+    });
     expect(await receipts(code.id)).toEqual([
       { decision: 'rejected', actor: 'U0DAVE2', conv: 'D0DAVE2', revision: null },
     ]);

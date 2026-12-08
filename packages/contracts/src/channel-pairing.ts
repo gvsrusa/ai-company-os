@@ -132,7 +132,10 @@ export type ChannelPairingApprove = z.infer<typeof ChannelPairingApprove>;
 export const ChannelPairingReject = z.object({}).strict();
 
 export const ChannelPairingRejected = z
-  .object({ pairing: z.union([ChannelPairingRequest, ChannelProviderPairing]), replayed: z.boolean() })
+  .object({
+    pairing: z.union([ChannelPairingRequest, ChannelProviderPairing]),
+    replayed: z.boolean(),
+  })
   .strict();
 export type ChannelPairingRejected = z.infer<typeof ChannelPairingRejected>;
 

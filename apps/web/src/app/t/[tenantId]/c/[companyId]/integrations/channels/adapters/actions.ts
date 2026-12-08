@@ -115,7 +115,8 @@ export async function approvePairingAction(
     reviewed = null;
   }
   const body = ChannelProviderApproval.safeParse(reviewed);
-  if (!body.success) return { error: 'This review is out of date. Reload the page and review it again.' };
+  if (!body.success)
+    return { error: 'This review is out of date. Reload the page and review it again.' };
   const r = await api(
     ChannelPairingApproved,
     `/v1/channel-pairings/${encodeURIComponent(challengeId)}/approve`,

@@ -197,7 +197,13 @@ function PairingRow({ ids, r }: { ids: Ids; r: ChannelProviderPairing }) {
         {r.viewer.canApprove && r.approval && r.claimed && (
           <ActionForm
             id={`adapter-approve-${r.id}`}
-            action={approvePairingAction.bind(null, ids.tenantId, ids.companyId, ids.provider, r.id)}
+            action={approvePairingAction.bind(
+              null,
+              ids.tenantId,
+              ids.companyId,
+              ids.provider,
+              r.id,
+            )}
             fields={[{ kind: 'hidden', name: 'approval', value: JSON.stringify(r.approval) }]}
             submit={`Approve ${r.claimed.display ?? r.claimed.actorId ?? 'this conversation'}`}
             pending="Approving…"
@@ -246,7 +252,13 @@ function BindingRow({ ids, b }: { ids: Ids; b: ChannelProviderBinding }) {
       {b.viewer.canDisconnect && (
         <ActionForm
           id={`adapter-disconnect-${b.id}`}
-          action={disconnectBindingAction.bind(null, ids.tenantId, ids.companyId, ids.provider, b.id)}
+          action={disconnectBindingAction.bind(
+            null,
+            ids.tenantId,
+            ids.companyId,
+            ids.provider,
+            b.id,
+          )}
           fields={[{ kind: 'hidden', name: 'expectedRevision', value: String(b.revision) }]}
           submit="Disconnect"
           pending="Disconnecting…"

@@ -210,12 +210,47 @@ describe('0244 upgrade of Telegram pairing receipts', () => {
       )
     ).rows;
     expect(rows).toEqual([
-      { challenge_id: ids.removed, decision: 'approved', provider: 'telegram', account_id: bot, actor: '5151', conversation: '5151' },
-      { challenge_id: ids.removed, decision: 'removed', provider: 'telegram', account_id: bot, actor: '5151', conversation: '5151' },
-      { challenge_id: ids.rejectedClaimed, decision: 'rejected', provider: 'telegram', account_id: bot, actor: '6161', conversation: '6161' },
+      {
+        challenge_id: ids.removed,
+        decision: 'approved',
+        provider: 'telegram',
+        account_id: bot,
+        actor: '5151',
+        conversation: '5151',
+      },
+      {
+        challenge_id: ids.removed,
+        decision: 'removed',
+        provider: 'telegram',
+        account_id: bot,
+        actor: '5151',
+        conversation: '5151',
+      },
+      {
+        challenge_id: ids.rejectedClaimed,
+        decision: 'rejected',
+        provider: 'telegram',
+        account_id: bot,
+        actor: '6161',
+        conversation: '6161',
+      },
       // Rejected before any claim: no actor or conversation.
-      { challenge_id: ids.rejectedPending, decision: 'rejected', provider: 'telegram', account_id: bot, actor: null, conversation: null },
-      { challenge_id: ids.approved, decision: 'approved', provider: 'telegram', account_id: bot, actor: '4242', conversation: '4242' },
+      {
+        challenge_id: ids.rejectedPending,
+        decision: 'rejected',
+        provider: 'telegram',
+        account_id: bot,
+        actor: null,
+        conversation: null,
+      },
+      {
+        challenge_id: ids.approved,
+        decision: 'approved',
+        provider: 'telegram',
+        account_id: bot,
+        actor: '4242',
+        conversation: '4242',
+      },
     ]);
     const [binding] = (
       await db.su.query<{ same: boolean }>(
@@ -248,7 +283,15 @@ describe('0244 upgrade of Telegram pairing receipts', () => {
           `INSERT INTO channel_pairing_decisions (tenant_id, company_id, provider, account_id,
              bot_id, challenge_id, decision, actor_ref_id, conversation_ref_id, decided_by)
            VALUES ($1,$2,'telegram',$3,$3,$4,'rejected',$5,$6,$7)`,
-          [a.tenantId, a.companyId, bot, ids.claimed, d!.conversation_ref_id, d!.actor_ref_id, member],
+          [
+            a.tenantId,
+            a.companyId,
+            bot,
+            ids.claimed,
+            d!.conversation_ref_id,
+            d!.actor_ref_id,
+            member,
+          ],
         ),
       ).toBe('23514');
       // Another provider than the challenge's.
@@ -291,14 +334,17 @@ describe('0244 endpoint resolver', () => {
     });
     // No tenant context at all: the ingress path before authentication.
     const resolve = (provider: string, account: string) =>
-      asRuntime(db.runtimeUrl, {}, async (c) =>
-        (
-          await c.query(
-            `SELECT tenant_id, company_id, account_id, external_account_id, credential_refs, status
+      asRuntime(
+        db.runtimeUrl,
+        {},
+        async (c) =>
+          (
+            await c.query(
+              `SELECT tenant_id, company_id, account_id, external_account_id, credential_refs, status
                FROM auth.channel_account_endpoint_target($1, $2)`,
-            [provider, account],
-          )
-        ).rows,
+              [provider, account],
+            )
+          ).rows,
       );
     expect(await resolve('slack', slack)).toEqual([
       {
@@ -364,8 +410,26 @@ describe('0244 receipts after the upgrade', () => {
       )
     ).rows;
     expect(rows).toEqual([
-      { decision: 'approved', provider: 'telegram', account_id: bot, bot_id: bot, binding_revision: 1, decided_by: member, actor: '7171', conversation: '7171' },
-      { decision: 'removed', provider: 'telegram', account_id: bot, bot_id: bot, binding_revision: 2, decided_by: member, actor: '7171', conversation: '7171' },
+      {
+        decision: 'approved',
+        provider: 'telegram',
+        account_id: bot,
+        bot_id: bot,
+        binding_revision: 1,
+        decided_by: member,
+        actor: '7171',
+        conversation: '7171',
+      },
+      {
+        decision: 'removed',
+        provider: 'telegram',
+        account_id: bot,
+        bot_id: bot,
+        binding_revision: 2,
+        decided_by: member,
+        actor: '7171',
+        conversation: '7171',
+      },
     ]);
   });
 
@@ -386,7 +450,14 @@ describe('0244 receipts after the upgrade', () => {
           `INSERT INTO channel_binding_challenges (tenant_id, company_id, provider, account_id,
              project_id, user_id, commands, code_hash, expires_at)
            VALUES ($1,$2,'slack',$3,$4,$5,'{status}',$6, now() + interval '1 hour') RETURNING id`,
-          [a.tenantId, a.companyId, account, project, member, randomUUID().replace(/-/g, '').repeat(2)],
+          [
+            a.tenantId,
+            a.companyId,
+            account,
+            project,
+            member,
+            randomUUID().replace(/-/g, '').repeat(2),
+          ],
         );
         const ref = async (kind: string, v: string) =>
           (
@@ -397,7 +468,10 @@ describe('0244 receipts after the upgrade', () => {
               v,
             ])
           ).rows[0]!.r;
-        const refs = { actor: await ref('actor', actor), conversation: await ref('conversation', conversation) };
+        const refs = {
+          actor: await ref('actor', actor),
+          conversation: await ref('conversation', conversation),
+        };
         await c.query('COMMIT');
         return { id: ch.rows[0]!.id, ...refs };
       });
@@ -442,9 +516,36 @@ describe('0244 receipts after the upgrade', () => {
       )
     ).rows;
     expect(rows).toEqual([
-      { challenge_id: one.id, decision: 'approved', provider: 'slack', bot_id: null, external_user_id: null, actor_ref_id: one.actor, conversation_ref_id: one.conversation, binding_id: binding },
-      { challenge_id: one.id, decision: 'removed', provider: 'slack', bot_id: null, external_user_id: null, actor_ref_id: one.actor, conversation_ref_id: one.conversation, binding_id: binding },
-      { challenge_id: two.id, decision: 'rejected', provider: 'slack', bot_id: null, external_user_id: null, actor_ref_id: two.actor, conversation_ref_id: two.conversation, binding_id: null },
+      {
+        challenge_id: one.id,
+        decision: 'approved',
+        provider: 'slack',
+        bot_id: null,
+        external_user_id: null,
+        actor_ref_id: one.actor,
+        conversation_ref_id: one.conversation,
+        binding_id: binding,
+      },
+      {
+        challenge_id: one.id,
+        decision: 'removed',
+        provider: 'slack',
+        bot_id: null,
+        external_user_id: null,
+        actor_ref_id: one.actor,
+        conversation_ref_id: one.conversation,
+        binding_id: binding,
+      },
+      {
+        challenge_id: two.id,
+        decision: 'rejected',
+        provider: 'slack',
+        bot_id: null,
+        external_user_id: null,
+        actor_ref_id: two.actor,
+        conversation_ref_id: two.conversation,
+        binding_id: null,
+      },
     ]);
     // Another tenant's member sees none of them.
     const foreign = await asRuntime(
@@ -463,7 +564,16 @@ describe('0244 receipts after the upgrade', () => {
              user_id, challenge_id, actor_ref_id, conversation_ref_id, commands, membership_version)
            VALUES ($1,$2,'slack',$3,$4,$5,$6,$7,$8,'{status}',
              (SELECT version FROM memberships WHERE tenant_id=$1 AND user_id=$5))`,
-          [a.tenantId, a.companyId, account, project, member, three.id, three.conversation, three.actor],
+          [
+            a.tenantId,
+            a.companyId,
+            account,
+            project,
+            member,
+            three.id,
+            three.conversation,
+            three.actor,
+          ],
         ),
       ),
     );

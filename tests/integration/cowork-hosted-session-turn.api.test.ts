@@ -72,7 +72,10 @@ const model = new ScriptedModel((_step, messages) => {
     case 'ask-decline':
       return {
         toolCalls: [
-          call('ask_person', { prompt: 'Which market first?', options: ['Europe', 'United States'] }),
+          call('ask_person', {
+            prompt: 'Which market first?',
+            options: ['Europe', 'United States'],
+          }),
         ],
       };
     case 'allow':
@@ -83,7 +86,9 @@ const model = new ScriptedModel((_step, messages) => {
       // First step: a slow tool call, during which the person interjects; second: the note.
       if (steps === 1) return { delayMs: 6000, toolCalls: [call('task_details', {})] };
       return {
-        content: messages.some((m) => String(m.content).includes(NOTE)) ? 'Saw the note.' : 'No note.',
+        content: messages.some((m) => String(m.content).includes(NOTE))
+          ? 'Saw the note.'
+          : 'No note.',
       };
     case 'late':
       return { delayMs: 6000, content: 'Done without any note.' };
