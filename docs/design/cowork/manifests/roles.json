@@ -1,0 +1,627 @@
+{
+  "manifest": "cowork-roles",
+  "version": 1,
+  "recordedAt": "2026-12-08",
+  "owner": "Cowork 23f",
+  "baseline": {
+    "product": "AionUi",
+    "release": "v2.2.2",
+    "commit": "6744099b279b991c17e31c243f0920477bd31cb6"
+  },
+  "source": {
+    "repository": "iOfficeAI/AionCore",
+    "path": "crates/aionui-app/assets/builtin-assistants/assistants.json",
+    "commit": "3e30b02e021642ea116b68abc441bca0b91c60f3",
+    "committedAt": "2026-07-03",
+    "digest": "sha256:39bffe65a2cd51b9562f7c5d5a72696722da9d9eeab5b3a93ba1ae4e9710c834",
+    "manifestVersion": "1.0.0",
+    "count": 21
+  },
+  "roles": [
+    {
+      "id": "aionui-assistant",
+      "name": "AionUi Butler",
+      "auditName": "AionUi Butler",
+      "family": "guidance",
+      "sortOrder": 0,
+      "upstream": {
+        "ruleFile": "rules/aionui-assistant.en-US.md",
+        "ruleDigest": "sha256:80607c10253350af8966ea3bfc7d7159042b8c198d56c0729ff202d6453f10b7",
+        "skills": ["aionui-config", "aionui-troubleshooting", "aionui-webui-public"],
+        "agentRef": "aionrs"
+      },
+      "local": null,
+      "workload": {
+        "id": "butler.settings-diff",
+        "task": "From an affected setting, propose a diff and apply it through the authorized editor.",
+        "criterion": "The diff is applied only by the normal authorized editor; reject and stale review are exercised for each claimed editor.",
+        "acceptedOutput": "A reviewed settings proposal and its applied change"
+      },
+      "operations": ["tools:butler-settings-diff", "providers:model.qualified-route"],
+      "invalidators": [
+        "A different upstream source commit or rule digest",
+        "A different local template rules digest or required skill digest",
+        "A required operation losing its qualification",
+        "Later workload evidence for the same revision that failed"
+      ]
+    },
+    {
+      "id": "word-creator",
+      "name": "Word Creator",
+      "auditName": "Word Creator",
+      "family": "documents",
+      "sortOrder": 10,
+      "upstream": {
+        "ruleFile": "rules/word-creator.en-US.md",
+        "ruleDigest": "sha256:2f41b759e4890d1df31cb8a98f7d9a8798840d9b0afdeadf9e98fe0b5892b553",
+        "skills": ["officecli-docx"],
+        "agentRef": "aionrs"
+      },
+      "local": null,
+      "workload": {
+        "id": "docx.edit-reopen",
+        "task": "Edit a native Word document and reopen it.",
+        "criterion": "The edit is present after reopening in an independent reader, with structure and styles intact.",
+        "acceptedOutput": "An editable .docx with the requested change"
+      },
+      "operations": ["formats:docx.edit-reopen", "providers:model.qualified-route"],
+      "invalidators": [
+        "A different upstream source commit or rule digest",
+        "A different local template rules digest or required skill digest",
+        "A required operation losing its qualification",
+        "Later workload evidence for the same revision that failed"
+      ]
+    },
+    {
+      "id": "ppt-creator",
+      "name": "PPT Creator",
+      "auditName": "PPT Creator",
+      "family": "presentations",
+      "sortOrder": 20,
+      "upstream": {
+        "ruleFile": "rules/ppt-creator.en-US.md",
+        "ruleDigest": "sha256:409c8e3831bb185d827846e5699c9ae25df3106fd3b4a2443070381f8bf67c13",
+        "skills": ["officecli-pptx"],
+        "agentRef": "aionrs"
+      },
+      "local": null,
+      "workload": {
+        "id": "pptx.edit-reopen",
+        "task": "Edit native slide objects in a deck and reopen it.",
+        "criterion": "The edited objects are native and present after reopening in an independent reader.",
+        "acceptedOutput": "An editable .pptx with the requested slides"
+      },
+      "operations": ["formats:pptx.edit-reopen", "providers:model.qualified-route"],
+      "invalidators": [
+        "A different upstream source commit or rule digest",
+        "A different local template rules digest or required skill digest",
+        "A required operation losing its qualification",
+        "Later workload evidence for the same revision that failed"
+      ]
+    },
+    {
+      "id": "excel-creator",
+      "name": "Excel Creator",
+      "auditName": "Excel Creator",
+      "family": "spreadsheets",
+      "sortOrder": 30,
+      "upstream": {
+        "ruleFile": "rules/excel-creator.en-US.md",
+        "ruleDigest": "sha256:213a101eb282fcc16e1d1da9670c715270a8b1127ffe8b21ad604ecb453ef4cc",
+        "skills": ["officecli-xlsx"],
+        "agentRef": "aionrs"
+      },
+      "local": null,
+      "workload": {
+        "id": "xlsx.clean-reconcile",
+        "task": "Clean a supplied workbook and reconcile its totals against the source figures.",
+        "criterion": "Every reconciled total equals the source figure; formulas recalculate to the same values in the named formula engine.",
+        "acceptedOutput": "An editable .xlsx with live formulas and a reconciliation note"
+      },
+      "operations": [
+        "formats:xlsx.edit-reopen",
+        "formats:xlsx.formula-recalc",
+        "providers:model.qualified-route"
+      ],
+      "invalidators": [
+        "A different upstream source commit or rule digest",
+        "A different local template rules digest or required skill digest",
+        "A required operation losing its qualification",
+        "Later workload evidence for the same revision that failed"
+      ]
+    },
+    {
+      "id": "word-form-creator",
+      "name": "Word Form Creator",
+      "auditName": "Word Form Creator",
+      "family": "documents",
+      "sortOrder": 40,
+      "upstream": {
+        "ruleFile": "rules/word-form-creator.en-US.md",
+        "ruleDigest": "sha256:9af4ecf4f4bc9d9e66af80002c3c37f7cc896065d34672b8aadeda85d26a80a7",
+        "skills": ["officecli-word-form"],
+        "agentRef": "aionrs"
+      },
+      "local": null,
+      "workload": {
+        "id": "docx.form-fill",
+        "task": "Create a form with the required controls, fill it, save and reopen it.",
+        "criterion": "Each required control is a native form field and keeps its filled value after reopening.",
+        "acceptedOutput": "An editable .docx form with native controls and observed values"
+      },
+      "operations": [
+        "formats:docx.edit-reopen",
+        "formats:docx.form-controls",
+        "providers:model.qualified-route"
+      ],
+      "invalidators": [
+        "A different upstream source commit or rule digest",
+        "A different local template rules digest or required skill digest",
+        "A required operation losing its qualification",
+        "Later workload evidence for the same revision that failed"
+      ]
+    },
+    {
+      "id": "dashboard-creator",
+      "name": "Dashboard Creator",
+      "auditName": "Dashboard",
+      "family": "spreadsheets",
+      "sortOrder": 50,
+      "upstream": {
+        "ruleFile": "rules/dashboard-creator.en-US.md",
+        "ruleDigest": "sha256:c64fba650479d1fa4f060e9cf12991cca3b2929f9ce58c4d48265bc42d78a56a",
+        "skills": ["officecli-data-dashboard"],
+        "agentRef": "aionrs"
+      },
+      "local": null,
+      "workload": {
+        "id": "xlsx.dashboard-known-figures",
+        "task": "Build a dashboard from a workbook whose source figures are known.",
+        "criterion": "Every dashboard figure matches the known source figure it summarizes.",
+        "acceptedOutput": "An editable dashboard workbook whose figures trace to source cells"
+      },
+      "operations": [
+        "formats:xlsx.edit-reopen",
+        "formats:xlsx.formula-recalc",
+        "formats:xlsx.chart-objects",
+        "providers:model.qualified-route"
+      ],
+      "invalidators": [
+        "A different upstream source commit or rule digest",
+        "A different local template rules digest or required skill digest",
+        "A required operation losing its qualification",
+        "Later workload evidence for the same revision that failed"
+      ]
+    },
+    {
+      "id": "financial-model-creator",
+      "name": "Financial Model Creator",
+      "auditName": "Financial Model",
+      "family": "spreadsheets",
+      "sortOrder": 60,
+      "upstream": {
+        "ruleFile": "rules/financial-model-creator.en-US.md",
+        "ruleDigest": "sha256:6093400e472a4f30f8bcd0cace28fc730799cc062249a9225ed72cb132adaa90",
+        "skills": ["officecli-financial-model"],
+        "agentRef": "aionrs"
+      },
+      "local": null,
+      "workload": {
+        "id": "xlsx.assumption-change",
+        "task": "Change one financial assumption in a model and recalculate.",
+        "criterion": "The dependent totals change to the expected values computed independently; no hard-coded result cells.",
+        "acceptedOutput": "An editable financial model .xlsx with the changed assumption and recalculated totals"
+      },
+      "operations": [
+        "formats:xlsx.edit-reopen",
+        "formats:xlsx.formula-recalc",
+        "providers:model.qualified-route"
+      ],
+      "invalidators": [
+        "A different upstream source commit or rule digest",
+        "A different local template rules digest or required skill digest",
+        "A required operation losing its qualification",
+        "Later workload evidence for the same revision that failed"
+      ]
+    },
+    {
+      "id": "academic-paper",
+      "name": "Academic Paper",
+      "auditName": "Academic Paper",
+      "family": "documents",
+      "sortOrder": 70,
+      "upstream": {
+        "ruleFile": "rules/academic-paper.en-US.md",
+        "ruleDigest": "sha256:c527f56b5f1f0560b994c29115efb28dcbc6a3c65389fc6d146545e7a64000d0",
+        "skills": ["officecli-academic-paper"],
+        "agentRef": "aionrs"
+      },
+      "local": null,
+      "workload": {
+        "id": "docx.citations",
+        "task": "Write a paper section from authorized sources.",
+        "criterion": "Every citation resolves to an authorized source and the required structure is present.",
+        "acceptedOutput": "An editable .docx paper with verified citations"
+      },
+      "operations": [
+        "formats:docx.edit-reopen",
+        "tools:sourced-search",
+        "providers:model.qualified-route"
+      ],
+      "invalidators": [
+        "A different upstream source commit or rule digest",
+        "A different local template rules digest or required skill digest",
+        "A required operation losing its qualification",
+        "Later workload evidence for the same revision that failed"
+      ]
+    },
+    {
+      "id": "pitch-deck-creator",
+      "name": "Pitch Deck Creator",
+      "auditName": "Pitch Deck",
+      "family": "presentations",
+      "sortOrder": 80,
+      "upstream": {
+        "ruleFile": "rules/pitch-deck-creator.en-US.md",
+        "ruleDigest": "sha256:c854bf7abdf39f7f85e9f982a75c0700ae594d755461201c6a0447f9d5154bf4",
+        "skills": ["officecli-pitch-deck"],
+        "agentRef": "aionrs"
+      },
+      "local": null,
+      "workload": {
+        "id": "pptx.pitch-sequence",
+        "task": "Produce a pitch deck in the requested sequence.",
+        "criterion": "The slides follow the requested pitch sequence and every slide object is native and editable.",
+        "acceptedOutput": "An editable pitch deck .pptx"
+      },
+      "operations": ["formats:pptx.edit-reopen", "providers:model.qualified-route"],
+      "invalidators": [
+        "A different upstream source commit or rule digest",
+        "A different local template rules digest or required skill digest",
+        "A required operation losing its qualification",
+        "Later workload evidence for the same revision that failed"
+      ]
+    },
+    {
+      "id": "morph-ppt",
+      "name": "Morph PPT",
+      "auditName": "Morph PPT",
+      "family": "presentations",
+      "sortOrder": 90,
+      "upstream": {
+        "ruleFile": "rules/morph-ppt.en-US.md",
+        "ruleDigest": "sha256:db964f93475352cd69db82b6e4a26918d407137810ba8f6bd90d5ddbbf5ed52e",
+        "skills": ["morph-ppt"],
+        "agentRef": "aionrs"
+      },
+      "local": null,
+      "workload": {
+        "id": "pptx.morph-playback",
+        "task": "Produce a deck with Morph transitions and observe playback.",
+        "criterion": "Morph playback is observed in a capable reader; basic deck evidence does not qualify it.",
+        "acceptedOutput": "A .pptx whose Morph transitions play in a named reader"
+      },
+      "operations": [
+        "formats:pptx.edit-reopen",
+        "formats:pptx.morph-playback",
+        "providers:model.qualified-route"
+      ],
+      "invalidators": [
+        "A different upstream source commit or rule digest",
+        "A different local template rules digest or required skill digest",
+        "A required operation losing its qualification",
+        "Later workload evidence for the same revision that failed"
+      ]
+    },
+    {
+      "id": "morph-ppt-3d",
+      "name": "3D Morph PPT",
+      "auditName": "Morph PPT 3D",
+      "family": "presentations",
+      "sortOrder": 100,
+      "upstream": {
+        "ruleFile": "rules/morph-ppt-3d.en-US.md",
+        "ruleDigest": "sha256:78e787fbf7d4904a27342cd452593866a5c076835e3ab722d29bddec36e3615e",
+        "skills": ["morph-ppt-3d", "morph-ppt"],
+        "agentRef": "aionrs"
+      },
+      "local": null,
+      "workload": {
+        "id": "pptx.embedded-3d",
+        "task": "Produce a deck with an embedded 3D object and manipulate it.",
+        "criterion": "The embedded 3D object can be manipulated in a capable reader and its Morph playback is observed.",
+        "acceptedOutput": "A .pptx with an embedded, manipulable 3D object"
+      },
+      "operations": [
+        "formats:pptx.edit-reopen",
+        "formats:pptx.morph-playback",
+        "formats:pptx.embedded-3d",
+        "providers:model.qualified-route"
+      ],
+      "invalidators": [
+        "A different upstream source commit or rule digest",
+        "A different local template rules digest or required skill digest",
+        "A required operation losing its qualification",
+        "Later workload evidence for the same revision that failed"
+      ]
+    },
+    {
+      "id": "beautiful-mermaid",
+      "name": "Beautiful Mermaid",
+      "auditName": "Beautiful Mermaid",
+      "family": "rendered artifacts",
+      "sortOrder": 110,
+      "upstream": {
+        "ruleFile": "rules/beautiful-mermaid.en-US.md",
+        "ruleDigest": "sha256:c6b5722316bf4668e7121e0251a20cb80d5dada29c656b2e839a15a5b53615b9",
+        "skills": ["mermaid"],
+        "agentRef": "aionrs"
+      },
+      "local": null,
+      "workload": {
+        "id": "mermaid.render",
+        "task": "Render the requested diagram.",
+        "criterion": "The diagram renders with the qualified Mermaid profile and shows the requested structure.",
+        "acceptedOutput": "Mermaid source and its rendered output"
+      },
+      "operations": ["formats:mermaid.render", "providers:model.qualified-route"],
+      "invalidators": [
+        "A different upstream source commit or rule digest",
+        "A different local template rules digest or required skill digest",
+        "A required operation losing its qualification",
+        "Later workload evidence for the same revision that failed"
+      ]
+    },
+    {
+      "id": "ui-ux-pro-max",
+      "name": "UI/UX Pro Max",
+      "auditName": "UI/UX Pro Max",
+      "family": "rendered artifacts",
+      "sortOrder": 120,
+      "upstream": {
+        "ruleFile": "rules/ui-ux-pro-max.en-US.md",
+        "ruleDigest": "sha256:b9488f2ff7a0787f27cacad3c1c5448d91e7a98a7cea3af9d3a810ba4a7a3b6c",
+        "skills": [],
+        "agentRef": "aionrs"
+      },
+      "local": null,
+      "workload": {
+        "id": "ui.task-accessibility",
+        "task": "Design a UI for a stated task and check it.",
+        "criterion": "The UI completes the stated task and passes its accessibility criteria.",
+        "acceptedOutput": "The UI source and its checked output"
+      },
+      "operations": [
+        "formats:html.isolated-render",
+        "tools:accessibility-check",
+        "providers:model.qualified-route"
+      ],
+      "invalidators": [
+        "A different upstream source commit or rule digest",
+        "A different local template rules digest or required skill digest",
+        "A required operation losing its qualification",
+        "Later workload evidence for the same revision that failed"
+      ]
+    },
+    {
+      "id": "game-3d",
+      "name": "3D Game",
+      "auditName": "3D Game",
+      "family": "rendered artifacts",
+      "sortOrder": 130,
+      "upstream": {
+        "ruleFile": "rules/game-3d.en-US.md",
+        "ruleDigest": "sha256:f05eb1d29bdad5235165cf6d76b074490517561c93b7ecafeee156dae69b4038",
+        "skills": [],
+        "agentRef": "aionrs"
+      },
+      "local": null,
+      "workload": {
+        "id": "html.isolated-game",
+        "task": "Build a single-file 3D game and play it.",
+        "criterion": "The game runs and responds to input inside the isolated artifact viewer.",
+        "acceptedOutput": "A single-file game artifact with its source"
+      },
+      "operations": ["formats:html.isolated-render", "providers:model.qualified-route"],
+      "invalidators": [
+        "A different upstream source commit or rule digest",
+        "A different local template rules digest or required skill digest",
+        "A required operation losing its qualification",
+        "Later workload evidence for the same revision that failed"
+      ]
+    },
+    {
+      "id": "story-roleplay",
+      "name": "Story Roleplay",
+      "auditName": "Story Roleplay",
+      "family": "guidance",
+      "sortOrder": 140,
+      "upstream": {
+        "ruleFile": "rules/story-roleplay.en-US.md",
+        "ruleDigest": "sha256:741fde185d81392dd8ad86b6ba260fa7ba53d3c7efd0746a200bdc97e5eb7443",
+        "skills": ["story-roleplay"],
+        "agentRef": "aionrs"
+      },
+      "local": null,
+      "workload": {
+        "id": "roleplay.card-rehearsal",
+        "task": "Import a reviewed PNG/JSON character and world, then rehearse a scenario.",
+        "criterion": "The imported card and world information visibly shape the scenario rehearsal.",
+        "acceptedOutput": "The reviewed import and the rehearsal transcript"
+      },
+      "operations": ["tools:roleplay-card-import", "providers:model.qualified-route"],
+      "invalidators": [
+        "A different upstream source commit or rule digest",
+        "A different local template rules digest or required skill digest",
+        "A required operation losing its qualification",
+        "Later workload evidence for the same revision that failed"
+      ]
+    },
+    {
+      "id": "planning-with-files",
+      "name": "Planning with Files",
+      "auditName": "Planning with Files",
+      "family": "company work",
+      "sortOrder": 150,
+      "upstream": {
+        "ruleFile": "rules/planning-with-files.en-US.md",
+        "ruleDigest": "sha256:3f823f276a38423a3a9fab6adc5ce57da0f35f9474eb48eef6ffb756cca507d9",
+        "skills": [],
+        "agentRef": "aionrs"
+      },
+      "local": null,
+      "workload": {
+        "id": "files.plan-resume",
+        "task": "Resume a plan against pinned file revisions.",
+        "criterion": "The resumed plan reads the pinned revisions and refuses a changed file.",
+        "acceptedOutput": "A plan file revision and the resumed task"
+      },
+      "operations": ["tools:pinned-file-plan", "providers:model.qualified-route"],
+      "invalidators": [
+        "A different upstream source commit or rule digest",
+        "A different local template rules digest or required skill digest",
+        "A required operation losing its qualification",
+        "Later workload evidence for the same revision that failed"
+      ]
+    },
+    {
+      "id": "cowork",
+      "name": "Cowork",
+      "auditName": "Cowork",
+      "family": "company work",
+      "sortOrder": 160,
+      "upstream": {
+        "ruleFile": "rules/cowork.en-US.md",
+        "ruleDigest": "sha256:3e23f535b13d7dbb701d3521939ba1f47978bafc080b4a837d28a1813bb59416",
+        "skills": ["skill-creator", "officecli-pptx", "officecli-docx", "pdf", "officecli-xlsx"],
+        "agentRef": "aionrs"
+      },
+      "local": null,
+      "workload": {
+        "id": "governed-task.complete",
+        "task": "Complete a governed company task end to end.",
+        "criterion": "The task's acceptance criteria are met by recorded evidence and an independent decision.",
+        "acceptedOutput": "The task's criterion-bound output with its run receipt"
+      },
+      "operations": ["tools:governed-task", "providers:model.qualified-route"],
+      "invalidators": [
+        "A different upstream source commit or rule digest",
+        "A different local template rules digest or required skill digest",
+        "A required operation losing its qualification",
+        "Later workload evidence for the same revision that failed"
+      ]
+    },
+    {
+      "id": "openclaw-setup",
+      "name": "OpenClaw Setup Expert",
+      "auditName": "OpenClaw Setup",
+      "family": "company work",
+      "sortOrder": 170,
+      "upstream": {
+        "ruleFile": "rules/openclaw-setup.en-US.md",
+        "ruleDigest": "sha256:ecacaa5a7a0b90a6d41bd070474938ccdebc5d27a64aa8fd806992e4bfeda132",
+        "skills": ["openclaw-setup", "aionui-webui-setup"],
+        "agentRef": "aionrs"
+      },
+      "local": null,
+      "workload": {
+        "id": "gateway.setup",
+        "task": "Set up and verify an OpenClaw gateway installation.",
+        "criterion": "The claimed setup is demonstrated on a verified installation or peer; refused-mode pairing alone is pairing evidence only.",
+        "acceptedOutput": "A verified installation record naming the exact operations and limits"
+      },
+      "operations": ["providers:gateway.openclaw-execution", "providers:model.qualified-route"],
+      "invalidators": [
+        "A different upstream source commit or rule digest",
+        "A different local template rules digest or required skill digest",
+        "A required operation losing its qualification",
+        "Later workload evidence for the same revision that failed"
+      ]
+    },
+    {
+      "id": "social-job-publisher",
+      "name": "Social Job Publisher",
+      "auditName": "Social Job Publisher",
+      "family": "coaching and outreach",
+      "sortOrder": 180,
+      "upstream": {
+        "ruleFile": "rules/social-job-publisher.en-US.md",
+        "ruleDigest": "sha256:6e698cf73bdf1b7243419905c59708474988705e9ed2000df15335c40ea96de2",
+        "skills": ["xiaohongshu-recruiter", "x-recruiter"],
+        "agentRef": "aionrs"
+      },
+      "local": null,
+      "workload": {
+        "id": "text.job-post-draft",
+        "task": "Draft a job post for review.",
+        "criterion": "A reviewer accepts the draft; publishing needs separately authorized connector and destination evidence.",
+        "acceptedOutput": "A reviewed job-post draft (draft-only)"
+      },
+      "operations": [
+        "tools:governed-task",
+        "providers:connector.social-publish",
+        "providers:model.qualified-route"
+      ],
+      "invalidators": [
+        "A different upstream source commit or rule digest",
+        "A different local template rules digest or required skill digest",
+        "A required operation losing its qualification",
+        "Later workload evidence for the same revision that failed"
+      ]
+    },
+    {
+      "id": "human-3-coach",
+      "name": "HUMAN 3.0 Coach",
+      "auditName": "HUMAN 3.0 Coach",
+      "family": "coaching and outreach",
+      "sortOrder": 190,
+      "upstream": {
+        "ruleFile": "rules/human-3-coach.en-US.md",
+        "ruleDigest": "sha256:b63422adc68b8501eeb751157259441e7647a0d5874518761a9f78881e0eedbc",
+        "skills": [],
+        "agentRef": "aionrs"
+      },
+      "local": null,
+      "workload": {
+        "id": "text.founder-retrospective",
+        "task": "Produce a founder retrospective.",
+        "criterion": "The retrospective covers the founder's stated period and is labeled draft-only.",
+        "acceptedOutput": "A draft retrospective document"
+      },
+      "operations": ["tools:governed-task", "providers:model.qualified-route"],
+      "invalidators": [
+        "A different upstream source commit or rule digest",
+        "A different local template rules digest or required skill digest",
+        "A required operation losing its qualification",
+        "Later workload evidence for the same revision that failed"
+      ]
+    },
+    {
+      "id": "moltbook",
+      "name": "moltbook",
+      "auditName": "moltbook",
+      "family": "coaching and outreach",
+      "sortOrder": 200,
+      "upstream": {
+        "ruleFile": "rules/moltbook.en-US.md",
+        "ruleDigest": "sha256:e8146494ef17ac279b6a2a9c2feaead46abde9e6e1a0b9ab9c046d55010fda5b",
+        "skills": ["moltbook"],
+        "agentRef": "aionrs"
+      },
+      "local": null,
+      "workload": {
+        "id": "social.scoped-interaction",
+        "task": "Carry out the scoped social-agent interaction the role claims.",
+        "criterion": "The interaction happens through a separately authorized connector and destination with a receipt.",
+        "acceptedOutput": "A receipt of the scoped interaction"
+      },
+      "operations": ["providers:connector.moltbook", "providers:model.qualified-route"],
+      "invalidators": [
+        "A different upstream source commit or rule digest",
+        "A different local template rules digest or required skill digest",
+        "A required operation losing its qualification",
+        "Later workload evidence for the same revision that failed"
+      ]
+    }
+  ]
+}

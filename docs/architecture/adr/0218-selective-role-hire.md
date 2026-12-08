@@ -76,3 +76,38 @@ blueprint_version_id, role_key, source_digest, basis_digest, hired_by, created_a
   would create departments; one role needs its own, narrower basis.
 - **Free-form overrides (name, routes, limits) in the hire.** They would make the receipt describe
   something the template did not; edits belong to the existing employee editor after the hire.
+
+## Addendum (2026-12-08): qualified role revisions and the gallery count (Cowork 23f)
+
+**Source:** `docs/design/cowork/BATCH7.md` §23f. No migration; reuses ADR-0218, ADR-0223 and
+ADR-0238.
+
+- **Catalog.** `docs/design/cowork/manifests/roles.json` reconciles the 21 canonical roles of the
+  upstream assistant definitions, pinned by commit and SHA-256
+  (`iOfficeAI/AionCore` `crates/aionui-app/assets/builtin-assistants/assistants.json` at
+  `3e30b02e`, manifest version 1.0.0), against the audited AionUi v2.2.2 baseline. Each role
+  names its upstream rule digest and skills, a company workload (task, criterion, accepted
+  output), the operations it needs from `tools-formats.json` and
+  `providers-harnesses-channels.json`, its invalidators, and an optional local binding (blueprint
+  role key, rules digest, required skill digests). `role-evidence.json` is the release-evidence
+  index. The four files are compiled into the API; a release serves exactly what was reviewed.
+  Development and test may substitute fixtures through `AICOS_ROLE_MANIFEST_DIR`; production
+  ignores it.
+- **Revision.** A role revision is the SHA-256 of the canonical JSON of its id, the source commit
+  and digest, the upstream rule digest, and the local role key, rules digest and skill digests.
+  Evidence names the revision it exercised; any change makes a new revision with no evidence.
+- **Qualified** means: a local binding exists, every required operation is qualified, and the
+  latest evidence for that exact revision passed with a passing (or not required) independent
+  check. A later failure supersedes an earlier pass; on the same day a failure wins.
+- **Installable here** means: a blueprint revision visible to the caller holds the bound role key
+  with the bound rules (duplicate captures resolve to the one this company already holds, else the
+  newest), the role-hire preview is not blocked, the execution policy allows a route and every
+  requested tool, and each required skill revision is active in the company. `installed` is the
+  same with the lineage already hired. **Available** is qualified and installable/installed;
+  `canHire` adds the caller's authority. The totals count each canonical role once.
+- `GET /v1/companies/{company_id}/role-qualifications` (company.read, read-only) returns this
+  projection. Evidence records (task, run, production job, reader receipt) are named only when
+  they belong to the company being viewed; otherwise the summary says they were withheld. Hiring
+  stays with the signed preview and `POST …/role-hires`.
+- The shipped catalog pins no local binding and records no evidence: no workload was exercised on
+  this host. The gallery therefore shows 0 of 21 available, with each role's precise blocker.

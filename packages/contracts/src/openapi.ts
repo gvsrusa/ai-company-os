@@ -712,6 +712,7 @@ import {
   RoleHirePreviewQuery,
   RoleHireReceipt,
 } from './role-hire.js';
+import { RoleQualificationList } from './role-qualification.js';
 import {
   TrackerConflict,
   TrackerConflictList,
@@ -1829,6 +1830,8 @@ export const API_ROUTES = [
   // Cowork 05 (ADR-0218): preview and hire one role of a blueprint version.
   ['get', '/v1/companies/:companyId/role-hire-preview'],
   ['post', '/v1/companies/:companyId/role-hires'],
+  // Cowork 23f: which canonical roles are qualified and installable here.
+  ['get', '/v1/companies/:companyId/role-qualifications'],
   ['post', '/v1/tasks/:taskId/tracker-link'],
   ['get', '/v1/tasks/:taskId/tracker-link'],
   ['patch', '/v1/tracker-links/:linkId'],
@@ -8613,6 +8616,10 @@ export function buildOpenApi(): OpenApiDocument {
       // Cowork 05 (ADR-0218): preview and hire one role of a blueprint version.
       '/v1/companies/{companyId}/role-hire-preview': {
         get: tenantGet({ companyId: Uuid }, RoleHirePreview, RoleHirePreviewQuery),
+      },
+      // Cowork 23f: which canonical roles are qualified and installable here.
+      '/v1/companies/{companyId}/role-qualifications': {
+        get: tenantGet({ companyId: Uuid }, RoleQualificationList),
       },
       '/v1/companies/{companyId}/role-hires': {
         post: op({
