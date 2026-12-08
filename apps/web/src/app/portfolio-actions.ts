@@ -217,7 +217,7 @@ export async function completeMigrationAction(
           ...bound,
           replacementVersionId: text(fd, 'replacementVersionId'),
           reason: text(fd, 'reason'),
-          evidence: { ...evidence, result: fd.get('passed') === 'on' ? 'passed' : 'failed' },
+          evidence: { ...evidence, result: fd.get('passed') === 'true' ? 'passed' : 'failed' },
         }
       : { ...bound, reason: text(fd, 'reason'), evidence };
   const r = await api(

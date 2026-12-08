@@ -262,6 +262,10 @@ export async function setAdmissionLimitsAction(
       canWriteCookies: true,
     },
   );
+  // A stale version: the API says whose change won and that nothing was recorded; keep that
+  // explanation instead of the generic "record changed" sentence.
+  if (!r.ok && r.status === 412 && r.problem.detail)
+    return { error: r.problem.detail, values, nextKey: randomUUID() };
   if (!r.ok) return fromProblem(r.problem, values);
   revalidatePath(`/t/${tenantId}/operations`);
   return {

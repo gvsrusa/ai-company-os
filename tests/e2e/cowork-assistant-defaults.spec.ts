@@ -115,7 +115,7 @@ test('Cowork assistants: order, identity, pickers, duplicate and remembered defa
   await order.getByRole('link', { name: 'Ada', exact: true }).click();
   await page.getByLabel('Applies to').selectOption({ label: 'Commerce' });
   await page.getByRole('button', { name: 'Show defaults' }).click();
-  await page.getByLabel('Model').selectOption({ label: 'Always ollama:qwen3:4b' });
+  await page.getByLabel('Model', { exact: true }).selectOption({ label: 'Always ollama:qwen3:4b' });
   await page.getByRole('button', { name: 'Save my defaults' }).click();
   await expect(page.getByText(/from your fixed choice/)).toBeVisible();
   await expect(page.getByText(/declares no permission control yet/)).toBeVisible();

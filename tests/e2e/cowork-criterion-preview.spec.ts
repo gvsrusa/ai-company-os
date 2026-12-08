@@ -156,6 +156,22 @@ test('Criterion evidence: inspect diff and PNG beside review, Back, accept, reop
   const dbName = new URL(serverEnv.DATABASE_URL ?? 'postgres://x@h/aicos').pathname.slice(1);
   const su = new pg.Client({ connectionString: pgUrl('postgres', dbName) });
   await su.connect();
+  /**
+   * Arrange a run as the worker would have finished it. The journey cancels its runs only so the
+   * live worker leaves it alone, and the cancellation fence (migration 0079) refuses to let a
+   * cancel-requested run succeed; this fixture write skips triggers for its own transaction.
+   */
+  const arrangeSucceeded = async (sql: string, id: string) => {
+    await su.query('BEGIN');
+    try {
+      await su.query('SET LOCAL session_replication_role = replica');
+      await su.query(sql, [id]);
+      await su.query('COMMIT');
+    } catch (e) {
+      await su.query('ROLLBACK');
+      throw e;
+    }
+  };
   try {
     const me = (await call('/v1/me')).id as string;
     const store = async (bytes: Buffer, type: string, kind: string) =>
@@ -209,10 +225,12 @@ test('Criterion evidence: inspect diff and PNG beside review, Back, accept, reop
       ).rows[0]!.id;
     const diffEv = await ev(pinned.id, pinned.sha);
     const pngEv = await ev(chartId, digest(chart));
-    await su.query(
+    await arrangeSucceeded(
       `UPDATE agent_runs SET state = 'succeeded', outcome = 'completed_unverified', ended_at = now() WHERE id = $1`,
-      [runId],
+      runId,
     );
+    // A run cancelled while still queued never moved its task to running; walk the legal path.
+    await su.query(`UPDATE tasks SET state = 'running' WHERE id = $1 AND state = 'ready'`, [task]);
     await su.query(`UPDATE tasks SET state = 'in_review' WHERE id = $1`, [task]);
 
     await signIn(page, 'dave@alpha.test');

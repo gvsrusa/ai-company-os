@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useRef, useState, useTransition } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { move } from './model';
 import { saveOrderAction } from './actions';
@@ -42,7 +43,6 @@ export function AssistantOrder({
   const [base, setBase] = useState({ revision, ids: initial });
   const [stale, setStale] = useState<{ revision: number; ids: string[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState<string | null>(null);
   const [pending, start] = useTransition();
   const list = useRef<HTMLOListElement>(null);
   const dirty = draft.join() !== base.ids.join();
@@ -50,7 +50,6 @@ export function AssistantOrder({
 
   const shift = (i: number, by: -1 | 1) => {
     setDraft((d) => move(d, i, by));
-    setSaved(null);
     requestAnimationFrame(() => {
       const q = (dir: string) =>
         list.current?.querySelector<HTMLButtonElement>(
@@ -68,7 +67,9 @@ export function AssistantOrder({
         setBase({ revision: r.revision, ids: r.agentIds });
         setDraft(r.agentIds);
         setStale(null);
-        setSaved(`Saved the picker order (revision ${r.revision}).`);
+        // The refresh brings a new order revision, which remounts this editor (its key), so an
+        // inline status would vanish before it is read: confirm with a toast, as ActionForm does.
+        toast.success(`Saved the picker order (revision ${r.revision}).`);
         router.refresh();
       } else {
         setError(r.error);
@@ -140,9 +141,6 @@ export function AssistantOrder({
           );
         })}
       </ol>
-      <div role="status" aria-live="polite" className="empty:hidden">
-        {saved && !dirty ? <p className="m-0 text-[13px]">{saved}</p> : null}
-      </div>
       {error && (
         <div className="notice error" role="alert">
           <p className="m-0">{error}</p>

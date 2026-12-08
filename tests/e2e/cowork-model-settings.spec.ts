@@ -153,7 +153,9 @@ test('configure, verify, reorder and disable a model route', async ({ page }) =>
   await page.getByRole('button', { name: `Move ${ROUTE} up` }).click();
   await call('PATCH', `/v1/agents/${ada.id}`, { roleTitle: 'Lead analyst' }, { 'If-Match': '"2"' });
   await page.getByRole('button', { name: 'Save route order' }).click();
-  await expect(page.getByRole('alert')).toContainText('Your unsaved order is kept');
+  await expect(
+    page.getByRole('alert').filter({ hasText: 'Your unsaved order is kept' }),
+  ).toBeVisible();
   await page.getByRole('button', { name: /Keep my order on version 3/ }).click();
   await page.getByRole('button', { name: 'Save route order' }).click();
   await expect(page.getByText(/Saved Ada’s route order \(version 4\)/)).toBeVisible();
@@ -161,7 +163,11 @@ test('configure, verify, reorder and disable a model route', async ({ page }) =>
   // Disable: review the impact first, then a version-checked policy change.
   await page.getByRole('button', { name: 'Disable…' }).click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog).toContainText('Ada: keeps another allowed route.');
+  // The kept order made this route Ada's preferred one again; ordered routing needs the preferred
+  // route allowed (ADR-0034), so the review warns that disabling it strands Ada.
+  await expect(dialog).toContainText(
+    'Ada: has no other allowed route it can reach, so it will not be able to run.',
+  );
   await dialog.getByRole('button', { name: 'Disable route' }).click();
   await expect(
     page.getByText(/Disabled openai-compatible:lab:gpt-e2e \(policy version 2\)/),

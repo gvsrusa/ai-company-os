@@ -46,7 +46,14 @@ export function McpGrantField({
     );
 
   return (
-    <form action={formAction} className="grid gap-4">
+    <form
+      action={formAction}
+      // React resets a form after its action; that would untick the controlled checkboxes in the
+      // DOM while `selected` still holds them, so a stale answer would hide the kept selection.
+      // Everything here is controlled or derived from state, so the native reset is cancelled.
+      onReset={(e) => e.preventDefault()}
+      className="grid gap-4"
+    >
       <FormError message={state.error} />
       {state.done && !state.error && changes.length === 0 ? (
         <p role="status" className="notice ok">

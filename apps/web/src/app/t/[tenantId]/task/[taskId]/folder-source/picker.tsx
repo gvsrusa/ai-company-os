@@ -6,13 +6,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Mono } from '@/components/bits';
 import { Button } from '@/components/ui/button';
 import { loadFolderReadAction, pinFolderSourceAction, requestFolderReadAction } from './actions';
-
-export const bytes = (n: number) =>
-  n < 1024
-    ? `${n} B`
-    : n < 1048576
-      ? `${(n / 1024).toFixed(1)} KB`
-      : `${(n / 1048576).toFixed(1)} MB`;
+import { bytes } from './bytes';
 
 type Folder = { rootHandle: string; label: string; online: boolean };
 type Read = FolderReadResult;

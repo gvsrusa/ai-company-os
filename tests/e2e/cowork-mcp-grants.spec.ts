@@ -99,7 +99,8 @@ test('reviews and saves one cell, and keeps an unsaved selection after a stale a
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(`/t/${tenant}/c/${company}/integrations/mcp`);
   await expect(page.getByRole('heading', { level: 1, name: 'MCP access' })).toBeVisible();
-  await expect(page.getByText('Tools discovered')).toBeVisible();
+  // The connection's badge (the grid's column subtitle repeats the words).
+  await expect(page.locator('[data-slot="badge"]', { hasText: 'Tools discovered' })).toBeVisible();
 
   // One cell: Ada × Docs.
   await page.getByRole('link', { name: /^Ada, Docs: No tools/ }).click();
@@ -125,7 +126,9 @@ test('reviews and saves one cell, and keeps an unsaved selection after a stale a
   );
   await page.getByRole('button', { name: /Review 1 change/ }).click();
   await page.getByRole('button', { name: 'Save grant' }).click();
-  await expect(page.getByRole('alert')).toContainText(/employee changed since you reviewed/);
+  await expect(
+    page.getByRole('alert').filter({ hasText: /employee changed since you reviewed/ }),
+  ).toBeVisible();
   // The unsaved selection is still there, reviewed again against the current version.
   await expect(page.getByRole('checkbox', { name: /Ada, Docs: create_ticket/ })).toBeChecked();
   await page.getByRole('button', { name: /Review 1 change/ }).click();
@@ -138,7 +141,7 @@ test('reviews and saves one cell, and keeps an unsaved selection after a stale a
   // Phone: choose the employee and server first, then native checkboxes.
   await page.setViewportSize({ width: 375, height: 800 });
   await page.goto(`/t/${tenant}/c/${company}/integrations/mcp`);
-  await page.getByLabel('Employee').selectOption({ label: 'Ada, Senior analyst' });
+  await page.getByLabel('Employee', { exact: true }).selectOption({ label: 'Ada, Senior analyst' });
   await page.getByRole('button', { name: 'Show tools' }).click();
   await expect(page.getByRole('checkbox', { name: /Ada, Docs: search/ })).toBeChecked();
 });

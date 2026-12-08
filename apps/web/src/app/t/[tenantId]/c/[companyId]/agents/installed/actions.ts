@@ -49,7 +49,8 @@ export async function saveSettingsAction(
     avatar: avatar.data,
     emoji: text(fd, 'emoji').trim() || null,
     suggestions,
-    enabled: fd.get('enabled') === 'on',
+    // ActionForm checkboxes submit value="true" (components/action-form.tsx).
+    enabled: fd.get('enabled') === 'true',
   };
   let r;
   try {

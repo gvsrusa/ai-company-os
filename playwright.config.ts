@@ -11,6 +11,16 @@ const workerCommand = serverEnv.AICOS_WORKFLOW_WORKER_BIN
 const serviceEnv = {
   ...serverEnv,
   ...unlessConfigured({ WORKER_POOLS_ENABLED: 'true' }),
+  // Development defaults the API and worker take under NODE_ENV=development/test. This throwaway
+  // local stack runs without NODE_ENV, so name them unless the environment or .env decides:
+  // the MCP and model-endpoint journeys verify against servers the tests start on loopback
+  // (ADR-0034/0036), and the folder journey previews files through the API relay.
+  ...unlessConfigured({ ALLOW_LOOPBACK_INTEGRATION_TARGETS: 'true' }),
+  ...unlessConfigured({ ALLOW_LOOPBACK_MODEL_ENDPOINTS: 'true' }),
+  ...unlessConfigured({ FOLDER_PREVIEW_DELIVERY: 'api-relay' }),
+  // Every journey creates its own tenants as alice; the production default (10 a minute) turns a
+  // fast run or a re-run worker's beforeAll into 429s. The API integration harness uses 100 too.
+  ...unlessConfigured({ TENANT_CREATE_LIMIT_PER_MIN: '100' }),
   ...unlessConfigured({
     SECRET_STORE_MASTER_KEY_REF: 'env:E2E_SECRET_STORE_MASTER_KEY',
     E2E_SECRET_STORE_MASTER_KEY: randomBytes(32).toString('base64'),
