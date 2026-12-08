@@ -23,6 +23,7 @@ pub mod channels;
 pub mod cli_inventory;
 mod collation;
 pub mod company_admission;
+pub mod comparison_groups;
 pub mod connections;
 pub mod contract_evidence;
 pub mod cowork;

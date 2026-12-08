@@ -45,6 +45,12 @@ export const ERROR_CODES = {
   /** ADR-0230 (17c): only an owner, admin, a steward of the leader or of the seat's assignment
    * controls a seat. Listed before forbidden. */
   team_seat_control_forbidden: 403,
+  /** ADR-0246 (18): only an owner, admin or the parent task's reviewer selects a comparison
+   * result. Listed before forbidden. */
+  comparison_selector_required: 403,
+  /** ADR-0246 (18): only an eligible selector or the person who started the group stops it.
+   * Listed before forbidden. */
+  comparison_stop_forbidden: 403,
   /** ADR-0231: only an owner approves a routine with positive unattended spend. Listed before
    * forbidden. */
   routine_owner_required: 403,
@@ -423,6 +429,28 @@ export const ERROR_CODES = {
   team_seat_removed: 409,
   /** ADR-0230 (17c): a result comes from a superseded generation or a removed seat. */
   team_seat_result_superseded: 409,
+  /** ADR-0246 (18): the joint headroom does not cover both attempts' reservations. */
+  comparison_headroom_insufficient: 409,
+  /** ADR-0246 (18): the task already has a running comparison group. */
+  comparison_group_running: 409,
+  /** ADR-0246 (18): a different request already used this client request id. */
+  comparison_key_reused: 409,
+  /** ADR-0246 (18): the task or an attempt's employee cannot take part in a comparison. */
+  comparison_unavailable: 409,
+  /** ADR-0246 (18): another result of this group was already selected. */
+  comparison_already_selected: 409,
+  /** ADR-0246 (18): the comparison group was stopped; it admits no further effect. */
+  comparison_group_stopped: 409,
+  /** ADR-0246 (18): the selector has not opened this attempt's evidence at this digest. */
+  comparison_evidence_unopened: 409,
+  /** ADR-0246 (18): the attempt has not ended or its files cannot be selected. */
+  comparison_output_ineligible: 409,
+  /** ADR-0246 (18): only the selected attempt's result enters publication. */
+  comparison_not_selected: 409,
+  /** ADR-0246 (18): an attempt's task and files stay isolated from other tasks and attempts. */
+  comparison_attempt_isolated: 409,
+  /** ADR-0246 (18): an attempt run never publishes itself. */
+  comparison_attempt_unpublished: 409,
   /** ADR-0219 (09b): no approved private path for intake bytes; nothing was sent or requested. */
   folder_intake_unavailable: 409,
   /** ADR-0219 (09b): the folder's installation runs a worker without that capability. */

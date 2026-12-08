@@ -21,7 +21,7 @@ pub(super) async fn lock_visible_run(tx: &mut Tx, key: &str) -> Result<(), Probl
     Ok(())
 }
 
-async fn request(tx: &mut Tx, change: &change::Change<'_>) -> Result<(), Problem> {
+pub(super) async fn request(tx: &mut Tx, change: &change::Change<'_>) -> Result<(), Problem> {
     let key = change.key;
     lock_visible_run(tx, key).await?;
     let (state, repeated, pooled): (String, bool, bool) = sqlx::query_as(
@@ -102,13 +102,13 @@ async fn handler(
     result.unwrap_or_else(|p| p.response(&id))
 }
 
-enum Delivery {
+pub(super) enum Delivery {
     Delivered,
     Settled,
     Pending,
 }
 
-async fn deliver(
+pub(super) async fn deliver(
     db: &PgPool,
     execution: &ExecutionService,
     change: &change::Change<'_>,

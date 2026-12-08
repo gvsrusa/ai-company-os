@@ -204,6 +204,16 @@ async fn create(
             .unwrap_or(i64::MAX);
         capped["limits"]["maxCostMicros"] = json!(policy.min(cap));
     }
+    // ADR-0246: a comparison attempt runs within its own reservation; no other start reaches an
+    // attempt's task.
+    if let Some(cap) = data["comparisonCapMicros"].as_i64() {
+        let policy = capped["limits"]["maxCostMicros"]
+            .as_i64()
+            .unwrap_or(i64::MAX);
+        capped["limits"]["maxCostMicros"] = json!(policy.min(cap));
+    } else {
+        crate::resources::comparison_groups::refuse_child_start(&mut ctx.tx, task).await?;
+    }
     let preview = &capped;
     let tools: Vec<String> =
         serde_json::from_value(preview["effectiveTools"].clone()).map_err(|_| Problem::Internal)?;

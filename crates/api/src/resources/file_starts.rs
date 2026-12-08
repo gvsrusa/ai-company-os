@@ -205,6 +205,14 @@ pub(super) async fn continuation_summary(tx: &mut Tx, run: &str) -> Result<Value
     )
 }
 
+/// ADR-0246: a run's final files as a start from them would see them (eligibility, terminal
+/// event, manifest digest, files, last test), for a comparison attempt's output and evidence.
+pub(super) async fn manifest(tx: &mut Tx, run: &str) -> Result<Value, Problem> {
+    let row = facts(tx, run).await?;
+    let source = resolve(tx, run, row).await?;
+    serde_json::to_value(&source).map_err(|_| Problem::Internal)
+}
+
 pub(super) struct PinnedSource {
     pub(super) terminal_seq: i32,
     pub(super) digest: String,
@@ -245,14 +253,23 @@ pub(super) async fn choice(
     let Some(row) = row else {
         return Ok(Choice::Missing);
     };
-    if row.try_get::<&str, _>("task_id")? != task {
-        return Ok(Choice::Missing);
-    }
+    // ADR-0246: a run of another task is a source only as the selected result of a comparison.
+    let selected = if row.try_get::<&str, _>("task_id")? != task {
+        match comparison_groups::publication_source(tx, task, run).await? {
+            Some(digest) => Some(digest),
+            None => return Ok(Choice::Missing),
+        }
+    } else {
+        None
+    };
     let source = resolve(tx, run, row).await?;
     if let Some(refusal) = source.refusal {
         return Ok(Choice::Refused(
             refusal["message"].as_str().ok_or(Problem::Internal)?.into(),
         ));
+    }
+    if selected.is_some() && selected != source.manifest_digest {
+        return Ok(Choice::Refused("The selected attempt's files no longer hold the output that was selected, so they cannot be published.".into()));
     }
     if !coding {
         return Ok(Choice::Refused("Starting from files needs a task with a repository and an AI employee with workspace tools.".into()));
