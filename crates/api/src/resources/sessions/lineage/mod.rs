@@ -17,7 +17,7 @@
 //! - **Lineage** (`read`): where a session came from and which excerpts it sent and received; the
 //!   other end of each is named only while the reader can still read it.
 mod agent;
-mod disclose;
+pub(in crate::resources) mod disclose;
 mod fork;
 
 use super::records::{self, iso, parse};
@@ -70,7 +70,7 @@ pub fn router() -> Router<App> {
 }
 
 /// A visible session, the caller's role on it and what a review shows of it.
-pub(super) struct Visible {
+pub(in crate::resources) struct Visible {
     pub company: String,
     pub project: String,
     pub project_name: String,
@@ -82,7 +82,7 @@ pub(super) struct Visible {
 
 /// The session `sid` as the caller sees it (RLS: owner or participant, never deleted) with their
 /// role; anything else is not found. `lock` takes the row for an append.
-pub(super) async fn visible(
+pub(in crate::resources) async fn visible(
     tx: &mut Tx,
     tenant: &str,
     sid: &str,
@@ -127,12 +127,12 @@ pub(super) async fn must_see(tx: &mut Tx, tenant: &str, sid: &str) -> Result<Vis
 }
 
 /// `sha256:` of a canonical JSON value under a domain label.
-pub(super) fn digest_of(label: &str, v: &Value) -> String {
+pub(in crate::resources) fn digest_of(label: &str, v: &Value) -> String {
     sha256(&format!("aicos {label}\n{v}"))
 }
 
 /// A `sha256:` digest field.
-pub(super) fn digest_field(
+pub(in crate::resources) fn digest_field(
     obj: &Map<String, Value>,
     key: &str,
     errors: &mut Vec<Value>,
@@ -163,7 +163,7 @@ pub(super) fn title_field<'a>(
 /// Removes what must never travel inside a delivered excerpt: control characters other than
 /// newline and tab, and bidirectional embedding/override/isolate controls (which can make the
 /// displayed text differ from the delivered one). Line breaks are normalized to `\n`.
-pub(super) fn sanitize(s: &str) -> String {
+pub(in crate::resources) fn sanitize(s: &str) -> String {
     s.replace("\r\n", "\n")
         .chars()
         .filter(|&c| {
@@ -177,7 +177,7 @@ pub(super) fn sanitize(s: &str) -> String {
 }
 
 /// ISO-8601 (milliseconds, UTC) of a timestamp.
-pub(super) fn iso_ms(t: chrono::DateTime<chrono::Utc>) -> String {
+pub(in crate::resources) fn iso_ms(t: chrono::DateTime<chrono::Utc>) -> String {
     t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
@@ -185,7 +185,7 @@ pub(super) fn refused(status: StatusCode, code: &'static str, detail: &str) -> P
     Problem::Refused(status, code, detail.to_owned())
 }
 
-pub(super) fn key_reuse(what: &str) -> Problem {
+pub(in crate::resources) fn key_reuse(what: &str) -> Problem {
     refused(
         StatusCode::UNPROCESSABLE_ENTITY,
         "idempotency_key_reuse",
@@ -197,7 +197,7 @@ pub(super) fn key_reuse(what: &str) -> Problem {
 
 /// Advisory lock for one person's client request, so two confirmations of one review serialize
 /// (the second returns the first's result).
-pub(super) async fn lock_request(
+pub(in crate::resources) async fn lock_request(
     tx: &mut Tx,
     kind: &str,
     actor: &str,

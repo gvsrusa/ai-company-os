@@ -1,6 +1,13 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react';
 import { ARTIFACT_WORKBENCH_TABS_MAX, tabLabel } from '@aicos/contracts';
 import { Button } from '@/components/ui/button';
 import {
@@ -13,6 +20,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { DiffView } from '@/components/artifact-editor';
+import { WorkbenchViewers } from '@/components/workbench-viewers';
 import { readRevisionAction, saveEditAction, type EditAddress } from '@/app/artifact-edit-actions';
 import {
   compareSnapshotAction,
@@ -456,6 +464,19 @@ export function ArtifactWorkbenchPanel({
               split={panes.length === 2}
               buffers={buffers}
               isDirty={isDirty}
+              viewers={(t) =>
+                t.source && (
+                  <WorkbenchViewers
+                    key={t.tabId}
+                    tenantId={tenantId}
+                    projectId={projectId}
+                    taskId={t.taskId}
+                    selection={query(t.selection)}
+                    path={t.source.path}
+                    mime={t.source.mime}
+                  />
+                )
+              }
               onChoose={(t) => void choose(p, t)}
               onClose={(t) => void close(t)}
               onPin={(t) =>
@@ -556,6 +577,7 @@ function PaneView({
   onSave,
   onRebase,
   textRef,
+  viewers,
 }: {
   pane: Pane;
   label: string;
@@ -573,6 +595,8 @@ function PaneView({
   onSave: (t: WorkbenchTab) => void;
   onRebase: (t: WorkbenchTab, keepText: boolean) => void;
   textRef: (id: string, el: HTMLTextAreaElement | null) => void;
+  /** Cowork 22e: the qualified viewers of the tab's evidence (independent of its text). */
+  viewers: (t: WorkbenchTab) => ReactNode;
 }) {
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const panelId = `wb-panel-${pane}`;
@@ -764,6 +788,7 @@ function PaneView({
               )}
             </>
           )}
+          {viewers(shown)}
         </div>
       )}
     </div>

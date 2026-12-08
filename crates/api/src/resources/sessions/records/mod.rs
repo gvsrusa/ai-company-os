@@ -199,7 +199,7 @@ static REFERENCE_EXISTS: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-pub(super) async fn session_json(tx: &mut Tx, id: &str) -> Result<Value, Problem> {
+pub(in crate::resources) async fn session_json(tx: &mut Tx, id: &str) -> Result<Value, Problem> {
     let raw: String = sqlx::query_scalar(SESSION_ONE.as_str())
         .bind(id)
         .fetch_optional(&mut **tx)
@@ -208,7 +208,10 @@ pub(super) async fn session_json(tx: &mut Tx, id: &str) -> Result<Value, Problem
     parse(&raw)
 }
 
-pub(super) async fn message_json(tx: &mut Tx, message: &str) -> Result<Value, Problem> {
+pub(in crate::resources) async fn message_json(
+    tx: &mut Tx,
+    message: &str,
+) -> Result<Value, Problem> {
     let raw: String = sqlx::query_scalar(MESSAGE_ONE.as_str())
         .bind(message)
         .fetch_optional(&mut **tx)
@@ -217,7 +220,7 @@ pub(super) async fn message_json(tx: &mut Tx, message: &str) -> Result<Value, Pr
     parse(&raw)
 }
 
-pub(super) fn parse(raw: &str) -> Result<Value, Problem> {
+pub(in crate::resources) fn parse(raw: &str) -> Result<Value, Problem> {
     serde_json::from_str(raw).map_err(|_| Problem::Internal)
 }
 
@@ -338,7 +341,7 @@ pub(super) fn refs_json(refs: &[(String, String)]) -> Value {
 }
 
 /// The canonical content an exact replay must match: the body and the ordered references.
-pub(super) fn canonical(body: &str, refs: &[(String, String)]) -> String {
+pub(in crate::resources) fn canonical(body: &str, refs: &[(String, String)]) -> String {
     json!({"body":body,"references":refs_json(refs)}).to_string()
 }
 
@@ -368,7 +371,7 @@ pub(super) fn body_text<'a>(
     Some(s)
 }
 
-pub(super) fn uuid_field(
+pub(in crate::resources) fn uuid_field(
     obj: &Map<String, Value>,
     key: &str,
     errors: &mut Vec<Value>,
@@ -392,7 +395,7 @@ pub(super) fn uuid_field(
     }
 }
 
-pub(super) fn revision_field(
+pub(in crate::resources) fn revision_field(
     obj: &Map<String, Value>,
     key: &str,
     errors: &mut Vec<Value>,

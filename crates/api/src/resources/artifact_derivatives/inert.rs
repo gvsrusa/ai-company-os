@@ -93,7 +93,7 @@ pub(in crate::resources) const CODE: &[&str] = &[
 ];
 
 #[cfg_attr(test, derive(Debug))]
-pub(super) struct Page {
+pub(in crate::resources) struct Page {
     pub kind: &'static str,
     pub mime: &'static str,
     pub bytes: Vec<u8>,
@@ -103,7 +103,7 @@ pub(super) struct Page {
 }
 
 #[cfg_attr(test, derive(Debug))]
-pub(super) enum Derivation {
+pub(in crate::resources) enum Derivation {
     Available {
         format: &'static str,
         pages: Vec<Page>,
@@ -127,7 +127,7 @@ fn refuse(outcome: &'static str, reason: &'static str, format: Option<&'static s
 }
 
 /// The format a binary signature announces, whatever the declared type says.
-fn sniff(bytes: &[u8]) -> Option<&'static str> {
+pub(super) fn sniff(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("png")
     } else if bytes.starts_with(b"%PDF-") {
@@ -537,7 +537,7 @@ fn flatten_html(html: &str) -> (String, bool, bool) {
     (flat, scripts, references)
 }
 
-fn entity(name: &str) -> Option<char> {
+pub(super) fn entity(name: &str) -> Option<char> {
     match name {
         "amp" => Some('&'),
         "lt" => Some('<'),

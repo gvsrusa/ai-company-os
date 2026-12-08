@@ -1,9 +1,9 @@
 //! `@@`: review an exact excerpt of one message and deliver it once to one conversation.
 use super::*;
 
-pub(super) const EXCERPT_MAX: usize = 4000;
+pub(in crate::resources) const EXCERPT_MAX: usize = 4000;
 /// A review is confirmable for this long.
-pub(super) const REVIEW_TTL_SECS: i64 = 15 * 60;
+pub(in crate::resources) const REVIEW_TTL_SECS: i64 = 15 * 60;
 /// Clock skew tolerated on a client-sent expiry.
 const SKEW_SECS: i64 = 5;
 
@@ -187,17 +187,7 @@ pub(super) async fn review(
         .await?
         .filter(|d| d.company == source.company && d.project == source.project)
         .ok_or_else(unavailable)?;
-    let recipients: Vec<String> = sqlx::query_scalar(
-        "SELECT json_build_object('userId',s.owner_id,'role','owner')::text
-           FROM cowork_sessions s WHERE s.id=$1::text::uuid
-         UNION ALL
-         SELECT json_build_object('userId',pa.user_id,
-                  'role',CASE WHEN pa.can_manage THEN 'manager' ELSE 'participant' END)::text
-           FROM cowork_session_participants pa WHERE pa.session_id=$1::text::uuid",
-    )
-    .bind(dest_sid)
-    .fetch_all(&mut **tx)
-    .await?;
+    let recipients = recipients(tx, dest_sid).await?;
     Ok(Review {
         source,
         sequence,
@@ -206,11 +196,27 @@ pub(super) async fn review(
         excerpt,
         start,
         dest,
-        recipients: recipients
-            .iter()
-            .map(|r| parse(r))
-            .collect::<Result<_, _>>()?,
+        recipients,
     })
+}
+
+/// Who is in a conversation: its owner and participants with their role.
+pub(in crate::resources) async fn recipients(
+    tx: &mut Tx,
+    sid: &str,
+) -> Result<Vec<Value>, Problem> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT json_build_object('userId',s.owner_id,'role','owner')::text
+           FROM cowork_sessions s WHERE s.id=$1::text::uuid
+         UNION ALL
+         SELECT json_build_object('userId',pa.user_id,
+                  'role',CASE WHEN pa.can_manage THEN 'manager' ELSE 'participant' END)::text
+           FROM cowork_session_participants pa WHERE pa.session_id=$1::text::uuid",
+    )
+    .bind(sid)
+    .fetch_all(&mut **tx)
+    .await?;
+    rows.iter().map(|r| parse(r)).collect()
 }
 
 struct Parsed {
@@ -288,7 +294,7 @@ async fn look(app: &App, session: &str, req: Request) -> Result<Response, Proble
 }
 
 /// Whether a client-sent review expiry is still open now (and no later than a review allows).
-pub(super) fn expiry_open(
+pub(in crate::resources) fn expiry_open(
     expires: chrono::DateTime<chrono::Utc>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> bool {
