@@ -145,6 +145,14 @@ import {
   ModelQualificationResult,
 } from './model-capabilities.js';
 import {
+  ModelKeyAttempt,
+  ModelKeyBatch,
+  ModelKeyBatchRequest,
+  ModelKeyGroup,
+  ModelKeyGroupInput,
+  ModelKeyGroupList,
+} from './model-key-groups.js';
+import {
   FolderReadAnswer,
   FolderReadFailure,
   FolderReadLease,
@@ -765,6 +773,12 @@ export const API_ROUTES = [
   ['get', '/v1/companies/:companyId/model-capabilities'],
   ['post', '/v1/companies/:companyId/model-capabilities'],
   ['post', '/v1/companies/:companyId/model-qualifications'],
+  // Cowork 08b (ADR-0225 addendum): provider key groups, discovery and bounded checks.
+  ['get', '/v1/companies/:companyId/model-key-groups'],
+  ['put', '/v1/companies/:companyId/model-key-groups/:endpointId'],
+  ['post', '/v1/companies/:companyId/model-key-groups/:endpointId/batches'],
+  ['get', '/v1/companies/:companyId/model-key-batches/:batchId'],
+  ['get', '/v1/companies/:companyId/model-key-attempts/:attemptId'],
   ['post', '/v1/companies/:companyId/worker-pools'],
   ['get', '/v1/companies/:companyId/worker-pools'],
   ['get', '/v1/worker-pools/:poolId'],
@@ -2460,6 +2474,27 @@ export function buildOpenApi(): OpenApiDocument {
           ModelQualificationRequest,
           ModelQualificationResult,
         ),
+      },
+      // Cowork 08b (ADR-0225 addendum): key groups hold references only, never values.
+      '/v1/companies/{companyId}/model-key-groups': {
+        get: tenantGet({ companyId: Uuid }, ModelKeyGroupList),
+      },
+      '/v1/companies/{companyId}/model-key-groups/{endpointId}': {
+        put: tenantPost({ companyId: Uuid, endpointId: Uuid }, ModelKeyGroupInput, ModelKeyGroup),
+      },
+      // A replay of a key whose answer was never stored returns the recorded batch (200).
+      '/v1/companies/{companyId}/model-key-groups/{endpointId}/batches': {
+        post: tenantCreate(
+          { companyId: Uuid, endpointId: Uuid },
+          ModelKeyBatchRequest,
+          ModelKeyBatch,
+        ),
+      },
+      '/v1/companies/{companyId}/model-key-batches/{batchId}': {
+        get: tenantGet({ companyId: Uuid, batchId: Uuid }, ModelKeyBatch),
+      },
+      '/v1/companies/{companyId}/model-key-attempts/{attemptId}': {
+        get: tenantGet({ companyId: Uuid, attemptId: Uuid }, ModelKeyAttempt),
       },
       '/v1/companies/{companyId}/worker-pools': {
         post: tenantCreate({ companyId: Uuid }, WorkerPoolCreate, WorkerPoolIssued),

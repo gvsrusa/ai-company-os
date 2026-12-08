@@ -1,6 +1,7 @@
 //! Model provider wire formats. The reservation digest and the HTTP body use these exact bytes.
 pub mod capability;
 pub mod http;
+pub mod key_group;
 pub mod receipt;
 pub mod response;
 pub mod routing;

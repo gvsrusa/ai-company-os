@@ -8,6 +8,7 @@ import {
   ExecutionPolicy,
   ModelCapabilityList,
   ModelEndpointList,
+  ModelKeyGroupList,
   ModelRouteVerificationList,
   WorkerPoolList,
 } from '@aicos/contracts';
@@ -37,6 +38,7 @@ import { Outcome, VerifyRoute } from './verify-route';
 import { AddEndpoint, EditEndpoint } from './endpoint-forms';
 import { QualificationSection } from './qualification-section';
 import { summary } from './qualification';
+import { KeyGroupSection } from './key-group-section';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
 export const metadata: Metadata = { title: 'Models and providers' };
@@ -92,27 +94,39 @@ export default async function ModelsPage({
   const asked = (await searchParams).route;
   const T = { tenantId };
   const c = encodeURIComponent(companyId);
-  const [tenant, company, agentList, policy, endpointList, pools, receiptRead, capabilityRead] =
-    await Promise.all([
-      loadTenant(tenantId),
-      api(Company, `/v1/companies/${c}`, T).then(must),
-      api(AgentList, `/v1/companies/${c}/agents`, T).then(must),
-      api(ExecutionPolicy, `/v1/companies/${c}/execution-policy`, T).then(must),
-      api(ModelEndpointList, `/v1/companies/${c}/model-endpoints`, T).then(must),
-      api(WorkerPoolList, `/v1/companies/${c}/worker-pools`, T).then((r) =>
-        r.ok ? r.data.items : null,
-      ),
-      api(ModelRouteVerificationList, `/v1/companies/${c}/model-route-verifications`, T).then(
-        (r) =>
-          r.ok
-            ? ({ kind: 'ok', items: r.data.items } as const)
-            : ({ kind: r.status === 403 ? 'hidden' : 'error' } as const),
-      ),
-      // Cowork 08 (ADR-0225): capability declarations and per-operation qualification.
-      api(ModelCapabilityList, `/v1/companies/${c}/model-capabilities`, T).then((r) =>
-        r.ok ? r.data : null,
-      ),
-    ]);
+  const [
+    tenant,
+    company,
+    agentList,
+    policy,
+    endpointList,
+    pools,
+    receiptRead,
+    capabilityRead,
+    keyGroupRead,
+  ] = await Promise.all([
+    loadTenant(tenantId),
+    api(Company, `/v1/companies/${c}`, T).then(must),
+    api(AgentList, `/v1/companies/${c}/agents`, T).then(must),
+    api(ExecutionPolicy, `/v1/companies/${c}/execution-policy`, T).then(must),
+    api(ModelEndpointList, `/v1/companies/${c}/model-endpoints`, T).then(must),
+    api(WorkerPoolList, `/v1/companies/${c}/worker-pools`, T).then((r) =>
+      r.ok ? r.data.items : null,
+    ),
+    api(ModelRouteVerificationList, `/v1/companies/${c}/model-route-verifications`, T).then((r) =>
+      r.ok
+        ? ({ kind: 'ok', items: r.data.items } as const)
+        : ({ kind: r.status === 403 ? 'hidden' : 'error' } as const),
+    ),
+    // Cowork 08 (ADR-0225): capability declarations and per-operation qualification.
+    api(ModelCapabilityList, `/v1/companies/${c}/model-capabilities`, T).then((r) =>
+      r.ok ? r.data : null,
+    ),
+    // Cowork 08b (ADR-0225 addendum): provider key groups, discovery and key health.
+    api(ModelKeyGroupList, `/v1/companies/${c}/model-key-groups`, T).then((r) =>
+      r.ok ? r.data : null,
+    ),
+  ]);
   const capability = (route: string) => capabilityRead?.items.find((i) => i.route === route);
   const manage = canManageCompanies(tenant.role);
   const agents = agentList.items.filter((a) => a.status !== 'retired');
@@ -273,6 +287,14 @@ export default async function ModelsPage({
             </ul>
           )}
         </Section>
+        <KeyGroupSection
+          tenantId={tenantId}
+          companyId={companyId}
+          items={keyGroupRead?.items ?? null}
+          policyVersion={keyGroupRead?.policyVersion ?? policy.version}
+          manage={manage}
+          routeHref={href}
+        />
       </>
     );
 
