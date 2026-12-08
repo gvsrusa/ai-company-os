@@ -74,6 +74,7 @@ import { FolderSourceSection } from './folder-source/section';
 import { intentTermFields, renewalTerms } from '@/app/run-terms';
 import { requestMergeAction } from '@/app/approval-actions';
 import { api } from '@/server/api';
+import { TaskSkills } from '@/app/t/[tenantId]/c/[companyId]/agents/skills/task-skills';
 import {
   canCreateProjects,
   canManageCompanies,
@@ -1539,6 +1540,15 @@ export default async function TaskRecord({
             </div>
           )}
 
+          {tab === 'runs' && (
+            <TaskSkills
+              tenantId={tenantId}
+              taskId={taskId}
+              agentId={firstAgent ?? agents[0]?.id}
+              agentName={agents.find((a) => a.id === (firstAgent ?? agents[0]?.id))?.name ?? ''}
+              write={write}
+            />
+          )}
           {tab === 'runs' && (
             <Section id="runs-h" title="Agent runs" count={d.runs.length}>
               {d.runs.length === 0 ? (

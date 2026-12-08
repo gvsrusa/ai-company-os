@@ -276,6 +276,11 @@ export const ERROR_CODES = {
   /** ADR-0219: the deployment has no approved private path to deliver file bytes to a browser;
    * nothing was requested from the installation. */
   preview_unavailable: 409,
+  /** ADR-0223: a skill package's bytes do not match its manifest or the digest that was
+   * reviewed; nothing was previewed, installed or approved. */
+  skill_digest_mismatch: 409,
+  /** ADR-0223: a revoked skill version is never installed or approved again. */
+  skill_revoked: 409,
   conflict: 409,
   /** ADR-0168: the review a form was opened in is no longer the one the task is in (it ended,
    * or a later review began, even with the same reviewer); nothing was recorded. Listed before

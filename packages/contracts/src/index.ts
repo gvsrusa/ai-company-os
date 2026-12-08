@@ -73,3 +73,4 @@ export * from './admission-status.js';
 export * from './assistant-defaults.js';
 export * from './web-retrieval.js';
 export * from './mcp-intake.js';
+export * from './skill-versions.js';
