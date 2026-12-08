@@ -381,6 +381,18 @@ import {
   TurnDecisions,
 } from './session-command-decisions.js';
 import {
+  SessionMedia,
+  SessionMediaDisposed,
+  SessionMediaIntake,
+  SessionMediaList,
+  SessionMediaPreview,
+  SessionMediaPreviewRequest,
+  SessionMediaSend,
+  SessionMediaSent,
+  SessionMediaTranscription,
+  SessionMediaTranscriptionRequest,
+} from './session-media.js';
+import {
   SessionMcpCleanupReceipt,
   SessionMcpCleanupRequest,
   SessionMcpSelectionUpdate,
@@ -1542,6 +1554,15 @@ export const API_ROUTES = [
   ['post', '/v1/agent-runs/:runId/session-commands'],
   ['get', '/v1/agent-runs/:runId/session-command-stops'],
   ['post', '/v1/agent-runs/:runId/session-commands/:commandId/receipts'],
+  // Cowork 14g (ADR-0245): consented session media, transcription attempts and disposal.
+  ['get', '/v1/cowork-sessions/:sessionId/media'],
+  ['post', '/v1/cowork-sessions/:sessionId/media'],
+  ['delete', '/v1/cowork-sessions/:sessionId/media/:mediaId'],
+  ['get', '/v1/cowork-sessions/:sessionId/media/:mediaId/content'],
+  ['post', '/v1/cowork-sessions/:sessionId/media/:mediaId/preview'],
+  ['post', '/v1/cowork-sessions/:sessionId/media/:mediaId/send'],
+  ['post', '/v1/cowork-sessions/:sessionId/media/:mediaId/transcriptions'],
+  ['get', '/v1/cowork-sessions/:sessionId/media/:mediaId/transcriptions/:attemptId'],
   // Cowork 07d (ADR-0224 addendum): narrow MCP tools for one session; end its configuration.
   ['get', '/v1/cowork-sessions/:sessionId/mcp-selection/:agentId'],
   ['put', '/v1/cowork-sessions/:sessionId/mcp-selection/:agentId'],
@@ -4090,6 +4111,147 @@ export function buildOpenApi(): OpenApiDocument {
           },
         ]),
       ),
+      // Cowork 14g (ADR-0245): consented session media, transcription attempts and disposal.
+      '/v1/cowork-sessions/{sessionId}/media': {
+        get: tenantGet({ sessionId: Uuid }, SessionMediaList),
+        post: op({
+          requestParams: { path: z.object({ sessionId: Uuid }), header: tenantHeader },
+          requestBody: json(SessionMediaIntake),
+          responses: {
+            '201': {
+              description: 'Staged (personal; disposed of after 24 hours)',
+              ...json(SessionMedia),
+            },
+            '200': { description: 'The item this upload ID staged', ...json(SessionMedia) },
+            ...errors,
+            '413': problem(
+              'Over the size, dimension or duration bound (`session_media_too_large`)',
+            ),
+            '422': problem(
+              'Unsupported bytes, a type mismatch or a reused upload ID: `session_media_unsupported`, `session_media_type_mismatch`, `idempotency_key_reuse`',
+            ),
+          },
+        }),
+      },
+      '/v1/cowork-sessions/{sessionId}/media/{mediaId}': {
+        delete: op({
+          requestParams: {
+            path: z.object({ sessionId: Uuid, mediaId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          responses: {
+            '200': {
+              description: 'Discarded (staged) or revoked (sent); bytes removed, receipt recorded',
+              headers: etag,
+              ...json(SessionMediaDisposed),
+            },
+            ...errors,
+            '410': problem('Already discarded or expired (`session_media_disposed`)'),
+            '412': problem('The media changed since it was shown'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/cowork-sessions/{sessionId}/media/{mediaId}/content': {
+        get: op({
+          requestParams: {
+            path: z.object({ sessionId: Uuid, mediaId: Uuid }),
+            header: tenantHeader,
+          },
+          responses: {
+            '200': {
+              description: 'The exact bytes, never cached',
+              content: Object.fromEntries(
+                [
+                  'image/png',
+                  'image/jpeg',
+                  'image/webp',
+                  'image/gif',
+                  'audio/wav',
+                  'audio/ogg',
+                  'audio/webm',
+                  'audio/mpeg',
+                  'audio/mp4',
+                ].map((t) => [t, { schema: { type: 'string', format: 'binary' } }]),
+              ),
+            },
+            ...errors,
+            '410': problem('The bytes were removed (`session_media_disposed`)'),
+          },
+        }),
+      },
+      '/v1/cowork-sessions/{sessionId}/media/{mediaId}/preview': {
+        post: op({
+          requestParams: {
+            path: z.object({ sessionId: Uuid, mediaId: Uuid }),
+            header: tenantHeader,
+          },
+          requestBody: json(SessionMediaPreviewRequest),
+          responses: {
+            '200': {
+              description: 'Recorded as the next consent revision',
+              ...json(SessionMediaPreview),
+            },
+            ...errors,
+            '409': problem('Already sent (`session_media_already_sent`)'),
+            '410': problem('Discarded or expired (`session_media_disposed`)'),
+          },
+        }),
+      },
+      '/v1/cowork-sessions/{sessionId}/media/{mediaId}/send': {
+        post: op({
+          requestParams: {
+            path: z.object({ sessionId: Uuid, mediaId: Uuid }),
+            header: tenantHeader,
+          },
+          requestBody: json(SessionMediaSend),
+          responses: {
+            '201': {
+              description: 'Sent with this media pinned',
+              headers: etag,
+              ...json(SessionMediaSent),
+            },
+            '200': { description: 'The message this client ID sent', ...json(SessionMediaSent) },
+            ...errors,
+            '409': problem('Already sent (`session_media_already_sent`)'),
+            '410': problem('Discarded or expired (`session_media_disposed`)'),
+            '412': problem(
+              'The session has newer messages, or the reviewed consent changed (`session_media_consent_stale`)',
+            ),
+            '422': problem('The client message ID was used for another message'),
+          },
+        }),
+      },
+      '/v1/cowork-sessions/{sessionId}/media/{mediaId}/transcriptions': {
+        post: op({
+          requestParams: {
+            path: z.object({ sessionId: Uuid, mediaId: Uuid }),
+            header: tenantHeader,
+          },
+          requestBody: json(SessionMediaTranscriptionRequest),
+          responses: {
+            '201': {
+              description: 'The attempt (`unavailable` when no qualified backend exists)',
+              ...json(SessionMediaTranscription),
+            },
+            '200': {
+              description: 'The attempt this client ID recorded',
+              ...json(SessionMediaTranscription),
+            },
+            ...errors,
+            '409': problem('Already sent (`session_media_already_sent`)'),
+            '410': problem('Discarded or expired (`session_media_disposed`)'),
+            '412': problem('The reviewed consent changed (`session_media_consent_stale`)'),
+            '422': problem('The client attempt ID was used for another review'),
+          },
+        }),
+      },
+      '/v1/cowork-sessions/{sessionId}/media/{mediaId}/transcriptions/{attemptId}': {
+        get: tenantGet(
+          { sessionId: Uuid, mediaId: Uuid, attemptId: Uuid },
+          SessionMediaTranscription,
+        ),
+      },
       // Cowork 14e: the run's side, authenticated by its signed run envelope only.
       '/v1/agent-runs/{runId}/session-decisions': {
         post: runEnvelopeOp(

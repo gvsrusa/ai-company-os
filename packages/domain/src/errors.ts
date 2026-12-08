@@ -412,6 +412,14 @@ export const ERROR_CODES = {
   folder_intake_digest_mismatch: 422,
   /** ADR-0219 (09b): the relay no longer holds the bytes; they must be sent again. */
   folder_intake_bytes_gone: 410,
+  /** ADR-0245 (14g): the bytes are not a supported image or audio file. */
+  session_media_unsupported: 422,
+  /** ADR-0245 (14g): the declared type or modality is not what the bytes are. */
+  session_media_type_mismatch: 422,
+  /** ADR-0245 (14g): the media was already sent; it is revoked, not discarded or sent again. */
+  session_media_already_sent: 409,
+  /** ADR-0245 (14g): the media was discarded or expired and its bytes were removed. */
+  session_media_disposed: 410,
   /** ADR-0231: the employee, policy or project no longer allows the routine's run. */
   routine_terms_unavailable: 409,
   /** ADR-0231: the routine already fired, ended or was cancelled. */
@@ -551,6 +559,9 @@ export const ERROR_CODES = {
   /** ADR-0237 (14c): what the turn's command would do changed since its review. Listed before
    * precondition_failed. */
   session_turn_preview_stale: 412,
+  /** ADR-0245 (14g): the destination, audience or charge changed since the media was reviewed;
+   * nothing was sent. Listed before precondition_failed. */
+  session_media_consent_stale: 412,
   /** ADR-0242 (14d): the named turn is not the session's turn as the client saw it. Listed
    * before precondition_failed. */
   session_interjection_target_stale: 412,
@@ -567,6 +578,9 @@ export const ERROR_CODES = {
    * precondition_failed. */
   session_command_generation_changed: 412,
   precondition_failed: 412,
+  /** ADR-0245 (14g): over the media size, dimension or duration bound. Listed before
+   * payload_too_large. */
+  session_media_too_large: 413,
   payload_too_large: 413,
   /** ADR-0234 (25): the registry's archive is not a readable ZIP of exactly one package. */
   skill_registry_archive_invalid: 422,

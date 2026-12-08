@@ -20,6 +20,7 @@ enum Job {
     Monitor,
     Admission,
     Routines,
+    MediaDisposal,
 }
 
 impl Job {
@@ -53,6 +54,8 @@ impl Job {
             // ADR-0231: fire due one-shot routine occurrences; drain while a full batch was leased.
             Self::Routines => enabled("ROUTINES_SCHEDULER")?
                 .then_some((period("ROUTINES_POLL_MS", 15_000, 200, 600_000)?, Some(20))),
+            // ADR-0245: staged session media past its 24-hour deadline is disposed of.
+            Self::MediaDisposal => Some((Duration::from_secs(60), Some(100))),
             // ADR-0203: the rules monitor; one pass visits every company with recent signals.
             Self::Monitor => {
                 let on = enabled("MONITOR_SCHEDULER")?;
@@ -94,6 +97,9 @@ impl Job {
             Self::MandateHandoffs => resources::run_mandates::pass(app).await.map_err(job_error),
             Self::Monitor => resources::monitor::pass(app).await.map_err(job_error),
             Self::Admission => Ok(resources::admission::scheduler::pass(app).await?.claimed),
+            Self::MediaDisposal => resources::sessions::media::dispose::pass(app)
+                .await
+                .map_err(job_error),
             Self::Routines => {
                 let report = resources::routines::oneshot::pass(app)
                     .await
@@ -208,6 +214,13 @@ pub(crate) async fn command(app: &App, args: &[String]) -> Result<()> {
                 .map_err(job_error)?;
             println!("{report}");
         }
+        // ADR-0245: one disposal pass over expired staged session media (any instance).
+        [name] if name == "dispose-session-media" => {
+            let n = resources::sessions::media::dispose::pass(app)
+                .await
+                .map_err(job_error)?;
+            println!("{}", serde_json::json!({ "disposed": n }));
+        }
         [name] if name == "evaluate-monitor" => {
             let report = resources::monitor::report(app).await.map_err(job_error)?;
             println!("{report}");
@@ -268,6 +281,7 @@ impl Jobs {
             Job::Monitor,
             Job::Admission,
             Job::Routines,
+            Job::MediaDisposal,
         ] {
             let solo_job = (admission_only && matches!(job, Job::Admission))
                 || (routines_only && matches!(job, Job::Routines));
