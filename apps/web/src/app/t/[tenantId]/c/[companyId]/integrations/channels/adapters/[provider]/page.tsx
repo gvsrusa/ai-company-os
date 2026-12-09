@@ -203,7 +203,12 @@ export default async function ChannelAdapter({
           Each operation is qualified separately with a real {PROVIDER_LABEL[p]} account. A stand-in
           suite run never qualifies an operation, and none is enabled for live use yet.
         </p>
-        <div className="overflow-x-auto">
+        <div
+          className="overflow-x-auto focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+          tabIndex={0}
+          role="region"
+          aria-label="Qualification records"
+        >
           <table className="w-full text-sm">
             <caption className="sr-only">Qualification records</caption>
             <thead>
