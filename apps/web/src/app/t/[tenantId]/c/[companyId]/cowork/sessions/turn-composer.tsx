@@ -98,7 +98,7 @@ export function TurnComposer({
   const files = mention ? found : [];
   const slash = slashQuery(draft);
   const commands = slash === null ? [] : slashMatches(aids.actions, slash);
-  const listOpen = commands.length > 0 || files.length > 0;
+  const listOpen = !busy && (commands.length > 0 || files.length > 0);
   const listId = `${id}-complete`;
   const changed = () => setPreview(null);
 
@@ -247,7 +247,8 @@ export function TurnComposer({
 
   const p = preview;
   return (
-    <div className="stack">
+    <fieldset className="stack min-w-0" disabled={busy}>
+      <legend className="sr-only">Compose a turn</legend>
       <p className="sr-only" role="status" aria-live="polite">
         {status}
       </p>
@@ -503,6 +504,6 @@ export function TurnComposer({
           </div>
         </section>
       )}
-    </div>
+    </fieldset>
   );
 }

@@ -346,7 +346,7 @@ function CommandCard({ c, ctx }: { c: TurnCommandInstance; ctx: Ctx }) {
 
 /**
  * Cowork 14e: the turn's questions, permission requests and running commands, restored from the
- * API on load and refreshed while anything is pending. Deciding keeps the turn usable; a refused
+ * API on load and refreshed while the turn is active. Deciding keeps the turn usable; a refused
  * decision says why and refreshes the card. Losing access clears what was shown.
  */
 export function TurnDecisionCards({

@@ -1820,7 +1820,8 @@
     font-feature-settings: 'ss01', 'cv11';
     -webkit-font-smoothing: antialiased;
   }
-  :focus-visible {
+  :focus-visible,
+  input[type='datetime-local']:focus-within {
     outline: 2px solid var(--ring);
     outline-offset: 1px;
   }
@@ -1907,11 +1908,16 @@
   }
   @media (min-width: 1024px) {
     .main {
+      --workspace-bar-height: 3rem;
       margin: 0;
       border: 0;
       border-radius: 0;
       background: var(--background);
       padding: 0 2rem 3rem;
+    }
+    /* Without a breadcrumb row, reserve space for the absolute workspace bar. */
+    .main:not(:has(.crumbs, .cmap)) {
+      padding-top: var(--workspace-bar-height);
     }
     .main:has(.crumbs)::before {
       border-top: 0;
@@ -1921,7 +1927,7 @@
       margin: 0;
     }
     .crumbs {
-      height: 3rem;
+      height: var(--workspace-bar-height);
       margin: 0 0 0.5rem;
       font-size: 0.8125rem;
       color: var(--faint);

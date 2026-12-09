@@ -132,14 +132,17 @@ describe('Cowork 14e decision cards', () => {
     expect(commandSay(exited)).toBe('Exited with code 0');
   });
 
-  it('follows while anything is pending, and stops after the turn ends', () => {
-    expect(decisionsLive(decisions())).toBe(true);
+  it.each(['queued', 'running'])(
+    'follows an empty decision list while the turn is %s',
+    (turnState) => {
+      expect(
+        decisionsLive(decisions({ turnState, questions: [], invocations: [], commands: [] })),
+      ).toBe(true);
+    },
+  );
+
+  it('stops following after the turn ends even if the last cards were pending', () => {
     expect(decisionsLive(decisions({ turnState: 'completed' }))).toBe(false);
-    expect(
-      decisionsLive(
-        decisions({ questions: [question({ status: 'answered', response: null })], commands: [] }),
-      ),
-    ).toBe(false);
   });
 
   it('explains refusals and refreshes stale cards', () => {

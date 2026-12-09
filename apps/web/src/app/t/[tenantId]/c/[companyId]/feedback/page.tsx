@@ -155,11 +155,7 @@ export default async function Feedback({
           count={o.reports.length}
           groups={groups}
           currentId={openId}
-          foot={
-            o.reports.length === 0 ? (
-              <p className="text-muted-foreground px-3 py-2 text-[13px]">No reports yet.</p>
-            ) : undefined
-          }
+          foot={o.reports.length === 0 ? 'No reports yet.' : undefined}
         />
       </div>
     </>

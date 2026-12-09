@@ -347,12 +347,7 @@ export const DECISION_ACTIVITY_TYPES = [
   'COMMAND_EXITED',
 ] as const;
 
-/** Whether a turn's decisions still need attention (something pending or a command running). */
+/** Active turns can receive new decisions even after an empty read. */
 export function decisionsLive(d: TurnDecisions): boolean {
-  return (
-    (d.turnState === 'queued' || d.turnState === 'running') &&
-    (d.questions.some((q) => q.status === 'pending') ||
-      d.invocations.some((i) => i.status === 'pending') ||
-      d.commands.some((c) => c.state === 'running'))
-  );
+  return d.turnState === 'queued' || d.turnState === 'running';
 }
