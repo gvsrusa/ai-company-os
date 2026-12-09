@@ -21,6 +21,10 @@ export default defineConfig({
         resolve: { alias },
         test: {
           name: 'unit',
+          // Real local HTTP/git/native-addon unit tests (e.g. stop-report-store ~4.1s) flake at 5s under 14-worker contention.
+          testTimeout: 15_000,
+          hookTimeout: 20_000,
+          maxWorkers: 6,
           include: [
             'packages/*/src/**/*.test.ts',
             'apps/worker/src/**/*.test.ts',
