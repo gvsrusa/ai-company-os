@@ -3,12 +3,6 @@
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.16.1",
-  "pnpm": {
-    "overrides": {
-      "cross-spawn": ">=7.1.1",
-      "minimatch": ">=11.0.8"
-    }
-  },
   "engines": {
     "node": ">=24.0.0 <25"
   },

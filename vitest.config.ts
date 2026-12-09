@@ -42,9 +42,9 @@ export default defineConfig({
           environment: 'node',
           globalSetup: ['tests/support/global-setup.ts'],
           // Each file uses an isolated disposable DB cloned from the globalSetup template,
-          // ephemeral ports, and dedicated queues. Four workers stay within Postgres max_connections.
+          // ephemeral ports, and dedicated queues. Three workers by default stay within Postgres max_connections and Docker Desktop RAM.
           fileParallelism: true,
-          maxWorkers: 4,
+          maxWorkers: process.env.VITEST_DB_WORKERS ? Number(process.env.VITEST_DB_WORKERS) : 3,
           testTimeout: 30_000,
           hookTimeout: 60_000,
         },

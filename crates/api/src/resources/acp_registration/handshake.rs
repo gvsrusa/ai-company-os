@@ -144,10 +144,10 @@ async fn record(
         "INSERT INTO acp_handshake_attempts
            (tenant_id, company_id, pool_id, installation_id, registration_id, revision,
             invocation_digest, executable_sha256, resolution_status, adapter, adapter_version,
-            protocol_version, transport, outcome, code, reason, checks, requested_by, request_id)
+            protocol_version, transport, outcome, code, reason, checks, requested_by, request_id, created_at)
          VALUES (auth.current_tenant_id(), $1::text::uuid, $2::text::uuid, $3::text::uuid,
                  $4::text::uuid, $5, $6, $7, $8, $9, $10, $11, $12, 'refused', $13, $14,
-                 $15::text::jsonb, $16::text::uuid, $17::text::uuid)
+                 $15::text::jsonb, $16::text::uuid, $17::text::uuid, clock_timestamp())
          RETURNING ",
         read::attempt_columns!()
     ))

@@ -58,9 +58,9 @@ async fn record(
     let revision: i32 = row.try_get("revision")?;
     let inserted = sqlx::query(
         "INSERT INTO acp_registration_revocations
-           (tenant_id, company_id, registration_id, revision, reason, revoked_by, request_id)
+           (tenant_id, company_id, registration_id, revision, reason, revoked_by, request_id, revoked_at)
          VALUES (auth.current_tenant_id(), $1::text::uuid, $2::text::uuid, $3, $4,
-                 $5::text::uuid, $6::text::uuid)
+                 $5::text::uuid, $6::text::uuid, clock_timestamp())
          ON CONFLICT (tenant_id, registration_id) DO NOTHING",
     )
     .bind(&company)
