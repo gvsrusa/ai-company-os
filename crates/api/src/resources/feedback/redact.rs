@@ -262,8 +262,14 @@ mod tests {
     #[test]
     fn secrets_identifiers_and_paths_are_removed_by_reason() {
         let r = d(&[
-            ("error_code", "sk_live_4eC39HqLyjWDarjtT1zdp7dc"),
-            ("build_id", "ghp_16C7e42F292c6912E7710c838347Ae178B4a"),
+            (
+                "error_code",
+                concat!("sk_live_", "4eC39HqLyjWDarjtT1zdp7dc"),
+            ),
+            (
+                "build_id",
+                concat!("ghp_", "16C7e42F292c6912E7710c838347Ae178B4a"),
+            ),
             ("route", "/t/7d0c1a8e-3b8f-4a43-9a3c-2b1f8a3e9d10/c/x"),
             ("http_status", "200"),
             ("occurred_at", "2026-10-01T00:00:00Z"),

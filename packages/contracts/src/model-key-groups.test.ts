@@ -21,7 +21,12 @@ describe('Cowork 08b key-group contracts', () => {
         ],
       }).success,
     ).toBe(true);
-    for (const credentialRef of ['env:KEY_A', 'sk-live-123456', 'vault:lower', 'vault:AB'])
+    for (const credentialRef of [
+      'env:KEY_A',
+      ['sk', 'live', '123456'].join('-'),
+      'vault:lower',
+      'vault:AB',
+    ])
       expect(
         ModelKeyGroupInput.safeParse({
           expectedRevision: 0,

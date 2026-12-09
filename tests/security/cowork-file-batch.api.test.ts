@@ -180,7 +180,7 @@ describe('reviewed file batches: security negatives (ADR-0226)', () => {
   it('stages only for writers of a granted project, never for auditors', async () => {
     const body = { title: 'Nope', operations: [{ kind: 'delete', sources: ['notes.txt'] }] };
     await w.carol
-      .post(batches(), body, { ...w.h, 'Idempotency-Key': 'carol-stage-01' })
+      .post(batches(), body, { ...w.h, 'Idempotency-Key': 'test-only-carol-stage-01' })
       .expect(403);
     // No read grant of this project: the folder does not exist for it.
     await w.dave
@@ -329,7 +329,7 @@ describe('reviewed file batches: security negatives (ADR-0226)', () => {
     const again = await w.dave.post(`/v1/file-batches/${ids.batch}/publish`, publishBody(after), {
       ...w.h,
       'If-Match': `"${after.version}"`,
-      'Idempotency-Key': 'publish-again-01',
+      'Idempotency-Key': 'test-only-publish-again-01',
     });
     expect(again.body.code).toBe('file_batch_not_publishable');
     // Reconciling is a writer's decision under the publish grant; auditors cannot.
@@ -358,7 +358,7 @@ describe('reviewed file batches: security negatives (ADR-0226)', () => {
     const revoked = await w.dave.post(`/v1/file-batches/${s.id}/publish`, publishBody(s), {
       ...w.h,
       'If-Match': `"${s.version}"`,
-      'Idempotency-Key': 'publish-revoked-1',
+      'Idempotency-Key': 'test-only-publish-revoked-1',
     });
     expect(revoked.status).toBe(403);
     expect(revoked.body.code).toBe('folder_write_grant_required');

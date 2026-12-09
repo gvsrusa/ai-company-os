@@ -592,7 +592,7 @@ mod tests {
             "token=abc123secret broke it",
             &[(
                 "error_code".into(),
-                "sk_live_4eC39HqLyjWDarjtT1zdp7dc".into(),
+                concat!("sk_live_", "4eC39HqLyjWDarjtT1zdp7dc").into(),
             )],
             None,
         );

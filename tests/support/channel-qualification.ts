@@ -14,7 +14,7 @@ import {
   type ChannelAdapterProvider,
 } from '@aicos/contracts';
 import type { ApiClient } from './api.js';
-import { CREDS, type AdapterWorld } from './channel-adapters.js';
+import { CREDS, discordKey, type AdapterWorld } from './channel-adapters.js';
 
 /**
  * Cowork 21b qualification suite support: provider-correct signing and encryption for the
@@ -23,13 +23,6 @@ import { CREDS, type AdapterWorld } from './channel-adapters.js';
  * no result of these suites qualifies a live operation.
  */
 type Provider = Exclude<ChannelAdapterProvider, 'wechat' | 'lark' | 'dingtalk'>;
-
-/** The Ed25519 key whose public half is `CREDS.DISCORD_PUBLIC` (seed 0x09 × 32). */
-const discordKey = createPrivateKey({
-  key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.alloc(32, 9)]),
-  format: 'der',
-  type: 'pkcs8',
-});
 
 export const DISCORD_APP = '424242';
 

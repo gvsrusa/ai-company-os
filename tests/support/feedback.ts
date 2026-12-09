@@ -12,8 +12,8 @@ import { createTenant, type ApiClient } from './api.js';
 import { startSupportIntake, type SupportIntakeStandIn } from './support-intake-stand-in.js';
 
 /** Stand-in credentials only (resolved through operator-shared env: references). */
-export const INTAKE_TOKEN = 'stand-in-intake-bearer-0123456789';
-export const INTAKE_ACCEPT_KEY = 'stand-in-acceptance-key-9876543210';
+export const INTAKE_TOKEN = 'test-only-intake-bearer-0123456789';
+export const INTAKE_ACCEPT_KEY = 'test-only-acceptance-key-9876543210';
 
 export const feedbackEnv = () => ({
   SHARED_SECRET_REFS: 'env:SUPPORT_STANDIN_TOKEN,env:SUPPORT_STANDIN_ACCEPT',

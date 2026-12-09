@@ -18,10 +18,23 @@ export async function createTestDatabase(
   migrate: 'latest' | 'none' | string = 'latest',
 ): Promise<TestDatabase> {
   const name = `aicos_t_${randomBytes(6).toString('hex')}`;
+  const tmpl = migrate === 'latest' && process.env.AICOS_TEST_TEMPLATE_DB;
   const admin = new pg.Client({ connectionString: pgUrl('aicos_owner', 'postgres') });
   await admin.connect();
-  await admin.query(`CREATE DATABASE ${name}`);
-  await admin.end();
+  try {
+    if (tmpl) {
+      await admin.query('SELECT pg_advisory_lock(72839104)');
+      try {
+        await admin.query(`CREATE DATABASE ${name} TEMPLATE ${pg.escapeIdentifier(tmpl)}`);
+      } finally {
+        await admin.query('SELECT pg_advisory_unlock(72839104)');
+      }
+    } else {
+      await admin.query(`CREATE DATABASE ${name}`);
+    }
+  } finally {
+    await admin.end();
+  }
 
   const db = {
     name,
@@ -29,8 +42,9 @@ export async function createTestDatabase(
     runtimeUrl: pgUrl('app_runtime', name),
     superUrl: pgUrl('postgres', name),
   };
-  if (migrate === 'latest') await migrateToLatest(db.ownerUrl);
-  else if (migrate !== 'none') await migrateTo(db.ownerUrl, migrate);
+  if (migrate === 'latest') {
+    if (!tmpl) await migrateToLatest(db.ownerUrl);
+  } else if (migrate !== 'none') await migrateTo(db.ownerUrl, migrate);
 
   const su = new pg.Client({ connectionString: db.superUrl });
   await su.connect();

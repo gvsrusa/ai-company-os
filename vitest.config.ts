@@ -41,8 +41,10 @@ export default defineConfig({
           include: ['tests/{migrations,security,integration,contracts}/**/*.test.ts'],
           environment: 'node',
           globalSetup: ['tests/support/global-setup.ts'],
-          // Real PostgreSQL + Keycloak; files share one database, so run files serially.
-          fileParallelism: false,
+          // Each file uses an isolated disposable DB cloned from the globalSetup template,
+          // ephemeral ports, and dedicated queues. Four workers stay within Postgres max_connections.
+          fileParallelism: true,
+          maxWorkers: 4,
           testTimeout: 30_000,
           hookTimeout: 60_000,
         },

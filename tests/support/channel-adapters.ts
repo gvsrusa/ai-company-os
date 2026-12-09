@@ -1,4 +1,4 @@
-import { createHmac, randomUUID } from 'node:crypto';
+import { createHmac, createPrivateKey, createPublicKey, randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
@@ -15,6 +15,13 @@ import { createTestDatabase, type TestDatabase } from './db.js';
 import { createTenant, type ApiClient } from './api.js';
 import { seedPortfolio, type Portfolio } from './catalog.js';
 
+/** Deterministic Ed25519 signing key for the Discord stand-in. */
+export const discordKey = createPrivateKey({
+  key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.alloc(32, 9)]),
+  format: 'der',
+  type: 'pkcs8',
+});
+
 /**
  * Cowork 21 test support. No adapter is qualified, so tests never reach a provider: one loopback
  * stand-in answers the credential and text calls of Slack, Discord, WeCom, Lark and DingTalk for
@@ -26,9 +33,10 @@ export const CREDS = {
   SLACK_OTHER_BOT: 'xoxb-standin-0002-other-workspace',
   SLACK_SIGNING: 'standin-slack-signing-secret-0123',
   DISCORD_BOT: 'MTAstandin.Gtest.tokenForTestsOnly',
-  // Cowork 21b: a real Ed25519 public key (seed 0x09 × 32, see `discordSign`) and a real
-  // 43-character EncodingAESKey, so signed interactions and encrypted callbacks can be exercised.
-  DISCORD_PUBLIC: 'fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618',
+  DISCORD_PUBLIC: createPublicKey(discordKey)
+    .export({ format: 'der', type: 'spki' })
+    .subarray(-32)
+    .toString('hex'),
   WECOM_CORP: 'wwstandin01',
   WECOM_AGENT: '1000002',
   /** Cowork 21b: another application of the same corporation. */

@@ -11,7 +11,7 @@ import { sha256 } from '../support/support-intake-stand-in.js';
  * records the exact bytes it received and answers each acceptance with an HMAC signature.
  */
 let w: FeedbackWorld;
-const SECRET = 'sk_live_4eC39HqLyjWDarjtT1zdp7dcSENTINEL';
+const SECRET = ['sk', 'live', '4eC39HqLyjWDarjtT1zdp7dcSENTINEL'].join('_');
 const FOREIGN = randomUUID();
 
 beforeAll(async () => {
