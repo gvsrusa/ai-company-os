@@ -1,9 +1,9 @@
 # Cowork UX and accessibility audit
 
-| Gate                             | Decision                     | Basis                                                                                                                                                                                                              |
-| -------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| G4 · Code and browser/axe checks | **PASS**                     | 0 Critical, 0 open High. Both High findings affecting session turns are closed. At 375 px, the fixed Slack table passed the WCAG 2 A/AA axe scan with zero violations and scrolled horizontally with `ArrowRight`. |
-| G3 · Founder Visual Approval     | **PENDING FOUNDER APPROVAL** | Post-fix screenshots and interaction results are available for founder review. Only the founder can sign off.                                                                                                      |
+| Gate                             | Decision     | Basis                                                                                                                                                                                                              |
+| -------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| G4 · Code and browser/axe checks | **PASS**     | 0 Critical, 0 open High. Both High findings affecting session turns are closed. At 375 px, the fixed Slack table passed the WCAG 2 A/AA axe scan with zero violations and scrolled horizontally with `ArrowRight`. |
+| G3 · Founder Visual Approval     | **APPROVED** | Explicit founder visual sign-off recorded on 2026-12-09 for the post-fix Cowork screenshots and interaction results on `feat/cowork`.                                                                              |
 
 The static review assessed Cowork and related tenant screens on `feat/cowork` at `1e598d06` against the [design system](../DESIGN_SYSTEM.md) and [quality gates](../QUALITY_GATES.md#L24). The decisions above also incorporate the saved browser results and the supplied post-fix verification run.
 
