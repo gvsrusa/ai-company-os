@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_APPEARANCE } from '@aicos/contracts';
 import {
   ACTIVE_KEY,
@@ -57,6 +57,9 @@ const broken: StorageLike = {
 
 class FakeRoot {
   readonly attrs = new Map<string, string>();
+  getAttribute(n: string) {
+    return this.attrs.get(n) ?? null;
+  }
   setAttribute(n: string, v: string) {
     this.attrs.set(n, v);
   }
@@ -271,6 +274,43 @@ describe('saving, revisions and reset', () => {
 });
 
 describe('applying to the page', () => {
+  it('suppresses transitions through the style flush only when the mode changes', () => {
+    const root = new FakeRoot();
+    const set = vi.spyOn(root, 'setAttribute');
+    const switching = 'data-appearance-switching';
+    const readColor = vi.fn();
+    const flush = vi.fn(() => ({
+      get color() {
+        readColor(root.getAttribute(switching), root.getAttribute(MODE_ATTR));
+        return 'black';
+      },
+    }));
+    const frame = vi.fn<(callback: FrameRequestCallback) => number>(() => 1);
+    vi.stubGlobal('window', { getComputedStyle: flush });
+    vi.stubGlobal('requestAnimationFrame', frame);
+    try {
+      applyAppearance(root, darkAll);
+      expect(set.mock.calls[0]).toEqual([switching, 'true']);
+      expect(flush).toHaveBeenCalledWith(root);
+      expect(readColor).toHaveBeenLastCalledWith('true', 'dark');
+      expect(root.getAttribute(switching)).toBe('true');
+      frame.mock.calls[0]![0](0);
+      expect(root.getAttribute(switching)).toBeNull();
+
+      applyAppearance(root, { ...darkAll, zoom: 150 });
+      expect(root.getAttribute(switching)).toBeNull();
+      expect(frame).toHaveBeenCalledTimes(1);
+      expect(flush).toHaveBeenCalledTimes(1);
+
+      applyAppearance(root, DEFAULT_APPEARANCE);
+      expect(readColor).toHaveBeenLastCalledWith('true', null);
+      frame.mock.calls[1]![0](16);
+      expect(root.getAttribute(switching)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('system mode and standard density set no attribute, so the OS setting applies', () => {
     expect(Object.values(rootAttributes(DEFAULT_APPEARANCE)).every((v) => v === null)).toBe(true);
     expect(rootAttributes(darkAll)).toMatchObject({

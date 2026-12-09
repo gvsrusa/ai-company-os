@@ -228,6 +228,11 @@
   }
 }
 
+:root[data-appearance-switching],
+:root[data-appearance-switching] * {
+  transition: none !important;
+}
+
 @theme inline {
   --font-sans: var(--font-geist), system-ui, sans-serif;
   --color-select: var(--select);

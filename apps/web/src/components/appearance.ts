@@ -25,7 +25,8 @@ import {
 
 export type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 /** The attribute surface of <html> this module touches. */
-export type RootLike = Pick<Element, 'setAttribute' | 'removeAttribute'>;
+export type RootLike = Pick<Element, 'setAttribute' | 'removeAttribute'> &
+  Partial<Pick<Element, 'getAttribute'>>;
 
 /** Which person this browser last applied preferences for (opaque key only). */
 export const ACTIVE_KEY = 'aicos.appearance.active';
@@ -34,6 +35,7 @@ export const APPEARANCE_EVENT = 'aicos:appearance';
 /** Fired on window to tell the sidebar toggle the new collapsed state (detail: boolean). */
 export const RAIL_EVENT = 'aicos:rail';
 export const MODE_ATTR = 'data-appearance-mode';
+const SWITCHING_ATTR = 'data-appearance-switching';
 export const DENSITY_ATTR = 'data-appearance-density';
 /** Slice 24b: enumerated root attributes; globals.css maps each value to one relative token. */
 export const ZOOM_ATTR = 'data-appearance-zoom';
@@ -381,9 +383,27 @@ export function rootAttributes(choices: AppearanceChoices): Record<string, strin
 }
 
 export function applyAppearance(root: RootLike, choices: AppearanceChoices): void {
-  for (const [name, value] of Object.entries(rootAttributes(choices))) {
+  const attrs = rootAttributes(choices);
+  const switching =
+    typeof window !== 'undefined' &&
+    typeof requestAnimationFrame === 'function' &&
+    typeof root.getAttribute === 'function' &&
+    root.getAttribute(MODE_ATTR) !== attrs[MODE_ATTR];
+  if (switching) root.setAttribute(SWITCHING_ATTR, 'true');
+
+  for (const [name, value] of Object.entries(attrs)) {
     if (value === null) root.removeAttribute(name);
     else root.setAttribute(name, value);
+  }
+
+  if (switching) {
+    try {
+      // Resolve the new theme while transitions are disabled.
+      void window.getComputedStyle(root as Element).color;
+    } catch {
+      // Lightweight roots may not support computed styles.
+    }
+    requestAnimationFrame(() => root.removeAttribute?.(SWITCHING_ATTR));
   }
 }
 

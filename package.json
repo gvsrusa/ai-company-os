@@ -15,6 +15,8 @@
     "test:unit": "pnpm --filter @aicos/backend-native build && vitest run --project unit",
     "test:db": "pnpm --filter @aicos/backend-native build && vitest run --project db",
     "test:e2e": "playwright test",
+    "test:e2e:walkthrough": "node --import tsx scripts/walkthrough-all-flows.ts",
+    "test:e2e:visual-tour": "VISUAL_TOUR=1 playwright test tests/e2e/visual-tour.spec.ts",
     "test:e2e:coding-local": "node --import tsx scripts/test-coding-e2e.ts",
     "db:migrate": "cargo run --locked --quiet --bin aicos-migrate --",
     "secrets:rotate": "cargo run --locked --quiet --bin aicos-rotate-secrets --",

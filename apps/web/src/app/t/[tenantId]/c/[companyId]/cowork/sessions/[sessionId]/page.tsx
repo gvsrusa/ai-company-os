@@ -23,6 +23,7 @@ import { PageHead, Section, Strip } from '@/components/bits';
 import { ActionForm } from '@/components/action-form';
 import { when } from '@/components/chrome';
 import { FocusOnHash } from '@/components/keep-in-view';
+import { LiveRefresh } from '@/components/live-refresh';
 import { ListPane, type PaneGroup } from '@/components/list-pane';
 import { api } from '@/server/api';
 import { canCreateProjects, loadMe, loadTenant, must } from '@/server/data';
@@ -172,6 +173,11 @@ export default async function CoworkSessionPage({
     : [];
   return (
     <>
+      <LiveRefresh
+        active={
+          turns.ok && turns.data.items.some((x) => x.state === 'queued' || x.state === 'running')
+        }
+      />
       <nav aria-label="Breadcrumb" className="crumbs">
         <Link href={`/t/${tenantId}/c/${companyId}`}>{company.name}</Link> ›{' '}
         <Link href={cowork}>Cowork</Link> › <Link href={base}>Sessions</Link> ›{' '}

@@ -1,10 +1,11 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { randomUUID } from 'node:crypto';
-import { ApplicationPage, Company, ProductPage, Project } from '@aicos/contracts';
+import { ApplicationPage, Company, ProductPage, Project, ProjectPage } from '@aicos/contracts';
 import { label } from '@/components/chrome';
 import { Section } from '@/components/bits';
 import { SectionTitle } from '@/components/catalog-bits';
+import { ListPane } from '@/components/list-pane';
 import { ActionForm } from '@/components/action-form';
 import { SLUG_HELP, SLUG_PATTERN } from '@/components/fields';
 import { registerProjectApplicationAction } from '@/app/catalog-actions';
@@ -22,7 +23,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /**
  * ADR-0158: register an application for the project a first-deliverable checklist named. The
  * project is read directly (however many projects the company has) and must be one of this
- * company's; it is fixed, not picked. Opening the page reads only. Submitting returns to that
+ * company's. A link without a project offers a picker. Submitting returns to that
  * project's checklist; the API rechecks the project and the caller's permission. What the project
  * already owns is listed, because a teammate may have registered one meanwhile and a project may
  * own several applications.
@@ -32,13 +33,68 @@ export default async function RegisterProjectApplication({
   searchParams,
 }: {
   params: Promise<{ tenantId: string; companyId: string }>;
-  searchParams: Promise<{ project?: string | string[] }>;
+  searchParams: Promise<{ project?: string | string[]; cursor?: string }>;
 }) {
   const { tenantId, companyId } = await params;
-  const { project: asked } = await searchParams;
-  if (typeof asked !== 'string' || !UUID.test(asked)) notFound();
+  const { project: asked, cursor } = await searchParams;
   const t = { tenantId };
   const c = encodeURIComponent(companyId);
+  if (asked === undefined || asked === '') {
+    const portfolio = `/t/${tenantId}/c/${companyId}/portfolio`;
+    const query = new URLSearchParams({ limit: '100' });
+    if (cursor) query.set('cursor', cursor);
+    const [company, projects] = await Promise.all([
+      api(Company, `/v1/companies/${c}`, t).then(must),
+      api(ProjectPage, `/v1/companies/${c}/projects?${query}`, t).then(must),
+    ]);
+    const items = projects.items
+      .filter((project) => project.status !== 'archived')
+      .map((project) => ({
+        id: project.id,
+        title: project.name,
+        href: `${portfolio}/register?project=${project.id}`,
+      }));
+    return (
+      <>
+        <SectionTitle
+          tenantId={tenantId}
+          companyId={companyId}
+          companyName={company.name}
+          title="Register an application"
+          lede="Choose the project that will own the application."
+        />
+        <Section id="projects-h" title="Choose a project">
+          {items.length > 0 ? (
+            <div className="[&_.list-pane]:m-0 [&_.list-pane]:block [&_.list-pane]:min-h-0">
+              <ListPane
+                label="Choose an owning project"
+                title="Portfolio"
+                href={portfolio}
+                groups={[{ name: 'Projects', items }]}
+              />
+            </div>
+          ) : (
+            <p className="m-0 px-4 py-4 text-muted-foreground">
+              {projects.nextCursor || cursor
+                ? 'No available projects on this page.'
+                : 'No projects are available for registration.'}{' '}
+              <Link href={portfolio}>Back to Portfolio</Link>
+            </p>
+          )}
+          {projects.nextCursor && (
+            <p className="m-0 px-4 py-3">
+              <Link
+                href={`${portfolio}/register?cursor=${encodeURIComponent(projects.nextCursor)}`}
+              >
+                More projects
+              </Link>
+            </p>
+          )}
+        </Section>
+      </>
+    );
+  }
+  if (typeof asked !== 'string' || !UUID.test(asked)) notFound();
   const [tenant, company, project] = await Promise.all([
     loadTenant(tenantId),
     api(Company, `/v1/companies/${c}`, t).then(must),
