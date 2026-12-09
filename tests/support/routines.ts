@@ -108,16 +108,25 @@ export async function routineWorld(slug: string): Promise<RoutineWorld> {
   ).body.id as string;
   const q = async <T extends Record<string, unknown>>(text: string, values: unknown[] = []) =>
     (await db.su.query(text, values)).rows as T[];
-  const arrange = async (sql: string, values: unknown[] = []) => {
+  const arrangeTransaction = async (update: (client: pg.Client) => Promise<void>) => {
     const c = new pg.Client({ connectionString: db.superUrl });
     await c.connect();
     try {
-      await c.query('SET session_replication_role = replica');
-      await c.query(sql, values);
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await update(c);
+      await c.query('COMMIT');
+    } catch (error) {
+      await c.query('ROLLBACK');
+      throw error;
     } finally {
       await c.end();
     }
   };
+  const arrange = (sql: string, values: unknown[] = []) =>
+    arrangeTransaction(async (c) => {
+      await c.query(sql, values);
+    });
   const terms = (over: Partial<OneShotRoutineTerms> = {}): OneShotRoutineTerms => {
     const due = new Date(Date.now() + 3 * 60_000);
     return {
@@ -152,16 +161,41 @@ export async function routineWorld(slug: string): Promise<RoutineWorld> {
   const read = async (who: ApiClient, id: string) =>
     OneShotRoutine.parse((await who.get(`/v1/routines/${id}`, h).expect(200)).body);
   const shift = (routine: string, minutes: number) =>
-    arrange(
-      `WITH r AS (UPDATE routines SET created_at = created_at - make_interval(mins => $2),
-                       due_at = due_at - make_interval(mins => $2),
-                       expires_at = expires_at - make_interval(mins => $2)
-                   WHERE id = $1 RETURNING id)
-       UPDATE routine_occurrences SET due_at = due_at - make_interval(mins => $2),
-              created_at = created_at - make_interval(mins => $2)
-        WHERE routine_id IN (SELECT id FROM r)`,
-      [routine, minutes],
-    );
+    arrangeTransaction(async (c) => {
+      const values = [routine, minutes];
+      await c.query(
+        `UPDATE routines SET created_at = created_at - make_interval(mins => $2),
+                due_at = due_at - make_interval(mins => $2),
+                expires_at = expires_at - make_interval(mins => $2)
+          WHERE id = $1`,
+        values,
+      );
+      await c.query(
+        `UPDATE routine_revisions SET anchor_at = anchor_at - make_interval(mins => $2),
+                created_at = created_at - make_interval(mins => $2)
+          WHERE routine_id = $1`,
+        values,
+      );
+      await c.query(
+        `UPDATE routine_schedules SET cursor_at = cursor_at - make_interval(mins => $2)
+          WHERE routine_id = $1`,
+        values,
+      );
+      // Vacate each due instant before moving another occurrence into it.
+      const order = minutes >= 0 ? 'ASC' : 'DESC';
+      const occurrences = await c.query<{ id: string }>(
+        `SELECT id FROM routine_occurrences WHERE routine_id = $1 ORDER BY due_at ${order}, id FOR UPDATE`,
+        [routine],
+      );
+      for (const { id } of occurrences.rows) {
+        await c.query(
+          `UPDATE routine_occurrences SET due_at = due_at - make_interval(mins => $2),
+                  created_at = created_at - make_interval(mins => $2)
+            WHERE id = $1`,
+          [id, minutes],
+        );
+      }
+    });
   /** One scheduler pass; a pass that could not decide an occurrence fails the test. */
   const fire = async (env: Record<string, string> = {}) => {
     const report = (await runNativeJob(db.runtimeUrl, 'fire-routines', {

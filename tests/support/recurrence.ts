@@ -61,20 +61,6 @@ export async function recurrenceWorld(slug: string): Promise<RecurrenceWorld> {
   };
   const rread = async (who: ApiClient, id: string) =>
     RecurringRoutine.parse((await who.get(`/v1/recurring-routines/${id}`, w.h).expect(200)).body);
-  const rshift = (routine: string, minutes: number) =>
-    w.arrange(
-      `WITH v AS (UPDATE routine_revisions SET anchor_at = anchor_at - make_interval(mins => $2),
-                         created_at = created_at - make_interval(mins => $2)
-                   WHERE routine_id = $1 RETURNING 1),
-            o AS (UPDATE routine_occurrences SET due_at = due_at - make_interval(mins => $2),
-                         created_at = created_at - make_interval(mins => $2)
-                   WHERE routine_id = $1 RETURNING 1),
-            r AS (UPDATE routines SET created_at = created_at - make_interval(mins => $2)
-                   WHERE id = $1 RETURNING 1)
-       UPDATE routine_schedules SET cursor_at = cursor_at - make_interval(mins => $2)
-        WHERE routine_id = $1`,
-      [routine, minutes],
-    );
   const resumePreview = async (who: ApiClient, id: string) =>
     RecurringResumePreview.parse(
       (await who.get(`/v1/recurring-routines/${id}/resume-preview`, w.h).expect(200)).body,
@@ -105,5 +91,5 @@ export async function recurrenceWorld(slug: string): Promise<RecurrenceWorld> {
     );
     return r.id;
   };
-  return { ...w, rterms, rpreview, rapprove, rread, rshift, resumePreview, queuedRun };
+  return { ...w, rterms, rpreview, rapprove, rread, rshift: w.shift, resumePreview, queuedRun };
 }
