@@ -57,7 +57,7 @@ const B_INTERVAL = int('BENCH_B_INTERVAL_MS', 1000);
 const B_QUIET = int('BENCH_B_QUIET', 20);
 const CONC = int('BENCH_CONCURRENCY', 16);
 const TIMEOUT = int('BENCH_TIMEOUT_S', 1200) * 1000;
-const API_POOL = '4';
+const API_POOL = String(int('BENCH_API_POOL', 8));
 const MIN_FREE_GIB = int('BENCH_MIN_FREE_GIB', 10);
 const ADMISSION = {
   ADMISSION_CAPACITY: String(int('BENCH_ADMISSION_CAPACITY', 32)),
@@ -460,8 +460,8 @@ function sampler(tenant?: string, exclude: string[] = []) {
                 })
               ).stats?.approximateBacklogCount ?? 0,
             );
-          backlog = await depth(`${queue}-model-activities-v1`);
-          startBacklog = await depth(`${queue}-start-activities-v1`);
+          backlog = await depth(`${queue}-ledger-v1-model-activities-v1`);
+          startBacklog = await depth(`${queue}-ledger-v1-start-activities-v1`);
         } catch {
           backlogOk = false;
         }
@@ -1169,10 +1169,10 @@ try {
     `- machine: ${os.type()} ${os.release()} ${os.arch()}, ${os.cpus().length} CPUs (${os.cpus()[0]?.model ?? '?'}), ${(os.totalmem() / 2 ** 30).toFixed(0)} GiB; Docker Desktop (Postgres, Keycloak, Temporal dev server)`,
   );
   out(
-    `- binaries: debug builds (${API_BIN?.replace(process.cwd() + '/', '')}, ${WORKER_BIN?.replace(process.cwd() + '/', '')})`,
+    `- binaries: API ${API_BIN?.replace(process.cwd() + '/', '')}, workflow worker ${WORKER_BIN?.replace(process.cwd() + '/', '')}`,
   );
   out(
-    `- worker capacity (fixed): one Rust hosted workflow worker (Temporal Rust SDK default tuner: 100 workflow-task and 100 activity slots per queue, 8 DB connections) + one in-process TypeScript activity host for the scripted model: 8 activity slots, 7 on \`<queue>-model-activities-v1\` (modelStep) and 1 reserved on \`<queue>-start-activities-v1\` (startRun; ADR-0221 addendum)`,
+    `- worker capacity (fixed): one Rust hosted workflow worker (Temporal Rust SDK default tuner: 100 workflow-task and 100 activity slots per queue, 8 DB connections) + one in-process TypeScript activity host (8 DB connections) with 7 modelStep slots on \`<queue>-model-activities-v1\` and 8 independent startRun slots on \`<queue>-start-activities-v1\` (ADR-0221 addendum)`,
   );
   out(
     `- model: ScriptedModel, ${DELAY} ms per call, one call per run (final answer at once), free`,

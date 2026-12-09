@@ -102,7 +102,7 @@ export async function startTestWorker(
     workerEnv?: Record<string, string>;
   } = {},
 ): Promise<TestWorker> {
-  const wdb = createDb(pgUrl('aicos_worker', db.name), { max: 4 });
+  const wdb = createDb(pgUrl('aicos_worker', db.name), { max: 8 });
   const hosted = process.env.AICOS_TEST_NATIVE_WORKFLOWS === 'true';
   const scriptedPlanning =
     Boolean(opts.repoFor) ||
