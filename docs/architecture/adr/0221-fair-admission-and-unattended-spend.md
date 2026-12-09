@@ -108,16 +108,25 @@ steps of runs already admitted.
 - The Rust hosted worker polls the start queue with `StartActivities`, which serves only
   `startRun`; `ModelActivities` keeps `startRun` so an activity already scheduled on the model
   queue by an older workflow still completes. Both run the same `begin_run`.
-- At fixed capacity: the TypeScript scripted-model host used by the tests and by
-  `scripts/burst-bench.ts` keeps its eight activity slots, seven on the model queue and one
+- In the debug baseline, the TypeScript scripted-model host used by the tests and by
+  `scripts/burst-bench.ts` had eight activity slots, seven on the model queue and one
   reserved on the start queue. The Rust worker's per-queue slots are the SDK default.
 - `scripts/burst-bench.ts` reports, per run, queued → admitted → Temporal execution started →
   start acknowledgement recorded (`run_dispatches.settled_at`) → first workflow task →
   `startRun` scheduled → picked up → `RUN_STARTED` → `startRun` completed, from the database and
   the workflow history, plus the start-queue backlog.
 
-**Status.** This is an experiment aimed at the measured post-admission tail. The R4 gate stays
-open until a quiet-host run passes (commands in `docs/runbooks/fair-admission-2026-12-07.md`).
+**Follow-up (2026-12-09).** `apps/worker/src/worker.ts` now allocates 8 independent slots to
+`<queue>-start-activities-v1` alongside 7 `modelStep` slots. The worker database pool in
+`tests/support/runtime.ts` uses `max: 8`. The benchmark in `scripts/burst-bench.ts` polls
+`<queue>-ledger-v1-{model,start}-activities-v1`.
+
+With release binaries at capacity 32, tenant B’s `startRun` scheduled→picked up p95 fell to
+0.129 s (burst) and 0.130 s (wake). The 1,000-run burst passed once at 1.212 s request→start
+p95. At capacity 12 the 1,000-wake request→start reached 2.199 s p95 (max 3.487 s).
+The stop drill passed at 10, 100 and 1,000 runs. R4 remains open until both clocks reach
+p95 ≤ 2.0 s in three consecutive quiet-host runs of each scenario.
+See the [measured runbook](../../runbooks/fair-admission-2026-12-09.md).
 
 **Consequences.** One more poller per workflow queue. Deployments must run a worker build that
 polls the start queue before running an API whose workflows record the marker; a worker without
