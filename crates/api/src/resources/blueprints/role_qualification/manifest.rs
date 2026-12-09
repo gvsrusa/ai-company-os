@@ -459,14 +459,26 @@ mod tests {
     }
 
     #[test]
-    fn nothing_shipped_claims_qualification_without_evidence() {
+    fn shipped_evidence_matches_the_bound_role_revisions() {
         let c = shipped();
-        assert!(c.evidence.is_empty());
-        assert!(c.roles.roles.iter().all(|r| r.local.is_none()));
-        assert!(
-            c.operations
-                .iter()
-                .all(|o| o.status == OpStatus::NotQualified)
+        assert_eq!(c.evidence.len(), 2);
+        for e in &c.evidence {
+            let role = c.roles.roles.iter().find(|r| r.id == e.role).unwrap();
+            assert_eq!(role.revision(&c.roles.source).as_ref(), Some(&e.revision));
+        }
+        let qualified: HashSet<_> = c
+            .operations
+            .iter()
+            .filter(|o| o.status == OpStatus::Qualified)
+            .map(|o| o.id.as_str())
+            .collect();
+        assert_eq!(
+            qualified,
+            HashSet::from([
+                "providers:model.qualified-route",
+                "tools:governed-task",
+                "tools:pinned-file-plan"
+            ])
         );
     }
 

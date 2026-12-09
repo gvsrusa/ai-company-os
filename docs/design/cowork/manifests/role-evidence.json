@@ -1,7 +1,52 @@
 {
   "index": "cowork-role-evidence",
   "version": 1,
-  "recordedAt": "2026-12-08",
-  "note": "No role workload has been exercised. Each entry must name the role revision it qualifies.",
-  "entries": []
+  "recordedAt": "2026-12-09",
+  "note": "Two canonical roles (cowork and planning-with-files) passed their real-runtime qualification workloads on ollama:qwen3:4b.",
+  "entries": [
+    {
+      "id": "cowork-2026-12-09",
+      "role": "cowork",
+      "revision": "sha256:3ba9fec268001df2f15cc9c94a0163465f82ee6fe488132038c48c19b81a6d4f",
+      "outcome": "passed",
+      "recordedAt": "2026-12-09",
+      "owner": "gvsrusa",
+      "environment": "local macOS host, aicos-api, aicos-workflow-worker, aicos-private-worker, ollama:qwen3:4b",
+      "outputDigest": "sha256:73475cb40a568e8da8a045ced110137e159f890ac4da883b6b17dc651b3a8049",
+      "reader": {
+        "name": "Independent task reviewer (named_reviewer)",
+        "version": "aicos-api dev + ollama:qwen3:4b",
+        "outcome": "passed",
+        "observed": "Checked \"Reply with only the combined unit count as a numeral.\" against recorded output sha256:73475cb40a568e8da8a045ced110137e159f890ac4da883b6b17dc651b3a8049."
+      },
+      "references": {
+        "taskId": "3aab68f3-cac2-4919-b8d9-ed5bd998b4bc",
+        "runId": "67b64f4e-dabd-4652-9063-71346df3d744",
+        "productionJobId": null,
+        "readerReceiptId": null
+      }
+    },
+    {
+      "id": "planning-with-files-2026-12-09",
+      "role": "planning-with-files",
+      "revision": "sha256:209304d99942f58c546322c749bdb3d981196e208a447523d40cfe5c4829ade1",
+      "outcome": "passed",
+      "recordedAt": "2026-12-09",
+      "owner": "gvsrusa",
+      "environment": "local macOS host, aicos-api, aicos-workflow-worker, aicos-private-worker, ollama:qwen3:4b",
+      "outputDigest": "sha256:210c1d0b1f05b449ba5ea318b3e5fd9c6105e4ee84f362b8d90921c7395c2db1",
+      "reader": {
+        "name": "Independent task reviewer (named_reviewer)",
+        "version": "aicos-api dev + ollama:qwen3:4b",
+        "outcome": "passed",
+        "observed": "Checked \"Name the next milestone identifier and its inventory action.\" against recorded output sha256:210c1d0b1f05b449ba5ea318b3e5fd9c6105e4ee84f362b8d90921c7395c2db1."
+      },
+      "references": {
+        "taskId": "93db5ec9-977e-4f50-8373-432bf94b3bdd",
+        "runId": "50867a6b-c903-42e5-a519-2c95070971b1",
+        "productionJobId": null,
+        "readerReceiptId": null
+      }
+    }
+  ]
 }

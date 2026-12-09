@@ -27,7 +27,7 @@ import {
 
 /**
  * Cowork 23f — qualify role revisions and publish an accurate gallery count (ADR-0218 addendum).
- * The shipped catalog reconciles all 21 canonical roles and qualifies none. A fixture catalog
+ * The shipped catalog reconciles all 21 canonical roles and qualifies two. A fixture catalog
  * (test-only `AICOS_ROLE_MANIFEST_DIR`) binds roles to real captured blueprint revisions and
  * records evidence, so qualification, installability and the count are exercised against real
  * PostgreSQL (RLS), the real role-hire preview and writer, real skill installations and real
@@ -251,7 +251,7 @@ afterAll(async () => {
 });
 
 describe('Cowork 23f role qualification', () => {
-  it('reconciles all 21 canonical roles against the pinned source and qualifies none', async () => {
+  it('reconciles all 21 canonical roles against the pinned source and qualifies Cowork and Planning with Files', async () => {
     const files = shipped();
     const l = await list(alice, p.company);
     expect(l.manifest.source).toMatchObject({
@@ -269,16 +269,28 @@ describe('Cowork 23f role qualification', () => {
     expect(l.items).toHaveLength(21);
     expect(new Set(l.items.map((r) => r.id)).size).toBe(21);
     expect(l.items.map((r) => r.id).sort()).toEqual(files.roles.roles.map((r) => r.id).sort());
-    expect(l.totals).toEqual({ roles: 21, qualified: 0, available: 0 });
+    expect(l.totals).toEqual({ roles: 21, qualified: 2, available: 0 });
     agrees(l);
     for (const r of l.items) {
-      expect(r.revision).toBeNull();
-      expect(r.qualification.blockers[0]!.code).toBe('no_local_template');
-      expect(codes(r.qualification.blockers)).toContain('operation_not_qualified');
       expect(r.destination.state).toBe('notInstallable');
       expect(r.canHire).toBe(false);
       expect(r.operations.length).toBeGreaterThan(0);
-      expect(r.operations.every((o) => o.status === 'notQualified' && o.blocker)).toBe(true);
+      if (r.id === 'cowork' || r.id === 'planning-with-files') {
+        const evidence = files.evidence.entries.find((e) => e.role === r.id)!;
+        expect(r.revision).toBe(evidence.revision);
+        expect(r.qualification.state).toBe('qualified');
+        expect(r.qualification.evidence).toMatchObject({
+          id: evidence.id,
+          outcome: 'passed',
+          outputDigest: evidence.outputDigest,
+          reader: { outcome: 'passed' },
+        });
+        expect(r.operations.every((o) => o.status === 'qualified')).toBe(true);
+      } else {
+        expect(r.revision).toBeNull();
+        expect(r.qualification.state).toBe('notQualified');
+        expect(codes(r.qualification.blockers)).toContain('no_local_template');
+      }
     }
     // The advanced-playback and 3D entries stay open with their precise reason.
     expect(

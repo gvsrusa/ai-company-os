@@ -73,6 +73,21 @@ test('an owner reviews provider qualification per operation', async ({ page }) =
   await expect(page.getByText('Not supported')).toHaveCount(2);
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 
+  await page.setViewportSize({ width: 375, height: 812 });
+  const records = page.getByRole('region', { name: 'Qualification records' });
+  await records.focus();
+  await expect(records).toBeFocused();
+  expect(await records.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+  const initialScrollLeft = await records.evaluate((el) => el.scrollLeft);
+  await page.keyboard.press('ArrowRight');
+  await expect
+    .poll(() => records.evaluate((el) => el.scrollLeft))
+    .toBeGreaterThan(initialScrollLeft);
+  expect(
+    (await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze()).violations,
+  ).toEqual([]);
+  await page.setViewportSize({ width: 1280, height: 720 });
+
   await page.goto(`${providers}/wechat`);
   await expect(page.getByText(/Personal WeChat has no permitted integration/)).toBeVisible();
   await expect(page.getByRole('button', { name: /Create account|Save references/ })).toHaveCount(0);

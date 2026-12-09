@@ -306,14 +306,28 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_catalog_qualifies_nothing() {
-        let c = parse(ROLES, TF, PH, EV).unwrap();
+    fn the_shipped_catalog_qualifies_cowork_and_planning_with_files() {
+        let c = parse(ROLES, TF, PH, EV).expect("the shipped catalog parses");
+        assert_eq!(c.roles.roles.len(), 21);
+        let mut qualified = Vec::new();
         for r in &c.roles.roles {
             let q = qualify(&c, r);
-            assert!(!q.qualified, "{}", r.id);
-            assert_eq!(q.blockers[0].code, "no_local_template");
-            assert!(codes(&q.blockers).contains(&"operation_not_qualified"));
+            if q.qualified {
+                qualified.push(r.id.as_str());
+                assert_eq!(q.evidence.unwrap().outcome, Outcome::Passed);
+            } else {
+                let blockers = codes(&q.blockers);
+                assert!(blockers.contains(&"no_local_template"), "{}", r.id);
+                assert_eq!(
+                    blockers.contains(&"operation_not_qualified"),
+                    r.id != "human-3-coach",
+                    "{}",
+                    r.id
+                );
+            }
         }
+        qualified.sort_unstable();
+        assert_eq!(qualified, ["cowork", "planning-with-files"]);
     }
 
     #[test]

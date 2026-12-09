@@ -1,9 +1,9 @@
 # Cowork UX and accessibility audit
 
-| Gate                             | Decision                     | Basis                                                                                                                                                      |
-| -------------------------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| G4 · Code and browser/axe checks | **PASS**                     | 0 Critical, 0 open High. Both High findings affecting session turns are closed. The mobile Slack table still has a keyboard-access finding, tracked below. |
-| G3 · Founder Visual Approval     | **PENDING FOUNDER APPROVAL** | Post-fix screenshots and interaction results are available for founder review. Only the founder can sign off.                                              |
+| Gate                             | Decision                     | Basis                                                                                                                                                                                                              |
+| -------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| G4 · Code and browser/axe checks | **PASS**                     | 0 Critical, 0 open High. Both High findings affecting session turns are closed. At 375 px, the fixed Slack table passed the WCAG 2 A/AA axe scan with zero violations and scrolled horizontally with `ArrowRight`. |
+| G3 · Founder Visual Approval     | **PENDING FOUNDER APPROVAL** | Post-fix screenshots and interaction results are available for founder review. Only the founder can sign off.                                                                                                      |
 
 The static review assessed Cowork and related tenant screens on `feat/cowork` at `1e598d06` against the [design system](../DESIGN_SYSTEM.md) and [quality gates](../QUALITY_GATES.md#L24). The decisions above also incorporate the saved browser results and the supplied post-fix verification run.
 
@@ -11,16 +11,16 @@ The static review assessed Cowork and related tenant screens on `feat/cowork` at
 
 The completed Playwright run captured all 22 routes at 375, 768 and 1440 CSS px (66 screenshots). Six more captures used a 720 × 450 CSS px viewport for 200% desktop reflow, covering Inbox, Team, session detail, agent gallery, channels and notification preferences. All 72 returned HTTP 200 with zero recorded errors. Compare the Inbox across [375 px](implemented-shots/cowork-inbox-375.png), [768 px](implemented-shots/cowork-inbox-768.png), [1440 px](implemented-shots/cowork-inbox-1440.png) and [200% reflow](implemented-shots/cowork-inbox-200pct.png).
 
-| Check                 | Result recorded at 375 and 1440 px                                                                                                                              |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| WCAG 2 A/AA axe scans | 43 of 44 scans returned zero violations. One violation affected one element.                                                                                    |
-| Page width            | 44 of 44 measured pages fit the viewport without horizontal overflow.                                                                                           |
-| Headings              | All 44 passed heading order. 42 had a single H1. Feedback had two at both widths, “Report a problem” and “New report”. Use a subsection heading for the latter. |
-| Keyboard Tab focus    | 44 of 44 checks passed (100%). Every one of the 1,025 recorded stops had visible focus. The test sampled forward Tab navigation.                                |
+| Check                 | Result recorded at 375 and 1440 px                                                                                                                                                                    |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| WCAG 2 A/AA axe scans | On `27aebb66`, 43 of 44 scans returned zero violations. After the fix, Slack at 375 × 812 px returned zero violations and its “Qualification records” region scrolled horizontally with `ArrowRight`. |
+| Page width            | 44 of 44 measured pages fit the viewport without horizontal overflow.                                                                                                                                 |
+| Headings              | All 44 passed heading order. 42 had a single H1. Feedback had two at both widths, “Report a problem” and “New report”. Use a subsection heading for the latter.                                       |
+| Keyboard Tab focus    | 44 of 44 checks passed (100%). Every one of the 1,025 recorded stops had visible focus. The test sampled forward Tab navigation.                                                                      |
 
-**Open browser finding · Slack adapter qualification table.** At 375 px, axe flagged `scrollable-region-focusable` (impact **serious**) on the table’s horizontal scroll container. A keyboard user can tab past the table without being able to scroll to its evidence column. Give the scroll region a keyboard focus stop, an accessible name and visible focus, then verify horizontal keyboard scrolling at 375 px and rerun axe. This is a Medium project finding because it affects access to part of a supporting table. The supplied zero-violation summary conflicts with the saved scan. The 768 px and zoom entries contain screenshots without separate axe, structure or Tab results. [Saved audit data](implemented-shots/audit-data.json) · [page.tsx:206](../../../apps/web/src/app/t/%5BtenantId%5D/c/%5BcompanyId%5D/integrations/channels/adapters/%5Bprovider%5D/page.tsx#L206) · [channel-adapter-slack-375.png](implemented-shots/channel-adapter-slack-375.png)
+The 768 px and zoom entries contain screenshots without separate axe, structure or Tab results. [Saved audit data](implemented-shots/audit-data.json)
 
-## Five verified fixes
+## Six verified fixes
 
 The supplied post-fix run passed 11/11 Turbo build tasks, the unit tests and 15/15 Playwright tests. Coverage included `cowork-command-decisions`, `cowork-session-turns`, `cowork-session-draft-queue`, `cowork-feedback`, `cowork-oneshot-routines`, `cowork-appearance`, `cowork-typography`, `a11y-keyboard` and the 22-route capture.
 
@@ -29,6 +29,7 @@ The supplied post-fix run passed 11/11 Turbo build tasks, the unit tests and 15/
 3. **Feedback hydration.** The empty reports list no longer nests a paragraph inside the list pane’s empty text. React hydration error #418 was absent at all three widths. [page.tsx:151](../../../apps/web/src/app/t/%5BtenantId%5D/c/%5BcompanyId%5D/feedback/page.tsx#L151) · [feedback-375.png](implemented-shots/feedback-375.png) · [feedback-768.png](implemented-shots/feedback-768.png)
 4. **Routine time field focus.** A 2 px `:focus-within` outline keeps the date/time field visibly focused while tabbing through its native segments. The saved Tab records mark `#routine-local` visibly focused at both audited widths. [globals.css:1824](../../../apps/web/src/app/globals.css#L1824)
 5. **Desktop sidebar toggle clearance.** Pages without breadcrumbs or a canvas map now reserve space for the sidebar toggle via `.main:not(:has(.crumbs, .cmap))`. Post-fix visual inspection confirmed clearance at 1440 px. [globals.css:1919](../../../apps/web/src/app/globals.css#L1919) · [routines-1440.png](implemented-shots/routines-1440.png) · [appearance-1440.png](implemented-shots/appearance-1440.png) · [typography-1440.png](implemented-shots/typography-1440.png) · [feedback-1440.png](implemented-shots/feedback-1440.png)
+6. **Slack adapter qualification table (Medium, resolved).** The Slack follow-up covered 375, 1280 and 1440 px. At 375 × 812 px, `cowork-channel-adapters.spec.ts` recorded zero WCAG 2 A/AA axe violations and verified that pressing `ArrowRight` on the focused “Qualification records” region scrolled the table horizontally. The other 43 scans in the coverage table come from the prior run on `27aebb66`. [page.tsx:206](../../../apps/web/src/app/t/%5BtenantId%5D/c/%5BcompanyId%5D/integrations/channels/adapters/%5Bprovider%5D/page.tsx#L206) · [cowork-channel-adapters.spec.ts:76–86](../../../tests/e2e/cowork-channel-adapters.spec.ts#L76-L86)
 
 ## Open Medium findings from the static audit
 

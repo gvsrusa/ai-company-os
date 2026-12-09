@@ -5,11 +5,8 @@ import { OIDC } from '../support/env.js';
 import { apiOrigin, atApp } from './origins.js';
 
 /**
- * Cowork 23f browser journey: the role gallery publishes the canonical-role count from the
- * qualification projection. With the shipped catalog nothing is qualified, so the gallery says
- * "0 of 21 available", lists every canonical role as not qualified with its precise blocker, and a
- * role's record shows its workload, its open operations and that no revision is pinned. Records
- * are created through the real API with a real Keycloak token.
+ * Cowork 23f browser journey: the gallery shows two qualified roles in a company without their
+ * templates. The 3D Morph PPT record explains its outstanding qualification blockers.
  */
 const run = Date.now().toString(36);
 
@@ -56,14 +53,24 @@ test('Cowork role gallery: honest canonical-role count and blocked reasons', asy
   await page.goto(`/t/${tenant}/c/${acme}/agents/gallery`);
   await expect(page.getByRole('heading', { level: 1, name: 'Role gallery' })).toBeVisible();
   const catalog = page.getByRole('region', { name: /Canonical roles/ });
-  await expect(catalog.getByText('0 of 21 available in Acme.')).toBeVisible();
+  await expect(catalog.getByText('0 of 21 available in Acme.', { exact: true })).toBeVisible();
   await expect(
-    catalog.getByText(/None of the 21 canonical roles has passed its workload/),
+    catalog.getByText(
+      '2 of 21 canonical roles passed their workload; 0 can be installed here now.',
+    ),
   ).toBeVisible();
   // Every canonical role is listed, none is offered as ready.
   await expect(catalog.getByRole('link', { name: 'Excel Creator' })).toBeVisible();
   await expect(catalog.getByRole('link', { name: 'AionUi Butler' })).toBeVisible();
-  await expect(catalog.getByText('Not qualified', { exact: true })).toHaveCount(21);
+  await expect(catalog.getByText('Not qualified', { exact: true })).toHaveCount(19);
+  const qualifiedStatus = 'Qualified, can’t install here';
+  await expect(catalog.getByText(qualifiedStatus, { exact: true })).toHaveCount(2);
+  for (const name of ['Cowork', 'Planning with Files']) {
+    const row = catalog
+      .getByRole('listitem')
+      .filter({ has: page.getByRole('link', { name, exact: true }) });
+    await expect(row.getByText(qualifiedStatus, { exact: true })).toBeVisible();
+  }
   await expect(catalog.getByText(/Available here/)).toHaveCount(0);
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 

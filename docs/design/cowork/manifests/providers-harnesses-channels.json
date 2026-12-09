@@ -1,15 +1,28 @@
 {
   "manifest": "cowork-providers-harnesses-channels",
   "version": 1,
-  "recordedAt": "2026-12-08",
+  "recordedAt": "2026-12-09",
   "entries": [
     {
       "id": "providers:model.qualified-route",
       "label": "A model route qualified with a real call, denial and settlement",
       "ownerSlice": "08",
-      "status": "notQualified",
-      "blocker": "No model route has qualification evidence recorded for a role workload.",
-      "evidence": null
+      "status": "qualified",
+      "blocker": null,
+      "evidence": {
+        "route": "ollama:qwen3:4b",
+        "callRunIds": [
+          "67b64f4e-dabd-4652-9063-71346df3d744",
+          "50867a6b-c903-42e5-a519-2c95070971b1"
+        ],
+        "denial": {
+          "route": "ollama:unlisted",
+          "status": 409,
+          "runsStarted": 0
+        },
+        "leakedSlots": 0,
+        "adapter": "ollama-chat@1"
+      }
     },
     {
       "id": "providers:gateway.openclaw-execution",

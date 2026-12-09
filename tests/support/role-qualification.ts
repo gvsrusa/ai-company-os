@@ -6,8 +6,7 @@ import { join } from 'node:path';
 /**
  * Cowork 23f fixtures: the shipped role catalog (`docs/design/cowork/manifests/`) with some roles
  * bound to local templates, operations qualified and evidence recorded, written to a temporary
- * directory the API reads through `AICOS_ROLE_MANIFEST_DIR` (honoured in test only). The shipped
- * files themselves claim nothing.
+ * directory the API reads through `AICOS_ROLE_MANIFEST_DIR` (honoured in test only).
  */
 const DIR = new URL('../../docs/design/cowork/manifests/', import.meta.url);
 type Json = Record<string, unknown>;
@@ -86,25 +85,37 @@ export function writeCatalog(opts: {
   const bind = opts.bind ?? {};
   for (const r of c.roles.roles) {
     const b = bind[r.id];
-    if (b)
-      r.local = {
-        roleKey: b.roleKey,
-        rulesDigest: sha(b.rules),
-        skills: (b.skills ?? []).map((s) => ({ key: s.key, digest: s.digest })),
-      };
+    r.local = b
+      ? {
+          roleKey: b.roleKey,
+          rulesDigest: sha(b.rules),
+          skills: (b.skills ?? []).map((s) => ({ key: s.key, digest: s.digest })),
+        }
+      : null;
   }
   const ops = (m: Json & { entries: Json[] }) => ({
     ...m,
-    entries: m.entries.map((e) =>
-      opts.qualifyOperations && !(opts.unqualified ?? []).includes(e.id as string)
-        ? {
-            ...e,
-            status: 'qualified',
-            blocker: null,
-            evidence: { fixture: 'cowork-role-qualification' },
-          }
-        : e,
-    ),
+    entries: m.entries.map((e) => {
+      if (opts.qualifyOperations && !(opts.unqualified ?? []).includes(e.id as string)) {
+        return {
+          ...e,
+          status: 'qualified',
+          blocker: null,
+          evidence: { fixture: 'cowork-role-qualification' },
+        };
+      }
+      if (e.status === 'qualified') {
+        return {
+          id: e.id,
+          label: e.label,
+          ownerSlice: e.ownerSlice,
+          status: 'notQualified',
+          blocker: e.blocker ?? 'Fixture operation is not qualified.',
+          evidence: null,
+        };
+      }
+      return e;
+    }),
   });
   const evidence = {
     ...c.evidence,

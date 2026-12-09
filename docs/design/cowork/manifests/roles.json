@@ -1,7 +1,7 @@
 {
   "manifest": "cowork-roles",
   "version": 1,
-  "recordedAt": "2026-12-08",
+  "recordedAt": "2026-12-09",
   "owner": "Cowork 23f",
   "baseline": {
     "product": "AionUi",
@@ -469,7 +469,11 @@
         "skills": [],
         "agentRef": "aionrs"
       },
-      "local": null,
+      "local": {
+        "roleKey": "agent:planning-with-files",
+        "rulesDigest": "sha256:18d7e7bc01660148d98e3a088f5894c2d1e65b422e5578510e91c428c617a5d2",
+        "skills": []
+      },
       "workload": {
         "id": "files.plan-resume",
         "task": "Resume a plan against pinned file revisions.",
@@ -496,7 +500,11 @@
         "skills": ["skill-creator", "officecli-pptx", "officecli-docx", "pdf", "officecli-xlsx"],
         "agentRef": "aionrs"
       },
-      "local": null,
+      "local": {
+        "roleKey": "agent:cowork",
+        "rulesDigest": "sha256:1288c039109a746d449d417e002d77aed693f0f36cd571221bcea8b84411ef77",
+        "skills": []
+      },
       "workload": {
         "id": "governed-task.complete",
         "task": "Complete a governed company task end to end.",

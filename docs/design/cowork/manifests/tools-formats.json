@@ -1,7 +1,7 @@
 {
   "manifest": "cowork-tools-formats",
   "version": 1,
-  "recordedAt": "2026-12-08",
+  "recordedAt": "2026-12-09",
   "entries": [
     {
       "id": "formats:xlsx.edit-reopen",
@@ -95,17 +95,35 @@
       "id": "tools:governed-task",
       "label": "Complete a governed task with evidence and an independent decision",
       "ownerSlice": "02-04",
-      "status": "notQualified",
-      "blocker": "No workload evidence is recorded for this operation (owner slice 02-04).",
-      "evidence": null
+      "status": "qualified",
+      "blocker": null,
+      "evidence": {
+        "taskId": "3aab68f3-cac2-4919-b8d9-ed5bd998b4bc",
+        "transitionId": "a47e1012-4c25-472f-b3c1-a25380a528aa",
+        "runId": "67b64f4e-dabd-4652-9063-71346df3d744",
+        "outputDigest": "sha256:73475cb40a568e8da8a045ced110137e159f890ac4da883b6b17dc651b3a8049"
+      }
     },
     {
       "id": "tools:pinned-file-plan",
       "label": "Plan against pinned file revisions and refuse a changed file",
       "ownerSlice": "09",
-      "status": "notQualified",
-      "blocker": "No workload evidence is recorded for this operation (owner slice 09).",
-      "evidence": null
+      "status": "qualified",
+      "blocker": null,
+      "evidence": {
+        "taskId": "93db5ec9-977e-4f50-8373-432bf94b3bdd",
+        "pinId": "35ba999e-0c86-4d16-8b42-5bb24a862e8e",
+        "runId": "50867a6b-c903-42e5-a519-2c95070971b1",
+        "transitionId": "3288e3f5-eb73-48ed-b8ca-0aeea9421eb1",
+        "outputDigest": "sha256:210c1d0b1f05b449ba5ea318b3e5fd9c6105e4ee84f362b8d90921c7395c2db1",
+        "pinDigest": "sha256:1ae491cecd1fcb7c4f09ed20a2c725525f4ce437d5ac0efe84d1141dd9bb64f0",
+        "pinnedReadId": "4413fa5a-35f7-4830-865b-67a78046bd2e",
+        "changedFileRefusal": {
+          "id": "e1da7035-c0d3-4979-963e-65f72981dc29",
+          "disposition": "changed",
+          "reason": "The file changed after it was listed; list the folder again."
+        }
+      }
     },
     {
       "id": "tools:accessibility-check",
