@@ -3,7 +3,7 @@
 [extend]
 useDefault = true
 
-[allowlist]
+[[allowlists]]
 description = "Local development and test credentials, labelled dev-only/test-only"
 # Exact test-fixture literals (not credentials): an idempotency key and a fake webhook secret used
 # by integration tests, and the DEV-ONLY secret store master key in .env.example (the base64 of
@@ -11,3 +11,41 @@ description = "Local development and test credentials, labelled dev-only/test-on
 # everything else.
 regexes = ['''dev-only-[A-Za-z0-9!-]+''', '''test-only-[A-Za-z0-9-]+''', '''publish-acme-1\.0\.0''', '''whsec-test-0123456789abcdef''', '''ZGV2LW9ubHktc2VjcmV0LXN0b3JlLWtleS0wMTIzNDU=''']
 paths = ['''pnpm-lock\.yaml''', '''docs/design/m1-screens/.*\.png''']
+
+[[allowlists]]
+description = "Audited deleted test-results-r23..r30/*.log commits on origin/main (only synthetic Temporal taskToken log lines)"
+condition = "AND"
+commits = [
+  "12b3191f908147bfed5899c249b3d669b469f523",
+  "2fe5dddc8169591df5939427d88fd0c95bfaa367",
+  "4ab755675ebb4ea9708c9108f27b501b94417241",
+  "55dc61daf75e823680116147444b3393596ae321",
+  "56abbdbdf293e0539e18177496faeaa13dfcf2dd",
+  "5ccbd2b4267c2032e2be007828b4003409f9a4b3",
+  "81e57947257e692c611ada6264c6902804a5a90a",
+  "b904e70bf9bebe782e005f3052ab95d017ad32ee",
+]
+paths = ['''^test-results-r(2[3-9]|30)/.*\.log$''']
+regexTarget = "match"
+regexes = ["taskToken: '[A-Za-z0-9+/=]+'"]
+
+[[allowlists]]
+description = "Audited synthetic test fixtures in 5 pre-HEAD commits already refactored or removed from HEAD"
+condition = "AND"
+commits = [
+  "7bbc474869c8bf541734201f12df8c3249af7087",
+  "31f94f979af72dd5d922a96e1721af9ea1f33893",
+  "136303b6514e105bfa1c13909aab62969ae0419d",
+  "d1882402accb57ee80b9474bc5d23713a8353e8c",
+  "c38b67f6b1ba467ae77ef44d2bf97b01f9764b42",
+]
+paths = [
+  '''^tests/support/channel-adapters\.ts$''',
+  '''^tests/support/feedback\.ts$''',
+  '''^crates/api/src/resources/feedback/redact\.rs$''',
+  '''^crates/api/src/resources/feedback/reports\.rs$''',
+  '''^tests/integration/cowork-feedback\.api\.test\.ts$''',
+  '''^packages/contracts/src/model-key-groups\.test\.ts$''',
+  '''^tests/security/cowork-file-batch\.api\.test\.ts$''',
+  '''^apps/api/src/notifications/web-push\.test\.ts$''',
+]
