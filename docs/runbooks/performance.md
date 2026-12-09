@@ -6,6 +6,42 @@ the documented local load, excluding model calls. Documented, not gated; the scr
 non-zero when any call fails. The same latencies are visible per route template in production
 through `http_request_duration_seconds` (docs/runbooks/slo.md).
 
+## 2026-12-09 — Cowork batch 7 (debug API build)
+
+The API ran from the debug binary `target/debug/aicos-api` on macOS arm64 with 14 CPUs,
+Node 24.21.0 and local Docker PostgreSQL. At concurrency 10, the smoke test made 200
+requests per endpoint. All 5,200 requests completed with 0 failures. The highest p95
+was 83.7 ms on `GET /v1/me`, well below the 500 ms target.
+
+| Endpoint                                  | p50     | p95     | max      |
+| ----------------------------------------- | ------- | ------- | -------- |
+| GET /v1/me                                | 60.3 ms | 83.7 ms | 101.5 ms |
+| GET /v1/tenants/:id/companies             | 6.8 ms  | 10.7 ms | 11.4 ms  |
+| GET /v1/companies/:id                     | 7.2 ms  | 9.8 ms  | 10.7 ms  |
+| POST /v1/companies/:id/projects           | 28.2 ms | 41.5 ms | 63.9 ms  |
+| POST /v1/projects/:id/tasks               | 9.5 ms  | 20.8 ms | 21.8 ms  |
+| POST /v1/projects/:id/requirements        | 22.6 ms | 31.4 ms | 45.0 ms  |
+| GET /v1/companies/:id/projects            | 9.0 ms  | 13.9 ms | 18.5 ms  |
+| GET /v1/projects/:id/tasks                | 11.6 ms | 17.1 ms | 18.3 ms  |
+| GET /v1/projects/:id/requirements         | 33.5 ms | 45.6 ms | 47.6 ms  |
+| GET /v1/projects/:id/dashboard            | 12.6 ms | 28.3 ms | 29.0 ms  |
+| GET /v1/projects/:id/timeline             | 8.1 ms  | 19.4 ms | 20.0 ms  |
+| GET /v1/projects/:id/capability-queue     | 7.0 ms  | 8.9 ms  | 10.0 ms  |
+| GET /v1/companies/:id/objectives          | 7.3 ms  | 10.1 ms | 10.7 ms  |
+| GET /v1/companies/:id/agents              | 7.3 ms  | 9.5 ms  | 11.7 ms  |
+| GET /v1/companies/:id/approval-policies   | 7.5 ms  | 10.8 ms | 11.4 ms  |
+| GET /v1/companies/:id/approval-requests   | 7.9 ms  | 13.1 ms | 13.6 ms  |
+| GET /v1/companies/:id/signals             | 7.5 ms  | 12.5 ms | 13.0 ms  |
+| GET /v1/companies/:id/service-ownership   | 6.8 ms  | 12.2 ms | 12.6 ms  |
+| GET /v1/companies/:id/policy-attestations | 7.3 ms  | 11.1 ms | 11.9 ms  |
+| GET /v1/companies/:id/drift-findings      | 7.5 ms  | 10.2 ms | 11.4 ms  |
+| GET /v1/companies/:id/design-systems      | 7.3 ms  | 9.4 ms  | 11.1 ms  |
+| GET /v1/companies/:id/knowledge/search    | 7.7 ms  | 16.4 ms | 16.9 ms  |
+| GET /v1/tenants/:id/approvals             | 7.5 ms  | 17.5 ms | 18.0 ms  |
+| GET /v1/tenants/:id/audit-events          | 12.1 ms | 15.7 ms | 17.0 ms  |
+| GET /v1/tenants/:id/operations            | 8.3 ms  | 18.4 ms | 19.1 ms  |
+| GET /v1/blueprints                        | 6.9 ms  | 9.9 ms  | 11.4 ms  |
+
 ## 2026-11-17 — after the PRD-completion tasks (1–15)
 
 Environment: macOS arm64 (Apple M4 Max, 14 CPU), Node 24.21, API from the production build
