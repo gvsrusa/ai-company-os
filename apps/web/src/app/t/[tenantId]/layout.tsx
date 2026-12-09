@@ -8,6 +8,7 @@ import { ListKeys, TabBar } from '@/components/panes-client';
 import { api } from '@/server/api';
 import { loadTenant, must, sessionName } from '@/server/data';
 import { AppearanceInitializer } from '@/components/appearance-initializer';
+import { appearanceBootScript } from '@/components/appearance';
 import { appearancePersonKey } from '@/server/appearance';
 
 /** Signed-in shell: sidebar + content. No top bar. */
@@ -28,8 +29,12 @@ export default async function TenantLayout({
     appearancePersonKey(),
   ]);
   const collapsed = (await cookies()).get('aicos_rail')?.value === 'collapsed';
+  const bootScript = appearanceBootScript(personKey);
   return (
     <RailProvider>
+      {bootScript && (
+        <script id="aicos-appearance-boot" dangerouslySetInnerHTML={{ __html: bootScript }} />
+      )}
       <AppearanceInitializer personKey={personKey} />
       <div className="workbench" data-rail-collapsed={collapsed || undefined}>
         {/* The rail is the shell's banner: organization identity, navigation and the signed-in

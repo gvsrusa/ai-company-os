@@ -2,6 +2,10 @@ import {
   AppearanceChoices,
   APPEARANCE_SCHEMA_VERSION,
   APPEARANCE_SCHEMA_VERSION_V1,
+  APPEARANCE_ZOOMS,
+  APP_TEXT_SIZES,
+  CHAT_TEXT_SIZES,
+  MONO_TEXT_SIZES,
   DEFAULT_APPEARANCE,
   DeviceAppearancePreferenceV1,
   DeviceAppearancePreferenceV2,
@@ -60,6 +64,48 @@ export const preferenceKey = (personKey: string) => keyFor(APPEARANCE_SCHEMA_VER
 /** Where slice 24 kept this person's version 1 record. */
 export const legacyPreferenceKey = (personKey: string) =>
   keyFor(APPEARANCE_SCHEMA_VERSION_V1, personKey);
+
+const choiceAttributes = {
+  mode: MODE_ATTR,
+  density: DENSITY_ATTR,
+  zoom: ZOOM_ATTR,
+  appText: TEXT_ATTR,
+  chatText: CHAT_ATTR,
+  monoText: MONO_ATTR,
+} as const;
+
+/** Synchronous, read-only counterpart to the initializer, for the first tenant paint. */
+export function appearanceBootScript(personKey: string): string {
+  if (!PERSON_KEY.test(personKey)) return '';
+  const allowed = {
+    mode: AppearanceChoices.shape.mode.options,
+    density: AppearanceChoices.shape.density.options,
+    rail: AppearanceChoices.shape.rail.options,
+    zoom: APPEARANCE_ZOOMS,
+    appText: APP_TEXT_SIZES,
+    chatText: CHAT_TEXT_SIZES,
+    monoText: MONO_TEXT_SIZES,
+  } satisfies Record<keyof AppearanceChoices, readonly (string | number)[]>;
+  return `(()=>{try{
+    const root=document.documentElement;
+    for(const attr of ${JSON.stringify(ROOT_ATTRS)}) root.removeAttribute(attr);
+    let raw=localStorage.getItem(${JSON.stringify(preferenceKey(personKey))});
+    const legacy=raw===null;
+    if(legacy) raw=localStorage.getItem(${JSON.stringify(legacyPreferenceKey(personKey))});
+    if(raw===null || raw.length>${MAX_STORED}) return;
+    const record=JSON.parse(raw);
+    if(!record || Object.getPrototypeOf(record)!==Object.prototype) return;
+    const keys=legacy?${JSON.stringify(DeviceAppearancePreferenceV1.keyof().options)}:${JSON.stringify(DeviceAppearancePreferenceV2.keyof().options)};
+    if(Object.keys(record).length!==keys.length || !keys.every(k=>Object.hasOwn(record,k))) return;
+    if(record.schemaVersion!==(legacy?${APPEARANCE_SCHEMA_VERSION_V1}:${APPEARANCE_SCHEMA_VERSION})) return;
+    if(!Number.isSafeInteger(record.revision) || record.revision<1) return;
+    const allowed=${JSON.stringify(allowed)};
+    for(const key of keys) if(Object.hasOwn(allowed,key) && !allowed[key].includes(record[key])) return;
+    const defaults=${JSON.stringify(DEFAULT_APPEARANCE)};
+    for(const [key,attr] of Object.entries(${JSON.stringify(choiceAttributes)}))
+      if(Object.hasOwn(record,key) && record[key]!==defaults[key]) root.setAttribute(attr,String(record[key]));
+  }catch{}})();`;
+}
 
 export type ReadResult =
   /** Storage is blocked or throws: defaults apply and nothing can be kept. */
@@ -325,23 +371,13 @@ export function shouldApplyRail(
 }
 
 /** A non-default enumerated value as attribute text; null keeps the standard Panes value. */
-const unlessDefault = <K extends keyof AppearanceChoices>(choices: AppearanceChoices, k: K) =>
-  choices[k] === DEFAULT_APPEARANCE[k] ? null : String(choices[k]);
-
-/**
- * Attribute values for <html>; null removes the attribute (system mode, standard density and the
- * default zoom and sizes). Re-validated here, so nothing but an approved enum reaches the page.
- */
 export function rootAttributes(choices: AppearanceChoices): Record<string, string | null> {
   const c = AppearanceChoices.parse(choices);
-  return {
-    [MODE_ATTR]: c.mode === 'system' ? null : c.mode,
-    [DENSITY_ATTR]: c.density === 'compact' ? 'compact' : null,
-    [ZOOM_ATTR]: unlessDefault(c, 'zoom'),
-    [TEXT_ATTR]: unlessDefault(c, 'appText'),
-    [CHAT_ATTR]: unlessDefault(c, 'chatText'),
-    [MONO_ATTR]: unlessDefault(c, 'monoText'),
-  };
+  const attrs: Record<string, string | null> = {};
+  for (const key of Object.keys(choiceAttributes) as (keyof typeof choiceAttributes)[]) {
+    attrs[choiceAttributes[key]] = c[key] === DEFAULT_APPEARANCE[key] ? null : String(c[key]);
+  }
+  return attrs;
 }
 
 export function applyAppearance(root: RootLike, choices: AppearanceChoices): void {

@@ -1,4 +1,3 @@
-import Link from 'next/link';
 import type { Metadata } from 'next';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
@@ -23,7 +22,7 @@ export default async function SignedOut({
           'Your session has ended on this device.'}
       </p>
       <p>
-        <Link href="/auth/login">Sign in</Link>
+        <a href="/auth/login">Sign in</a>
       </p>
     </main>
   );

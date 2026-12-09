@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_APPEARANCE } from '@aicos/contracts';
 import {
@@ -24,6 +25,7 @@ import {
   shouldApplyRail,
   writeActive,
   type StorageLike,
+  appearanceBootScript,
 } from './appearance';
 import { appearanceKeyFor } from '../server/appearance-key';
 
@@ -67,6 +69,76 @@ const alice = appearanceKeyFor('11111111-1111-4111-8111-111111111111');
 const bob = appearanceKeyFor('22222222-2222-4222-8222-222222222222');
 const dark = { mode: 'dark', density: 'compact', rail: 'collapsed' } as const;
 const darkAll = { ...DEFAULT_APPEARANCE, ...dark };
+
+describe('pre-paint appearance', () => {
+  const legacy = JSON.stringify({ schemaVersion: 1, revision: 2, ...dark });
+  const current = { schemaVersion: 2, revision: 3, ...darkAll };
+
+  function boot(storage: StorageLike) {
+    const root = new FakeRoot();
+    for (const attr of ROOT_ATTRS) root.setAttribute(attr, 'stale');
+    runInNewContext(appearanceBootScript(alice), {
+      document: { documentElement: root },
+      localStorage: storage,
+    });
+    return Object.fromEntries(root.attrs);
+  }
+
+  it('applies all current choices ahead of the legacy record', () => {
+    const storage = new MemoryStorage();
+    storage.setItem(legacyPreferenceKey(alice), legacy);
+    const choices = {
+      ...darkAll,
+      mode: 'light',
+      zoom: 150,
+      appText: 16,
+      chatText: 18,
+      monoText: 13,
+    } as const;
+    storage.setItem(preferenceKey(alice), JSON.stringify({ ...current, ...choices }));
+    expect(boot(storage)).toEqual(rootAttributes(choices));
+    storage.setItem(preferenceKey(alice), JSON.stringify({ ...current, ...DEFAULT_APPEARANCE }));
+    expect(boot(storage)).toEqual({});
+  });
+
+  it('reads the legacy layout without migrating it', () => {
+    const storage = new MemoryStorage();
+    storage.setItem(legacyPreferenceKey(alice), legacy);
+    expect(boot(storage)).toEqual({ [MODE_ATTR]: 'dark', [DENSITY_ATTR]: 'compact' });
+    expect([...storage.map]).toEqual([[legacyPreferenceKey(alice), legacy]]);
+    storage.setItem(legacyPreferenceKey(alice), JSON.stringify(current));
+    expect(boot(storage)).toEqual({});
+  });
+
+  it.each([
+    ['oversized', ' '.repeat(512) + JSON.stringify(current)],
+    ['corrupt', '{'],
+    ['array', '[]'],
+    ['null', 'null'],
+    ['unknown key', JSON.stringify({ ...current, css: 'hidden' })],
+    ['wrong schema', legacy],
+    ['missing field', JSON.stringify({ ...current, rail: undefined })],
+    ['invalid rail', JSON.stringify({ ...current, rail: 'hidden' })],
+    ['unexpected size', JSON.stringify({ ...current, monoText: 42 })],
+    ['numeric string', JSON.stringify({ ...current, zoom: '100' })],
+    ['invalid revision', JSON.stringify({ ...current, revision: 0 })],
+  ])('clears stale attributes on %s without changing storage or using v1', (_, raw) => {
+    const storage = new MemoryStorage();
+    storage.setItem(preferenceKey(alice), raw);
+    storage.setItem(legacyPreferenceKey(alice), legacy);
+    const before = [...storage.map];
+    expect(boot(storage)).toEqual({});
+    expect([...storage.map]).toEqual(before);
+  });
+
+  it('clears stale attributes when storage throws', () => {
+    expect(boot(broken)).toEqual({});
+  });
+
+  it('emits nothing for an unsafe person key', () => {
+    expect(appearanceBootScript(alice + '</script>')).toBe('');
+  });
+});
 
 describe('person key', () => {
   it('is opaque, stable and distinct per subject', () => {

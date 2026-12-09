@@ -1,4 +1,4 @@
-import { expect, test, type Browser, type Page } from '@playwright/test';
+import { expect, test, type Browser, type ConsoleMessage, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { OIDC } from '../support/env.js';
 import { apiOrigin as API, appOrigin, atApp } from './origins.js';
@@ -178,10 +178,23 @@ test('save, reload, reset and undo on the keyboard, with no server write', async
   });
 
   // Survives reload for the same person.
+  const hydrationMessages: string[] = [];
+  const checkHydration = (message: string) => {
+    if (/hydrat|did not match|server.rendered|react error #(418|423|425)/i.test(message)) {
+      hydrationMessages.push(message);
+    }
+  };
+  page.on('console', (message) => checkHydration(message.text()));
+  page.on('pageerror', (error) => checkHydration(error.message));
   await page.reload();
+  const contrast = await new AxeBuilder({ page }).withRules(['color-contrast']).analyze();
+  expect(
+    contrast.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical'),
+  ).toEqual([]);
   await expect(page.getByRole('radio', { name: /^Dark/ })).toBeChecked();
   await expect(page.getByRole('radio', { name: /^Compact/ })).toBeChecked();
   expect(await htmlAttr(page, 'data-appearance-mode')).toBe('dark');
+  expect(hydrationMessages).toEqual([]);
 
   // Reset goes back to the defaults on this device and offers Undo.
   await page.getByRole('button', { name: 'Reset to defaults' }).click();
@@ -292,8 +305,17 @@ test('legible at 375/768/1440, 200% zoom, forced colours and a coarse pointer', 
 });
 
 async function signOut(page: Page) {
+  const errors: string[] = [];
+  const onConsole = (message: ConsoleMessage) => {
+    if (message.type() === 'error') errors.push(message.text());
+  };
+  page.on('console', onConsole);
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page).toHaveURL(/\/signed-out/);
+  await expect(page.getByRole('link', { name: 'Sign in' })).toBeVisible();
+  await page.waitForLoadState('networkidle');
+  page.off('console', onConsole);
+  expect(errors).toEqual([]);
 }
 
 test('a second account, a foreign tenant and a suspended membership see none of it', async ({

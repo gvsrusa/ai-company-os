@@ -29,7 +29,7 @@ export const viewport: Viewport = { colorScheme: 'light dark' };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" className={`${geist.variable} ${mono.variable}`}>
+    <html lang="en" suppressHydrationWarning className={`${geist.variable} ${mono.variable}`}>
       <body>
         <a className="skip-link" href="#main">
           Skip to content
